@@ -19,7 +19,6 @@ import { CUSTOMER_HOME_PATH } from '../features/customer/home'
 import {
   clearPendingVerification,
   loadPendingVerification,
-  maskEmail,
   savePendingVerification,
   type PendingVerification,
 } from '../lib/pendingVerification'
@@ -36,14 +35,18 @@ import {
   Loader2,
   Lock,
   Mail,
+  ShieldCheck,
   User,
 } from 'lucide-react'
 import { Logo } from '../components/Logo'
 import { usePageMeta } from '../lib/hooks'
 import { OtpVerification } from '../components/auth/OtpVerification'
+import { useTilt } from '../features/customer/ui/useTilt'
 
 interface LoginProps {
   initialMode?: 'login' | 'signup' | 'forgot'
+  /** Rendered inside the sign-in popup over a public page (no full-page backdrop). */
+  modal?: boolean
 }
 
 function getPasswordResetError(err: unknown): string {
@@ -158,7 +161,7 @@ function describeCognitoSignInError(err: unknown): string {
   return 'Unable to sign in with AWS Cognito. Please try again.'
 }
 
-export default function Login({ initialMode }: LoginProps) {
+export default function Login({ initialMode, modal = false }: LoginProps) {
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -186,11 +189,12 @@ export default function Login({ initialMode }: LoginProps) {
   const [pendingVerification, setPendingVerification] = useState<PendingVerification | null>(() =>
     loadPendingVerification(),
   )
-  // On the sign-up page, resume verification automatically when a pending sign-up exists.
+  // Resume a pending verification only when asked for that email (/signup?email=...), e.g. after signing in
+  // with an unverified account. A plain "Sign up" click always shows the registration form.
   const [resumeVerification] = useState(() => {
     if (mode !== 'signup' || !pendingVerification) return false
-    const emailParam = new URLSearchParams(window.location.search).get('email')
-    return !emailParam || emailParam.trim().toLowerCase() === pendingVerification.email
+    const emailParam = new URLSearchParams(location.search).get('email')
+    return !!emailParam && emailParam.trim().toLowerCase() === pendingVerification.email
   })
 
   // Form fields
@@ -254,9 +258,13 @@ export default function Login({ initialMode }: LoginProps) {
     }
     const stored = loadPendingVerification()
     setPendingVerification(stored)
-    if (mode !== 'signup' || !stored) return
+    if (mode !== 'signup') return
     const emailParam = new URLSearchParams(location.search).get('email')
-    if (emailParam && emailParam.trim().toLowerCase() !== stored.email) return
+    if (!stored || !emailParam || emailParam.trim().toLowerCase() !== stored.email) {
+      // A plain visit to sign-up shows the registration form, even if this instance showed verification before.
+      setConfirmationPending(false)
+      return
+    }
     setEmail(stored.email)
     setPendingCognitoUsername(stored.username)
     setConfirmationPending(true)
@@ -327,6 +335,7 @@ export default function Login({ initialMode }: LoginProps) {
   }, [location.search, navigate])
 
   const emailId = useId()
+  const tilt = useTilt() // same cursor tilt + border glow as the GPU marketplace cards
   const adminBackendErrorRef = useRef<string | null>(null)
   const passwordId = useId()
   const nameId = useId()
@@ -422,8 +431,8 @@ export default function Login({ initialMode }: LoginProps) {
       // bypass authentication (removed in the security hardening; backends reject such tokens anyway).
       const pending = loadPendingVerification()
       if (pending && pending.email === cleanEmail && (errName === 'NotAuthorizedException' || errName === 'UserNotFoundException' || errName === 'UserNotConfirmedException')) {
-        // An unverified email alias cannot be used to sign in yet.
-        setError('This email address has not been verified yet. Use "Enter verification code" below to finish verifying your account.')
+        // An unverified email alias cannot be used to sign in yet: take the customer to its verification step.
+        navigate(`/signup?email=${encodeURIComponent(cleanEmail)}`)
       } else {
         setError(describeCognitoSignInError(err))
       }
@@ -740,16 +749,27 @@ export default function Login({ initialMode }: LoginProps) {
     }
   }
 
+  // Only the full-page sign-in screen gets the GPU backdrop; the popup and sign-up/reset stay plain.
+  const split = mode === 'login' && !modal
+
   return (
-    <div className="auth-page">
-      <img
-        className="auth-page__bg"
-        src="/images/gpu-cards.webp"
-        alt=""
-        loading="lazy"
-        aria-hidden="true"
-      />
-      <div className="auth-page__shade" />
+    <div className={modal ? 'auth-page auth-page--modal' : split ? 'auth-page auth-page--split' : 'auth-page'}>
+      {modal ? null : split ? (
+        <aside className="auth-showcase" aria-hidden="true">
+          <div className="auth-showcase__shade" />
+        </aside>
+      ) : (
+        <>
+          <img
+            className="auth-page__bg"
+            src="/images/gpu-cards.webp"
+            alt=""
+            loading="lazy"
+            aria-hidden="true"
+          />
+          <div className="auth-page__shade" />
+        </>
+      )}
 
       <div className="auth-container">
         {/* Header / Brand */}
@@ -788,6 +808,14 @@ export default function Login({ initialMode }: LoginProps) {
         </div>
 
         {/* Card */}
+        <div className="auth-card-wrap auth-tilt" {...tilt}>
+          {split && (
+            <div className="auth-visual" aria-hidden="true">
+              <span className="auth-visual__ring" />
+              <span className="auth-visual__ring auth-visual__ring--2" />
+              <span className="auth-visual__ring auth-visual__ring--3" />
+            </div>
+          )}
         <div className="auth-card">
           {mode === 'signup' && confirmationPending ? (
             <OtpVerification
@@ -871,9 +899,9 @@ export default function Login({ initialMode }: LoginProps) {
                     gap: 8,
                     padding: '10px 14px',
                     borderRadius: 9,
-                    background: 'rgba(14, 165, 233, 0.1)',
-                    border: '1px solid rgba(56, 189, 248, 0.4)',
-                    color: '#38bdf8',
+                    background: 'rgba(87, 230, 160, 0.1)',
+                    border: '1px solid rgba(87, 230, 160, 0.4)',
+                    color: 'var(--brand-hi)',
                     fontSize: '0.82rem',
                     marginBottom: 12,
                   }}
@@ -905,35 +933,6 @@ export default function Login({ initialMode }: LoginProps) {
                 </div>
               )}
 
-              {/* Pending email verification: let the customer return to the verification step */}
-              {mode === 'login' && pendingVerification && !passwordChallengePending && (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '10px 14px',
-                    borderRadius: 9,
-                    background: 'rgba(14, 165, 233, 0.1)',
-                    border: '1px solid rgba(56, 189, 248, 0.4)',
-                    color: '#38bdf8',
-                    fontSize: '0.82rem',
-                    marginTop: 12,
-                  }}
-                  role="status"
-                >
-                  <Mail size={15} style={{ flexShrink: 0 }} />
-                  <span>
-                    {maskEmail(pendingVerification.email)} is waiting for email verification.{' '}
-                    <Link
-                      to={`/signup?email=${encodeURIComponent(pendingVerification.email)}`}
-                      style={{ color: 'inherit', fontWeight: 600, textDecoration: 'underline' }}
-                    >
-                      Enter verification code
-                    </Link>
-                  </span>
-                </div>
-              )}
 
               {/* Signup: Full name */}
               {mode === 'signup' && !confirmationPending && (
@@ -1393,16 +1392,24 @@ export default function Login({ initialMode }: LoginProps) {
             </form>
           )}
         </div>
+        </div>
 
         {/* Footer */}
         <div className="auth-footer">
-          <Link
-            to="/"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-          >
-            <ArrowLeft size={13} />
-            <span>Return to public website</span>
-          </Link>
+          {(split || modal) && (
+            <p className="auth-secure">
+              <ShieldCheck size={14} /> Secured by AWS Cognito
+            </p>
+          )}
+          {!modal && (
+            <Link
+              to="/"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <ArrowLeft size={13} />
+              <span>Return to public website</span>
+            </Link>
+          )}
         </div>
       </div>
     </div>

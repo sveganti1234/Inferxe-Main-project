@@ -62,8 +62,8 @@ function Hero() {
         >
           <Link to="/platform" className="hero__pill">
             <span className="hero__pill-tag">New</span>
-            <span>Unified routing across India &amp; global GPU clouds</span>
-            <ArrowRight size={13} aria-hidden />
+            <span className="hero__pill-text">Unified routing across India &amp; global GPU clouds</span>
+            <ArrowRight size={14} strokeWidth={2.75} aria-hidden />
           </Link>
         </motion.div>
 
@@ -401,7 +401,7 @@ function India() {
 function PricingTeaser() {
   const rates = GPUS.filter((g) => g.listRange)
   return (
-    <section className="section paper pricing-tease">
+    <section className="section pricing-tease">
       <div className="container">
         <div className="sec-head sec-head--center">
           <Reveal>

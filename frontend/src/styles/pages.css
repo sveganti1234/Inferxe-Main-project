@@ -35,6 +35,9 @@
   z-index: -2;
   pointer-events: none;
   overflow: hidden;
+  /* Fade the canvas out at the bottom so it does not end in a hard line above the provider strip. */
+  -webkit-mask-image: linear-gradient(180deg, #000 65%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 65%, transparent 100%);
 }
 .hero__backdrop {
   position: absolute;
@@ -124,47 +127,36 @@
 .hero__inner--centered {
   max-width: 1040px;
 }
+/* "New - Unified routing ..." label: bold tag, dim dash, softer text (no arrow), in a rounded glass chip. */
 .hero__pill {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 16px 6px 7px;
-  border-radius: 999px;
+  gap: 0.28em; /* one word space: "New Unified routing…" reads as one sentence */
+  padding: 9px 18px;
+  border-radius: 12px;
   font-size: 0.88rem;
-  font-weight: 500;
-  color: var(--ink-2);
-  background: linear-gradient(135deg, rgba(225, 255, 238, 0.06), transparent 55%), rgba(12, 20, 17, 0.78);
-  border: 1px solid rgba(220, 255, 236, 0.14);
-  box-shadow: inset 0 1px 0 rgba(235, 255, 244, 0.16);
+  font-weight: 400;
+  color: #fff;
+  background: rgba(12, 20, 17, 0.55);
+  border: 1px solid rgba(220, 255, 236, 0.1);
+  box-shadow: inset 0 1px 0 rgba(235, 255, 244, 0.06);
   backdrop-filter: blur(12px);
-  transition: border-color 0.25s var(--ease), background 0.25s var(--ease), transform 0.25s var(--ease);
+  transition: border-color 0.25s var(--ease), background 0.25s var(--ease);
 }
 .hero__pill:hover {
-  border-color: rgba(110, 224, 161, 0.44);
-  background: rgba(110, 224, 161, 0.09);
-  transform: translateY(-1px);
+  border-color: rgba(110, 224, 161, 0.3);
+  background: rgba(16, 28, 22, 0.7);
 }
+/* The arrow carries the emphasis: thick stroke, brighter, nudges right on hover. */
 .hero__pill svg {
-  color: var(--ink-3);
+  flex-shrink: 0;
+  margin-left: 0.45em;
+  color: #fff;
   transition: transform 0.25s var(--ease), color 0.25s var(--ease);
 }
 .hero__pill:hover svg {
   color: var(--brand-hi2);
   transform: translateX(2px);
-}
-.hero__pill-tag {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--brand-ink);
-  background: linear-gradient(135deg, #8ceab6, #6ee0a1 55%, #55cf8c);
 }
 .hero__title {
   margin: 0;
@@ -176,13 +168,19 @@
 }
 .hero__line {
   display: block;
+  white-space: nowrap; /* exactly two centred lines, like "Rent GPUs. / Train anything." */
 }
 .hero__italic {
   font-family: 'Instrument Serif', Georgia, 'Times New Roman', serif;
   font-style: italic;
   font-weight: 400;
+  /* The serif has a smaller x-height: scale it up so it sits level with the sans words beside it. */
+  font-size: 1.12em;
+  line-height: 0.9;
   letter-spacing: -0.015em;
-  padding-right: 0.06em;
+  /* Room for the italic overhang (so the gradient is not clipped) without pushing the line off-centre. */
+  padding-right: 0.08em;
+  margin-right: -0.08em;
   background: linear-gradient(125deg, #eef4ee 10%, #8ceab6 55%, #55cf8c 100%);
   -webkit-background-clip: text;
   background-clip: text;
@@ -230,10 +228,9 @@
   }
   .hero__pill {
     font-size: 0.74rem;
-    gap: 7px;
     max-width: 100%;
   }
-  .hero__pill span:nth-child(2) {
+  .hero__pill-text {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -241,6 +238,9 @@
   .hero__title {
     font-size: clamp(2.35rem, 10.5vw, 3.3rem);
     line-height: 1.05;
+  }
+  .hero__line {
+    white-space: normal; /* phones: allow wrapping rather than overflow the screen */
   }
   .hero__actions {
     flex-direction: column;
@@ -258,13 +258,15 @@
 .strip {
   position: relative;
   padding: 28px 0 38px;
-  border-top: 1px solid rgba(220, 255, 236, 0.06);
   background: transparent;
   overflow: hidden;
 }
+/* Logos show only in a centred band and fade out toward both sides. */
 .strip .marquee {
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
+  max-width: min(1100px, 100%);
+  margin-inline: auto;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 22%, #000 78%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 22%, #000 78%, transparent 100%);
 }
 .strip__head {
   text-align: center;
@@ -276,7 +278,7 @@
   font-size: 0.92rem;
   font-weight: 400;
   letter-spacing: -0.005em;
-  color: var(--ink-3);
+  color: #fff;
 }
 .strip__provider {
   display: inline-flex;
@@ -594,10 +596,31 @@
   }
 }
 
-/* Pricing teaser (paper) */
+/* Pricing teaser: dark like the rest of the homepage (was a light "paper" band that split the page).
+   Its equation and rate cards read these tokens, so they switch to the dark palette here. */
 .pricing-tease {
   position: relative;
-  box-shadow: 0 -30px 60px -30px rgba(0, 0, 0, 0.8), 0 30px 60px -30px rgba(0, 0, 0, 0.8);
+  --paper-ink: var(--ink);
+  --paper-ink-2: #a8b9ae;
+  --brand-lo: var(--brand-hi);
+}
+.pricing-tease .neo {
+  color: var(--ink);
+  background: linear-gradient(150deg, rgba(32, 59, 48, 0.85), rgba(16, 27, 22, 0.9));
+  border: 1px solid rgba(87, 230, 160, 0.14);
+  box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.pricing-tease .neo:hover {
+  box-shadow: 0 28px 56px -24px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(87, 230, 160, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.pricing-tease .neo-inset,
+.pricing-tease .eq__term {
+  background: rgba(6, 12, 9, 0.55);
+  border: 1px solid rgba(87, 230, 160, 0.1);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.pricing-tease .rate__track i {
+  background: linear-gradient(90deg, #176b4a, #57e6a0);
 }
 .eq {
   display: flex;
