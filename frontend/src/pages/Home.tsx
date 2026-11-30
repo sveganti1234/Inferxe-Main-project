@@ -91,8 +91,8 @@ function Hero() {
             label="Request compute by what your workload needs. Inferxe is a unified control plane between your applications and GPU providers — placing every workload by compatibility, cost and measured performance."
             fromFontVariationSettings="'GRAD' 0, 'wght' 420, 'opsz' 14"
             toFontVariationSettings="'GRAD' 150, 'wght' 420, 'opsz' 32"
-            fromColor="#8caba0"
-            toColor="#c8ffe4"
+            fromColor="#ffffff"
+            toColor="#ffffff"
             containerRef={leadRef}
             radius={110}
             falloff="gaussian"

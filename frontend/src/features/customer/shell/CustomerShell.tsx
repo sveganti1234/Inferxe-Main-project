@@ -3,12 +3,13 @@ import { useMediaQuery } from '../../../lib/hooks'
 import { useLocation, useOutlet } from 'react-router-dom'
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'framer-motion'
 import { RefreshCw, ShieldAlert } from 'lucide-react'
-import { signOutCurrentUser } from '../../../lib/authStore'
+import * as authStore from '../../../lib/authStore'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { selectProfileSummary } from '../data/selectors'
 import { sectionForPath } from '../navigation'
 import { EmptyState, ErrorState, LoadingBlock } from '../ui/states'
 import { Button, Notice } from '../ui/primitives'
+import { CustomerToastViewport } from '../ui/CustomerToast'
 import { useResourceRefreshing } from '../data/useAsyncResource'
 import { CustomerSidebar } from './CustomerSidebar'
 import { HoverTip } from '../ui/HoverTip'
@@ -27,7 +28,11 @@ function readRail(): boolean {
 }
 
 export async function signOutToLogin(): Promise<void> {
-  await signOutCurrentUser()
+  if (typeof authStore.performSignOut === 'function') {
+    await authStore.performSignOut('/login')
+    return
+  }
+  await authStore.signOutCurrentUser()
   window.location.replace('/login')
 }
 
@@ -214,6 +219,7 @@ export function CustomerShell() {
           </main>
         </div>
       </div>
+      <CustomerToastViewport userId={profile?.email ?? workspace?.profile?.user_id ?? null} />
     </div>
     </MotionConfig>
     </ConsoleSignalsContext.Provider>

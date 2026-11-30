@@ -212,7 +212,7 @@ describe('Shell controls', () => {
     }))
     expect(groups).toEqual([
       { label: 'General', items: ['Overview'] },
-      { label: 'Compute & AI', items: ['LLM Catalog', 'GPU Marketplace', 'Inference Playground', 'Deployments', 'Wishlist'] },
+      { label: 'Compute & AI', items: ['LLM Catalog', 'GPU Marketplace', 'Inference Playground', 'Deployments', 'Wishlist', 'Workspace storage'] },
       { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Usage & Analytics', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
       { label: 'Developer & Support', items: ['API Keys', 'SSH Keys & Notebooks', 'Notifications', 'Chatbot & Help'] },
       { label: 'Settings', items: ['Profile & Settings', 'Workspace Settings'] },
