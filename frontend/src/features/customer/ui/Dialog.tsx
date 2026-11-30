@@ -17,6 +17,7 @@ export function Dialog({
   footer,
   dismissible = true,
   tone,
+  size = 'default',
 }: {
   open: boolean
   title: ReactNode
@@ -27,6 +28,8 @@ export function Dialog({
   /** When false, Escape / backdrop / close button do nothing (e.g. while a request runs). */
   dismissible?: boolean
   tone?: 'danger'
+  /** 'wide' for content that needs more room, such as side-by-side code panels. */
+  size?: 'default' | 'wide'
 }) {
   const titleId = useId()
   const descId = useId()
@@ -78,7 +81,7 @@ export function Dialog({
       <div className="cx-dialog__scrim" onClick={() => dismissible && onClose()} aria-hidden="true" />
       <div
         ref={panelRef}
-        className={`cx-dialog__panel${tone === 'danger' ? ' cx-dialog__panel--danger' : ''}`}
+        className={`cx-dialog__panel${tone === 'danger' ? ' cx-dialog__panel--danger' : ''}${size === 'wide' ? ' cx-dialog__panel--wide' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

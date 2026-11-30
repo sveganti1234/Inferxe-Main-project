@@ -61,8 +61,8 @@ export interface ConsoleSection {
   /** Relative to CONSOLE_BASE ('' = index). */
   path: string
   icon: LucideIcon
-  /** Groups follow the original customer portal's sidebar (General, Compute & AI, …). */
-  group: 'General' | 'Compute & AI' | 'Orders & Activity' | 'Billing & Payments' | 'Developer Tools' | 'Support' | 'Settings'
+  /** Sidebar group (also the first breadcrumb). Five compact groups; see NAV_GROUPS for their order. */
+  group: 'General' | 'Compute & AI' | 'Orders & Billing' | 'Developer & Support' | 'Settings'
   availability: Availability
   /** Short description used in headers and the workspace hub. */
   description: string
@@ -70,6 +70,11 @@ export interface ConsoleSection {
   availabilityNote: string
   /** What the finished section will provide (shown on in-progress previews). */
   capabilities: string[]
+  /**
+   * Routable but not listed in the sidebar (reached through in-page links and legacy redirects).
+   * Its breadcrumb still uses `group`.
+   */
+  hideInNav?: boolean
 }
 
 export const CONSOLE_SECTIONS: ConsoleSection[] = [
@@ -86,7 +91,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'models',
-    label: 'LLM catalog',
+    label: 'LLM Catalog',
     path: 'models',
     icon: BrainCircuit,
     group: 'Compute & AI',
@@ -97,7 +102,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'gpus',
-    label: 'GPU marketplace',
+    label: 'GPU Marketplace',
     path: 'gpus',
     icon: Cpu,
     group: 'Compute & AI',
@@ -108,7 +113,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'playground',
-    label: 'Inference playground',
+    label: 'Inference Playground',
     path: 'playground',
     icon: FlaskConical,
     group: 'Compute & AI',
@@ -145,10 +150,10 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'api-keys',
-    label: 'API keys',
+    label: 'API Keys',
     path: 'api-keys',
     icon: KeyRound,
-    group: 'Developer Tools',
+    group: 'Developer & Support',
     availability: 'live',
     description: 'Create and revoke keys for the Inferxe inference API.',
     availabilityNote: 'Manages your real API keys.',
@@ -159,7 +164,10 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'SSH Keys',
     path: 'ssh-keys',
     icon: ShieldCheck,
-    group: 'Developer Tools',
+    group: 'Developer & Support',
+    // The sidebar's single SSH entry is "SSH Keys & Notebooks" (developer); this page stays routable
+    // because Deployments links to it and the legacy /dashboard/ssh-keys redirect lands here.
+    hideInNav: true,
     availability: 'live',
     description: 'Configure demo SSH credentials for compute cluster access.',
     availabilityNote: 'Register public keys to enable secure terminal and container shell pairing.',
@@ -171,10 +179,10 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'developer',
-    label: 'SSH keys & notebooks',
+    label: 'SSH Keys & Notebooks',
     path: 'developer',
     icon: SquareTerminal,
-    group: 'Compute & AI',
+    group: 'Developer & Support',
     availability: 'simulated',
     description: 'SSH public keys and notebook sessions for GPU workspaces.',
     availabilityNote: 'SSH keys are real; the notebook runtime is simulated.',
@@ -185,7 +193,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'Orders & Purchase History',
     path: 'orders',
     icon: Receipt,
-    group: 'Orders & Activity',
+    group: 'Orders & Billing',
     availability: 'live',
     description: 'Track active, completed, cancelled, and archived compute orders.',
     availabilityNote: 'Real-time compute order records and lifecycle tracking.',
@@ -193,10 +201,10 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'usage',
-    label: 'Usage & analytics',
+    label: 'Usage & Analytics',
     path: 'usage',
     icon: Activity,
-    group: 'Orders & Activity',
+    group: 'Orders & Billing',
     availability: 'live',
     description: 'Requests, tokens, latency and reliability of your inference traffic.',
     availabilityNote: 'Computed from your recorded inference requests. Pricing is not configured yet.',
@@ -207,7 +215,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'Notifications',
     path: 'notifications',
     icon: BellRing,
-    group: 'Support',
+    group: 'Developer & Support',
     availability: 'live',
     description: 'Account, wallet and platform notifications.',
     availabilityNote: 'Your real notification feed.',
@@ -215,10 +223,10 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'billing',
-    label: 'Billing & wallet',
+    label: 'Billing & Wallet',
     path: 'billing',
     icon: Wallet,
-    group: 'Billing & Payments',
+    group: 'Orders & Billing',
     availability: 'live',
     description: 'Wallet balance and transaction history.',
     availabilityNote: 'Real balance and transactions. Adding funds is not available yet.',
@@ -229,7 +237,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'Payment & Checkout',
     path: 'checkout',
     icon: CreditCard,
-    group: 'Billing & Payments',
+    group: 'Orders & Billing',
     availability: 'live',
     description: 'Simulated payment processing with demo coupon discounts.',
     availabilityNote: 'Simulated payment processing with demo coupon discounts and sovereign GPU capacity reservation.',
@@ -245,7 +253,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'Rewards & Discounts',
     path: 'rewards',
     icon: Gift,
-    group: 'Billing & Payments',
+    group: 'Orders & Billing',
     availability: 'live',
     description: 'Referral discounts, coupon codes and creator trial codes.',
     availabilityNote: 'Referral tracking, promotional discount coupons, and 1-hour creator trials.',
@@ -258,7 +266,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'profile',
-    label: 'Profile and Settings',
+    label: 'Profile & Settings',
     path: 'profile',
     icon: UserRound,
     group: 'Settings',
@@ -280,20 +288,20 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     group: 'Settings',
     availability: 'live',
     description: 'Configure demo preferences, quotas and workspace details.',
-    availabilityNote: 'Workspace preferences, quota limits, and security controls.',
+    availabilityNote: 'Workspace preferences, quota limits and organization details.',
     capabilities: [
       'Monthly spending limits and quota configurations',
       'API CORS origins and security settings',
       'Spending over-quota notifications and telemetry reports',
-      'Account password updates and credential management',
+      'Organization details, account status and limits',
     ],
   },
   {
     id: 'help',
-    label: 'Chatbot and Help',
+    label: 'Chatbot & Help',
     path: 'help',
     icon: HelpCircle,
-    group: 'Support',
+    group: 'Developer & Support',
     availability: 'reference',
     description: 'Frequently asked questions, architecture guidelines, and support.',
     availabilityNote: 'Technical architecture, pricing guarantees, hardware specifications, and API documentation.',
@@ -306,7 +314,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
 ]
 
-export const NAV_GROUPS: ConsoleSection['group'][] = ['General', 'Compute & AI', 'Orders & Activity', 'Billing & Payments', 'Developer Tools', 'Support', 'Settings']
+export const NAV_GROUPS: ConsoleSection['group'][] = ['General', 'Compute & AI', 'Orders & Billing', 'Developer & Support', 'Settings']
 
 export function sectionHref(section: Pick<ConsoleSection, 'path'>): string {
   return section.path ? `${CONSOLE_BASE}/${section.path}` : CONSOLE_BASE

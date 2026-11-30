@@ -198,10 +198,55 @@ describe('Shell controls', () => {
     expect(crumbs()).toEqual(['General', 'Overview'])
     act(() => root!.unmount()); root = null; document.body.replaceChildren()
     await render('/dashboard/app/models')
-    expect(crumbs()).toEqual(['Compute & AI', 'LLM catalog'])
+    expect(crumbs()).toEqual(['Compute & AI', 'LLM Catalog'])
     act(() => root!.unmount()); root = null; document.body.replaceChildren()
     await render('/dashboard/app/billing')
-    expect(crumbs()).toEqual(['Billing & Payments', 'Billing & wallet'])
+    expect(crumbs()).toEqual(['Orders & Billing', 'Billing & Wallet'])
+  })
+
+  it('sidebar is organised into the five navigation groups', async () => {
+    await render()
+    const groups = [...document.querySelectorAll('.cx-nav__group')].map((g) => ({
+      label: g.querySelector('.cx-nav__label')?.textContent,
+      items: [...g.querySelectorAll('.cx-nav__text')].map((n) => n.textContent),
+    }))
+    expect(groups).toEqual([
+      { label: 'General', items: ['Overview'] },
+      { label: 'Compute & AI', items: ['LLM Catalog', 'GPU Marketplace', 'Inference Playground', 'Deployments', 'Wishlist'] },
+      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Usage & Analytics', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
+      { label: 'Developer & Support', items: ['API Keys', 'SSH Keys & Notebooks', 'Notifications', 'Chatbot & Help'] },
+      { label: 'Settings', items: ['Profile & Settings', 'Workspace Settings'] },
+    ])
+  })
+
+  it('SSH Keys & Notebooks lives under Developer & Support, with one SSH entry in the sidebar', async () => {
+    await render('/dashboard/app/developer')
+    const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
+    expect(crumbs).toEqual(['Developer & Support', 'SSH Keys & Notebooks'])
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/developer"]')?.getAttribute('aria-current')).toBe('page')
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/ssh-keys"]')).toBeNull()
+    const sshItems = [...document.querySelectorAll('.cx-nav__text')].filter((n) => /SSH/.test(n.textContent ?? ''))
+    expect(sshItems.map((n) => n.textContent)).toEqual(['SSH Keys & Notebooks'])
+  })
+
+  it('sidebar groups collapse and expand, and the current route’s group stays open', async () => {
+    await render('/dashboard/app/billing')
+    const toggleFor = (name: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('.cx-nav__toggle')].find((b) => b.textContent === name)!
+    // General has a single item, so it is a plain label rather than a toggle.
+    expect(toggleFor('General')).toBeUndefined()
+
+    const compute = toggleFor('Compute & AI')
+    expect(compute.getAttribute('aria-expanded')).toBe('true')
+    await click(compute)
+    expect(compute.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('a[href="/dashboard/app/models"]')).toBeNull()
+    await click(compute)
+    expect(compute.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('a[href="/dashboard/app/models"]')).not.toBeNull()
+
+    // The active link stays highlighted.
+    expect(document.querySelector('a[href="/dashboard/app/billing"]')?.getAttribute('aria-current')).toBe('page')
   })
 
   it('ignores an invalid stored theme', async () => {

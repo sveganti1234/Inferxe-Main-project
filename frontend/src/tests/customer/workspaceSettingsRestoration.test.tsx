@@ -112,10 +112,10 @@ describe('Workspace Settings & Quotas Restoration', () => {
     expect(backLink?.getAttribute('href')).toBe('/dashboard/app')
   })
 
-  it('renders Workspace Preferences & Security card with inputs and checkboxes', async () => {
+  it('renders Workspace Preferences card with inputs and checkboxes', async () => {
     await renderSettings()
 
-    expect(host.textContent).toContain('Workspace Preferences & Security')
+    expect(host.textContent).toContain('Workspace Preferences')
     expect(host.textContent).toContain('Local settings')
     expect(host.textContent).toContain('Monthly Spending Limit (₹)')
     expect(host.textContent).toContain('Allowed API CORS Origins')
@@ -155,51 +155,45 @@ describe('Workspace Settings & Quotas Restoration', () => {
     expect(stored.spendingLimit).toBe('25000')
   })
 
-  it('renders Change Account Password card with checklist and required badges', async () => {
+  it('does not duplicate personal profile or password sections (they live on Profile & Settings)', async () => {
     await renderSettings()
 
-    expect(host.textContent).toContain('Change Account Password')
-    expect(host.textContent).toContain('Default Credentials')
-    expect(host.textContent).toContain('Current Password')
-    expect(host.textContent).toContain('Required')
-    expect(host.textContent).toContain('New Password')
-    expect(host.textContent).toContain('Confirm New Password')
-
-    expect(host.textContent).toContain('At least 8 characters long')
-    expect(host.textContent).toContain('Includes at least one number (0-9) or symbol')
-    expect(host.textContent).toContain('New password and confirmation match')
-
-    const updateBtn = host.querySelector('.cx-update-pwd-btn') as HTMLButtonElement
-    expect(updateBtn).toBeTruthy()
-    expect(updateBtn.textContent).toMatch(/Update password/i)
+    expect(host.textContent).not.toContain('Change Account Password')
+    expect(host.textContent).not.toContain('Profile Details')
+    expect(host.querySelector('.cx-update-pwd-btn')).toBeNull()
+    expect(host.querySelector('input[type="password"]')).toBeNull()
+    expect(host.querySelector('input[autocomplete="name"]')).toBeNull()
   })
 
-  it('validates password fields and requirements dynamically', async () => {
+  it('shows organization & account details with sign-out', async () => {
     await renderSettings()
 
-    const currentInput = host.querySelector('#cx-settings-pwd-current') as HTMLInputElement
-    const newInput = host.querySelector('#cx-settings-pwd-new') as HTMLInputElement
-    const confirmInput = host.querySelector('#cx-settings-pwd-confirm') as HTMLInputElement
+    expect(host.textContent).toContain('Organization & Account')
+    expect(host.textContent).toContain('Organization Name')
+    expect(host.textContent).toContain('Customer Workspace')
+    expect(host.textContent).toContain('Account limits')
+    expect(host.textContent).toContain('Default limits')
+    expect(host.textContent).toContain('Created')
+
+    const signOut = Array.from(host.querySelectorAll('button')).find((b) => /Sign out/.test(b.textContent ?? ''))
+    expect(signOut).toBeTruthy()
+  })
+
+  it('toggles notification preferences by clicking the whole row and saves them', async () => {
+    await renderSettings()
+
+    const weekly = host.querySelector('#cx-weekly-report') as HTMLInputElement
+    expect(weekly.checked).toBe(false)
+    const row = weekly.closest('label') as HTMLLabelElement
+    await act(async () => {
+      ;(row.querySelector('.cx-settings-check-title') as HTMLElement).click()
+    })
+    expect(weekly.checked).toBe(true)
 
     await act(async () => {
-      setInputValue(currentInput, 'OldPass123!')
-      setInputValue(newInput, 'SecretPass99!')
-      setInputValue(confirmInput, 'SecretPass99!')
+      ;(host.querySelector('.cx-save-prefs-btn') as HTMLButtonElement).click()
     })
-
-    const checklist = host.querySelector('.cx-pwd-checklist')
-    const validItems = checklist?.querySelectorAll('.is-valid')
-    expect(validItems?.length).toBe(3)
-  })
-
-  it('maintains profile and organization display for test compatibility', async () => {
-    await renderSettings()
-
-    const nameInput = host.querySelector('input[autocomplete="name"]') as HTMLInputElement
-    expect(nameInput).toBeTruthy()
-    expect(nameInput.value).toBe('Vegantisahith')
-
-    expect(host.textContent).toContain('Customer Workspace')
-    expect(host.textContent).toContain('Default limits')
+    const stored = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || '{}')
+    expect(stored.weeklyReport).toBe(true)
   })
 })

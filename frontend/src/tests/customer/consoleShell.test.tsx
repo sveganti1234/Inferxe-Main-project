@@ -170,7 +170,7 @@ describe('console shell', () => {
   it('renders the sidebar, real identity and live signals on the home page', async () => {
     const view = await renderConsole('/dashboard/app', okHandlers())
     const navItems = view.host.querySelectorAll('.cx-nav__item')
-    expect(navItems).toHaveLength(18)
+    expect(navItems).toHaveLength(17) // 18 sections; the standalone SSH Keys page is routable but not listed
     expect(view.host.querySelector('.cx-org')).toBeNull() // display-only organization card removed
     expect(view.host.querySelector('.cx-quota__sub')?.textContent).toContain('Acme Research')
     expect(view.host.querySelector('.cx-account__name')?.textContent).toBe('Ada Lovelace')
@@ -209,6 +209,10 @@ describe('console shell', () => {
 
   it('opens the Deployments page with summary cards and lifecycle controls', async () => {
     const view = await renderConsole('/dashboard/app/deployments', okHandlers())
+    // Deployments is a lazy route: wait for its chunk instead of relying on the fixed 30ms settle.
+    for (let i = 0; i < 100 && !view.text().includes('TOTAL DEPLOYMENTS'); i++) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    }
     expect(view.text()).not.toContain('This section is being rebuilt')
     expect(view.text()).toContain('TOTAL DEPLOYMENTS')
     expect(view.host.querySelector('[aria-current="page"]')?.textContent).toContain('Deployments')
@@ -245,7 +249,7 @@ describe('console shell', () => {
     }))
     expect(view.host.querySelector('.cx-iconbtn__count')).toBeNull()
     expect(view.text()).toContain('Inference status unknown')
-    expect(view.host.querySelectorAll('.cx-nav__item')).toHaveLength(18)
+    expect(view.host.querySelectorAll('.cx-nav__item')).toHaveLength(17) // 18 sections; the standalone SSH Keys page is routable but not listed
     view.unmount()
   })
 
