@@ -6314,6 +6314,15 @@
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
   gap: 20px;
 }
+/* List-item wrapper: the card fills its grid cell exactly as before */
+.cx-wishlist-grid__item {
+  display: flex;
+  min-width: 0;
+}
+.cx-wishlist-grid__item > .cx-wishlist-card {
+  flex: 1;
+  min-width: 0;
+}
 
 .cx-wishlist-card {
   padding: 22px;
@@ -6385,6 +6394,53 @@
   font-size: 0.84rem;
   color: var(--cx-muted, #7e9a8b);
   margin: 0 0 16px;
+}
+/* Provider sits between the spec line and the spec grid; the sub line gives up its bottom gap to it */
+.cx-wishlist-card__sub:has(+ .cx-wishlist-card__provider) {
+  margin-bottom: 4px;
+}
+.cx-wishlist-card__provider {
+  margin: 0 0 16px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--cx-text-2);
+}
+
+/* Saved listings that were later withdrawn: listed compactly so they can be removed */
+.cx-wishlist-unavailable {
+  margin-top: 16px;
+}
+.cx-wishlist-unavailable__title {
+  margin: 0 0 4px;
+  font-size: 0.95rem;
+  color: var(--cx-text);
+}
+.cx-wishlist-unavailable__desc {
+  margin: 0 0 12px;
+  font-size: 0.84rem;
+  color: var(--cx-text-3);
+}
+.cx-wishlist-unavailable__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cx-wishlist-unavailable__list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--cx-border);
+  color: var(--cx-text-2);
+  font-size: 0.86rem;
+}
+.cx-wishlist-unavailable__list small {
+  color: var(--cx-text-3);
 }
 
 .cx-wishlist-specs {
