@@ -1,18 +1,17 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowRight, Info, Sparkles } from 'lucide-react'
+import { ArrowRight, Info, ShieldCheck, Sparkles, Wallet, Zap } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { MODELS, QUANTS, gpuById, modelById, type Quant } from '../../data/gpus'
 import { BUDGET_MAX, defaultWorkload, fmtGB, inr, recommend, type CandidateState, type Priority, type Workload } from '../../lib/calc'
 import { Plate } from '../ui/Glass'
-import { Dial } from './Dial'
 
 const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072]
 const CONCURRENCY = [1, 2, 4, 8, 16, 32, 64]
-const PRIORITIES: { id: Priority; label: string }[] = [
-  { id: 'cost', label: 'COST' },
-  { id: 'speed', label: 'SPEED' },
-  { id: 'policy', label: 'POLICY' },
+const PRIORITIES: { id: Priority; label: string; desc: string; icon: typeof Wallet }[] = [
+  { id: 'cost', label: 'Cost', desc: 'Lowest ₹/hr', icon: Wallet },
+  { id: 'speed', label: 'Speed', desc: 'Max tok/s', icon: Zap },
+  { id: 'policy', label: 'Policy', desc: 'Region & SLA', icon: ShieldCheck },
 ]
 
 const STATE_LABEL: Record<CandidateState, string> = {
@@ -149,10 +148,32 @@ export function GpuStudio({ id = 'studio' }: { id?: string }) {
           readout={w.budget >= BUDGET_MAX ? 'NO CAP' : `${inr(w.budget)}/hr`}
         />
 
-        <div className="studio__dial-row">
-          <div>
+        <div className="studio__group">
+          <div className="studio__group-head">
             <span className="engrave">Optimise for</span>
-            <Dial options={PRIORITIES} value={w.priority} onChange={(p) => set('priority', p)} label="Optimise for" />
+            <span className="readout-label">{PRIORITIES.find((p) => p.id === w.priority)?.desc}</span>
+          </div>
+          <div className="studio__modes" role="radiogroup" aria-label="Optimise for">
+            {PRIORITIES.map((p) => {
+              const active = w.priority === p.id
+              const Icon = p.icon
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={`studio__mode ${active ? 'is-on' : ''}`}
+                  onClick={() => set('priority', p.id)}
+                >
+                  <span className="studio__mode-icon">
+                    <Icon size={16} aria-hidden />
+                  </span>
+                  <strong>{p.label}</strong>
+                  <small>{p.desc}</small>
+                </button>
+              )
+            })}
           </div>
         </div>
 

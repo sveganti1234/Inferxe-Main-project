@@ -3,17 +3,19 @@ import { motion } from 'framer-motion'
 import { ArrowRight, BellRing, Gauge, ShieldCheck, Wallet, Activity } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { CtaBand } from '../components/CtaBand'
-import { Counter } from '../components/ui/Counter'
+import { Odometer } from '../components/ui/Odometer'
+import { ScrollProgress } from '../components/ui/ScrollProgress'
 import { LinkButton } from '../components/ui/Button'
 import { Glass, Plate } from '../components/ui/Glass'
 import { Reveal, Stagger, StaggerItem } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
 import { Tilt } from '../components/ui/Tilt'
+import PixelCard from '../components/ui/PixelCard'
 import VariableProximity from '../components/ui/VariableProximity'
 import { ConsolePreview } from '../components/widgets/ConsolePreview'
-import { GpuStudio } from '../components/widgets/GpuStudio'
-import { PipelineSteps } from '../components/widgets/PipelineSteps'
 import { RackStack } from '../components/widgets/RackStack'
+import { StickyPillars } from '../components/widgets/StickyPillars'
+import { UseCaseSwitcher } from '../components/widgets/UseCaseSwitcher'
 import AeroShards from '../components/visuals/AeroShards'
 import { HeroBackdrop } from '../components/visuals/HeroBackdrop'
 import { ProviderMarquee } from '../components/visuals/ProviderMarquee'
@@ -119,6 +121,8 @@ function Hero() {
           </LinkButton>
         </motion.div>
       </div>
+
+      <ProviderMarquee />
     </section>
   )
 }
@@ -128,89 +132,49 @@ function Problem() {
   return (
     <section className="section" id="problem">
       <div className="container">
-        <div className="split split--wide-right">
-          <div>
-            <SectionHead
-              eyebrow="The problem"
-              title={
-                <>
-                  GPU access is <span className="grad-text">fragmented</span>.
-                </>
-              }
-              lead="Teams turn application needs into provider-specific infrastructure decisions — before a single token is generated."
-            />
-            <Reveal delay={0.1}>
-              <div className="problem__img glass glass--m">
-                <img src="/images/patch-panel.webp" alt="Dense network patch panel with tangled cabling" loading="lazy" />
-                <div className="problem__cap">
-                  <span className="engrave">Every provider, its own wiring</span>
-                </div>
-              </div>
-            </Reveal>
-          </div>
-          <Stagger className="grid grid-2 problem__cards">
-            {PROBLEMS.map((p) => (
-              <StaggerItem key={p.title}>
-                <Glass lift className="pad problem__card">
-                  <span className="icon-tile">
-                    <p.icon />
-                  </span>
-                  <h3 className="h3">{p.title}</h3>
-                  <p>{p.body}</p>
-                </Glass>
-              </StaggerItem>
-            ))}
-          </Stagger>
-        </div>
-      </div>
-    </section>
-  )
-}
-
-function HowItWorks() {
-  return (
-    <section className="section how" id="how">
-      <div className="container">
         <SectionHead
           center
-          eyebrow="How it works"
-          title="From workload to running GPU"
-          lead="Compatibility is deterministic, routing is scored, and providers sit behind adapters."
-        />
-        <Reveal>
-          <Glass className="pad-l how__panel">
-            <PipelineSteps />
-          </Glass>
-        </Reveal>
-        <Reveal delay={0.1}>
-          <div className="center mt-4">
-            <Link to="/how-it-works" className="link-arrow">
-              Explore the full workflow <ArrowRight aria-hidden />
-            </Link>
-          </div>
-        </Reveal>
-      </div>
-    </section>
-  )
-}
-
-function Studio() {
-  return (
-    <section className="section studio-sec">
-      <div className="container">
-        <SectionHead
-          center
-          eyebrow="Try the placement engine"
+          eyebrow="The problem"
           title={
             <>
-              See a <span className="grad-text">placement decision</span>, not a price list.
+              GPU access is <span className="grad-text">fragmented</span>.
             </>
           }
-          lead="Pick a model, precision, context and budget. The same compatibility-then-score logic that powers routing shows which NVIDIA GPU fits — and why."
+          lead="Teams turn application needs into provider-specific infrastructure decisions — before a single token is generated."
         />
-        <Reveal>
-          <GpuStudio />
-        </Reveal>
+        <Stagger className="grid grid-4 problem__cards">
+          {PROBLEMS.map((p, i) => (
+            <StaggerItem key={p.title}>
+              <PixelCard
+                colors={['#d1fae5', '#50e396', '#16a34a']}
+                glowColor="#50e396"
+                shape="square"
+                origin="center"
+                gap={5}
+                pixelSize={2}
+                speed={35}
+                revealDuration={600}
+                spotlight={0.5}
+                glow={0.5}
+                opacity={0.35}
+                fade={0.7}
+                trigger="hover"
+                radius={20}
+                clickPulse
+                intro
+                introDelay={i * 120}
+                theme="dark"
+                className="pad problem__card"
+              >
+                <span className="icon-tile">
+                  <p.icon />
+                </span>
+                <h3 className="h3">{p.title}</h3>
+                <p>{p.body}</p>
+              </PixelCard>
+            </StaggerItem>
+          ))}
+        </Stagger>
       </div>
     </section>
   )
@@ -352,7 +316,7 @@ function Stats() {
               <Plate className="stat">
                 <div className="well stat__lcd">
                   <span className="readout stat__num">
-                    <Counter to={s.to} suffix={s.suf} />
+                    <Odometer value={s.to} suffix={s.suf} />
                   </span>
                 </div>
                 <b>{s.label}</b>
@@ -477,12 +441,12 @@ export default function Home() {
   usePageMeta('Home', 'Inferxe is a unified control plane between your applications and GPU providers. Describe your workload; we place it by compatibility, cost and measured performance.')
   return (
     <>
+      <ScrollProgress />
       <Hero />
-      <ProviderMarquee />
+      <UseCaseSwitcher />
       <Problem />
-      <HowItWorks />
-      <Studio />
       <Architecture />
+      <StickyPillars />
       <NvidiaFit />
       <ConsoleSection />
       <Stats />
