@@ -516,6 +516,37 @@ function extractItemBody(body) {
   return body || {}
 }
 
+/**
+ * Apply PostgREST `column=eq.value` filters from the query string (other operators and the
+ * reserved select/order/limit/on_conflict parameters are ignored). Without this a `.eq('id', x)`
+ * lookup returns every row, so `.maybeSingle()` fails and per-user tables leak across customers.
+ */
+const RESERVED_QUERY_PARAMS = new Set(['select', 'order', 'limit', 'offset', 'on_conflict', 'columns'])
+function filterByEq(rows, searchParams) {
+  const filters = []
+  for (const [column, raw] of searchParams.entries()) {
+    if (RESERVED_QUERY_PARAMS.has(column) || !raw.startsWith('eq.')) continue
+    filters.push([column, raw.slice(3)])
+  }
+  return rows.filter((row) => filters.every(([column, value]) => String(row[column] ?? '') === value))
+}
+
+/** PostgREST answers `.single()`/`.maybeSingle()` (object Accept header) with one object.
+ * In the local dev mock we always return null (200) for 0 rows instead of 406, so callers
+ * that use `.single()` after an upsert/insert do not blow up when the row is new. */
+function sendRows(res, rows, isSingleObject, status = 200) {
+  if (!isSingleObject) return sendResponse(res, status, rows)
+  if (rows.length === 1) return sendResponse(res, status, rows[0])
+  if (rows.length > 1) return sendResponse(res, 406, {
+    code: 'PGRST116',
+    message: 'JSON object requested, multiple (or no) rows returned',
+    details: `The result contains ${rows.length} rows`,
+    hint: null,
+  })
+  // 0 rows — behave like maybeSingle() in dev (return null, not 406)
+  return sendResponse(res, 200, null)
+}
+
 function sendResponse(res, status, data, headers = {}) {
   res.statusCode = status
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -776,12 +807,15 @@ export function createMockSupabaseMiddleware() {
 
     // GPU PROVIDERS
     if (table === 'gpu_providers' && req.method === 'GET') {
-      return sendResponse(res, 200, store.gpu_providers)
+      return sendRows(res, filterByEq(store.gpu_providers, searchParams), isSingleObject)
     }
 
     // GPU LISTINGS
     if (table === 'gpu_listings' && req.method === 'GET') {
-      return sendResponse(res, 200, store.gpu_listings)
+      // maybeSingle() lookups by id (saved-listings POST) need the filter and "no row" must be null, not 406.
+      const rows = filterByEq(store.gpu_listings, searchParams)
+      if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
+      return sendRows(res, rows, isSingleObject)
     }
 
     // WALLETS
@@ -993,21 +1027,29 @@ export function createMockSupabaseMiddleware() {
     }
 
     // SAVED GPU LISTINGS
+    // Mirrors production: UNIQUE (user_id, listing_id), reads and deletes always scoped by the eq filters.
     if (table === 'saved_gpu_listings') {
       if (req.method === 'GET') {
-        return sendResponse(res, 200, store.saved_gpu_listings)
+        return sendRows(res, filterByEq(store.saved_gpu_listings, searchParams), isSingleObject)
       }
       if (req.method === 'POST') {
-        const body = await readJson(req)
-        const row = { id: `save_${Date.now()}`, ...body, created_at: new Date().toISOString() }
-        store.saved_gpu_listings.push(row)
-        return sendResponse(res, 201, [row])
+        const body = extractItemBody(await readJson(req))
+        if (!body.user_id || !body.listing_id) {
+          return sendResponse(res, 400, { code: '23502', message: 'user_id and listing_id are required' })
+        }
+        // Upsert on (user_id, listing_id): saving twice returns the existing row instead of a duplicate.
+        let row = store.saved_gpu_listings.find((r) => r.user_id === body.user_id && r.listing_id === body.listing_id)
+        if (!row) {
+          row = { id: crypto.randomUUID(), user_id: body.user_id, listing_id: body.listing_id, created_at: new Date().toISOString() }
+          store.saved_gpu_listings.push(row)
+        }
+        return sendRows(res, [row], isSingleObject, 201)
       }
       if (req.method === 'DELETE') {
-        const listingId = searchParams.get('listing_id')?.replace(/^eq\./, '')
-        if (listingId) {
-          store.saved_gpu_listings = store.saved_gpu_listings.filter((r) => r.listing_id !== listingId)
-        }
+        const doomed = new Set(filterByEq(store.saved_gpu_listings, searchParams))
+        // Refuse an unfiltered delete rather than wiping every customer's wishlist.
+        if (!searchParams.get('user_id')) return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
+        store.saved_gpu_listings = store.saved_gpu_listings.filter((r) => !doomed.has(r))
         return sendResponse(res, 200, [])
       }
     }

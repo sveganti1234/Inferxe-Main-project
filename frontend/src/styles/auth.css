@@ -14,44 +14,75 @@
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: var(--bg-0, #060a07);
+  /* Same forest palette as the customer console. */
+  background: linear-gradient(180deg, #101d16 0%, #0b1510 60%, #080e0b 100%);
 }
 
 .auth-page__bg {
   position: absolute;
   inset: 0;
-  z-index: -2;
+  z-index: -3;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0.52;
-  filter: saturate(0.85);
+  opacity: 0.3;
+  filter: saturate(0.6) hue-rotate(-12deg) blur(1.5px);
+  transform: scale(1.04);
+  pointer-events: none;
+}
+
+/* Fine emerald grid that fades out toward the edges. */
+.auth-page::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background-image:
+    linear-gradient(rgba(87, 230, 160, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(87, 230, 160, 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  -webkit-mask-image: radial-gradient(ellipse 60% 55% at 50% 45%, #000 20%, transparent 75%);
+  mask-image: radial-gradient(ellipse 60% 55% at 50% 45%, #000 20%, transparent 75%);
   pointer-events: none;
 }
 
 .auth-page__shade {
   position: absolute;
-  inset: 0;
+  inset: -10%;
   z-index: -1;
   background:
-    radial-gradient(900px 500px at 80% 20%, rgba(80, 227, 150, 0.16), transparent 65%),
-    radial-gradient(800px 500px at 20% 80%, rgba(80, 227, 150, 0.1), transparent 65%),
-    linear-gradient(180deg, var(--bg-0, #060a07), rgba(6, 10, 7, 0.55) 22%, rgba(6, 10, 7, 0.72) 75%, var(--bg-0, #060a07));
+    radial-gradient(520px 420px at 50% 42%, rgba(87, 230, 160, 0.14), transparent 70%),
+    radial-gradient(700px 520px at 12% 8%, rgba(23, 59, 43, 0.75), transparent 66%),
+    radial-gradient(700px 520px at 92% 88%, rgba(23, 59, 43, 0.6), transparent 66%),
+    radial-gradient(ellipse 120% 100% at 50% 45%, transparent 45%, #060b08 100%);
+  animation: authAurora 14s ease-in-out infinite alternate;
   pointer-events: none;
 }
 
+@keyframes authAurora {
+  from { transform: translate3d(-1.5%, -1%, 0) scale(1); }
+  to { transform: translate3d(1.5%, 1%, 0) scale(1.05); }
+}
+
 [data-theme="light"] .auth-page {
-  background: var(--bg-0, #f8faf6);
+  background: linear-gradient(180deg, #dce8df 0%, #e5eee7 60%);
 }
 
 [data-theme="light"] .auth-page__bg {
-  opacity: 0.18;
+  opacity: 0.12;
+}
+
+[data-theme="light"] .auth-page::before {
+  background-image:
+    linear-gradient(rgba(8, 123, 80, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(8, 123, 80, 0.07) 1px, transparent 1px);
 }
 
 [data-theme="light"] .auth-page__shade {
   background:
-    radial-gradient(900px 500px at 80% 20%, rgba(14, 165, 233, 0.1), transparent 65%),
-    linear-gradient(180deg, var(--bg-0, #f8faf6), rgba(248, 250, 246, 0.6) 22%, rgba(248, 250, 246, 0.8) 75%, var(--bg-0, #f8faf6));
+    radial-gradient(520px 420px at 50% 42%, rgba(8, 123, 80, 0.1), transparent 70%),
+    radial-gradient(700px 520px at 12% 8%, rgba(201, 221, 207, 0.95), transparent 66%),
+    radial-gradient(700px 520px at 92% 88%, rgba(201, 221, 207, 0.85), transparent 66%);
 }
 
 .auth-container {
@@ -59,6 +90,12 @@
   max-width: 440px;
   position: relative;
   z-index: 2;
+  animation: authRise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes authRise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
 }
 
 .auth-header {
@@ -73,11 +110,21 @@
 
 .auth-title {
   font-family: var(--font-display);
-  font-size: 1.6rem;
-  font-weight: 600;
+  font-size: 1.75rem;
+  font-weight: 700;
   color: var(--ink);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   margin: 0 0 6px 0;
+  background: linear-gradient(180deg, #f2fbf5 30%, #9eeec6);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+[data-theme="light"] .auth-title {
+  background: linear-gradient(180deg, #172b21 30%, #087b50);
+  -webkit-background-clip: text;
+  background-clip: text;
 }
 
 .auth-subtitle {
@@ -86,28 +133,59 @@
   margin: 0;
 }
 
-.auth-card {
-  position: relative;
-  background: rgba(12, 18, 14, 0.88);
-  -webkit-backdrop-filter: blur(24px);
-  backdrop-filter: blur(24px);
-  border: 1px solid rgba(238, 242, 234, 0.12);
-  border-radius: 18px;
-  padding: 32px 30px;
-  box-shadow:
-    0 24px 50px -12px rgba(0, 0, 0, 0.85),
-    0 0 0 1px rgba(255, 255, 255, 0.03),
-    0 0 50px -15px rgba(80, 227, 150, 0.12);
+@property --auth-spin {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
 }
 
+.auth-card {
+  position: relative;
+  /* Same emerald card surface as the GPU marketplace cards. */
+  background:
+    radial-gradient(120% 60% at 50% 0%, rgba(87, 230, 160, 0.08), transparent 60%),
+    linear-gradient(165deg, rgba(32, 59, 48, 0.94) 0%, rgba(23, 43, 33, 0.94) 45%, rgba(16, 27, 22, 0.96) 100%);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(87, 230, 160, 0.16);
+  border-radius: 20px;
+  padding: 32px 30px;
+  box-shadow:
+    0 30px 60px -18px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 0 70px -20px rgba(87, 230, 160, 0.28);
+}
+
+/* Slowly rotating emerald light travelling around the card border. */
 .auth-card::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: 10%;
-  right: 10%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(80, 227, 150, 0.4), transparent);
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  background: conic-gradient(from var(--auth-spin), transparent 0deg, rgba(87, 230, 160, 0.9) 40deg, transparent 100deg, transparent 220deg, rgba(87, 230, 160, 0.45) 260deg, transparent 320deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: authSpin 7s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes authSpin {
+  to { --auth-spin: 360deg; }
+}
+
+[data-theme="light"] .auth-card {
+  background: linear-gradient(165deg, rgba(250, 253, 251, 0.96), rgba(238, 245, 240, 0.96));
+  border-color: rgba(8, 123, 80, 0.2);
+  box-shadow:
+    0 26px 50px -20px rgba(23, 43, 33, 0.35),
+    inset 0 1px 0 #fff,
+    0 0 60px -24px rgba(8, 123, 80, 0.35);
+}
+
+[data-theme="light"] .auth-card::before {
+  background: conic-gradient(from var(--auth-spin), transparent 0deg, rgba(8, 123, 80, 0.85) 40deg, transparent 100deg, transparent 220deg, rgba(8, 123, 80, 0.4) 260deg, transparent 320deg);
 }
 
 /* ── Tabs (Sign In / Sign Up) ────────────────────────────── */
@@ -206,6 +284,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  z-index: 1;
+  transition: color 0.2s ease;
 }
 
 .auth-input-icon svg {
@@ -220,18 +300,62 @@
   font-family: var(--font-body);
   font-size: 0.92rem;
   color: var(--ink);
-  background: #070c08;
-  border: 1px solid rgba(238, 242, 234, 0.12);
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6);
-  transition: all 0.2s ease;
+  background: rgba(8, 15, 11, 0.72);
+  border: 1px solid rgba(87, 230, 160, 0.14);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.45);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.auth-input:hover {
+  border-color: rgba(87, 230, 160, 0.3);
 }
 
 .auth-input:focus {
   outline: none;
-  border-color: var(--brand);
+  background: rgba(8, 15, 11, 0.9);
+  border-color: #57e6a0;
   box-shadow:
-    inset 0 2px 4px rgba(0, 0, 0, 0.6),
-    0 0 0 2px rgba(80, 227, 150, 0.22);
+    inset 0 2px 4px rgba(0, 0, 0, 0.45),
+    0 0 0 3px rgba(87, 230, 160, 0.18),
+    0 0 22px -6px rgba(87, 230, 160, 0.55);
+}
+
+.auth-input-wrap:focus-within .auth-input-icon {
+  color: #57e6a0;
+}
+
+/* Browser autofill paints inputs slate blue; keep them on-theme. */
+.auth-input:-webkit-autofill,
+.auth-input:-webkit-autofill:hover,
+.auth-input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--ink);
+  caret-color: var(--ink);
+  -webkit-box-shadow: 0 0 0 1000px #0c1812 inset;
+  box-shadow: 0 0 0 1000px #0c1812 inset;
+  transition: background-color 9999s ease-out 0s;
+}
+
+[data-theme="light"] .auth-input {
+  background: #f4f8f5;
+  border-color: rgba(8, 123, 80, 0.2);
+  box-shadow: inset 0 1px 2px rgba(23, 43, 33, 0.08);
+}
+
+[data-theme="light"] .auth-input:focus {
+  background: #fff;
+  border-color: #087b50;
+  box-shadow: 0 0 0 3px rgba(8, 123, 80, 0.15);
+}
+
+[data-theme="light"] .auth-input-wrap:focus-within .auth-input-icon {
+  color: #087b50;
+}
+
+[data-theme="light"] .auth-input:-webkit-autofill,
+[data-theme="light"] .auth-input:-webkit-autofill:hover,
+[data-theme="light"] .auth-input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #eef5f0 inset;
+  box-shadow: 0 0 0 1000px #eef5f0 inset;
 }
 
 .auth-input.is-error {
@@ -308,9 +432,14 @@
 }
 
 .auth-checkbox-input:checked + .auth-checkbox-custom {
-  background: linear-gradient(180deg, #6ee7b7, #50e396);
-  border-color: #144530;
-  box-shadow: 0 0 6px rgba(80, 227, 150, 0.5);
+  background: linear-gradient(180deg, #7ff0b8, #57e6a0);
+  border-color: #1f7a52;
+  box-shadow: 0 0 8px rgba(87, 230, 160, 0.5);
+}
+
+.auth-checkbox-input:focus-visible + .auth-checkbox-custom {
+  outline: 2px solid #57e6a0;
+  outline-offset: 2px;
 }
 
 .auth-checkbox-custom svg {
@@ -322,6 +451,9 @@
 
 /* ── Submit Button ───────────────────────────────────────── */
 .auth-btn-submit {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -329,26 +461,63 @@
   width: 100%;
   padding: 13px 20px;
   margin-top: 6px;
-  border-radius: 11px;
-  font-size: 0.94rem;
+  border-radius: 12px;
+  font-size: 0.95rem;
   font-weight: 600;
-  color: #060d00;
-  background: linear-gradient(180deg, #d1fae5 0%, #98d913 46%, #50e396 54%, #1f6448 100%);
-  border: 1px solid #144530;
+  color: #04140c;
+  background: linear-gradient(180deg, #7ff0b8 0%, #57e6a0 50%, #34c584 100%);
+  border: 1px solid #2aa36c;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.6),
-    0 10px 24px -6px rgba(80, 227, 150, 0.5),
-    0 2px 4px rgba(0, 0, 0, 0.4);
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 10px 26px -8px rgba(87, 230, 160, 0.6),
+    0 2px 4px rgba(0, 0, 0, 0.35);
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.2s ease;
+}
+
+/* Light sweep across the button on hover. */
+.auth-btn-submit::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.45) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 0.7s ease;
+}
+
+.auth-btn-submit:hover:not(:disabled)::after {
+  transform: translateX(120%);
+}
+
+.auth-btn-submit svg:last-child {
+  transition: transform 0.2s ease;
+}
+
+.auth-btn-submit:hover:not(:disabled) svg:last-child {
+  transform: translateX(3px);
+}
+
+.auth-btn-submit:focus-visible {
+  outline: 2px solid #b9f5d6;
+  outline-offset: 3px;
 }
 
 .auth-btn-submit:hover:not(:disabled) {
   transform: translateY(-2px);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.7),
-    0 14px 30px -6px rgba(80, 227, 150, 0.75),
-    0 2px 4px rgba(0, 0, 0, 0.4);
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 16px 34px -8px rgba(87, 230, 160, 0.8),
+    0 2px 4px rgba(0, 0, 0, 0.35);
+}
+
+[data-theme="light"] .auth-btn-submit {
+  color: #fff;
+  background: linear-gradient(180deg, #13a26b 0%, #087b50 100%);
+  border-color: #066540;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 10px 24px -10px rgba(8, 123, 80, 0.6);
 }
 
 .auth-btn-submit:active:not(:disabled) {
@@ -535,7 +704,11 @@
   content: '';
   flex: 1;
   height: 1px;
-  background: var(--line);
+  background: linear-gradient(90deg, transparent, rgba(87, 230, 160, 0.3));
+}
+
+.auth-divider::after {
+  background: linear-gradient(90deg, rgba(87, 230, 160, 0.3), transparent);
 }
 
 /* ── Social SSO ──────────────────────────────────────────── */
@@ -555,16 +728,189 @@
   font-size: 0.82rem;
   font-weight: 500;
   color: var(--ink-2);
-  background: #070c08;
-  border: 1px solid var(--line);
+  background: rgba(8, 15, 11, 0.6);
+  border: 1px solid rgba(87, 230, 160, 0.14);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: color 0.2s, border-color 0.2s, background 0.2s, transform 0.2s, box-shadow 0.2s;
 }
 
-.auth-social-btn:hover {
+.auth-social-btn:hover:not(:disabled) {
   color: var(--ink);
-  border-color: var(--line-2);
-  background: var(--bg-2);
+  border-color: rgba(87, 230, 160, 0.45);
+  background: rgba(87, 230, 160, 0.08);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px -10px rgba(87, 230, 160, 0.5);
+}
+
+.auth-social-btn:focus-visible {
+  outline: 2px solid #57e6a0;
+  outline-offset: 2px;
+}
+
+[data-theme="light"] .auth-social-btn {
+  background: #f4f8f5;
+  border-color: rgba(8, 123, 80, 0.2);
+}
+
+[data-theme="light"] .auth-social-btn:hover:not(:disabled) {
+  background: #e6f2ea;
+  border-color: rgba(8, 123, 80, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-container,
+  .auth-page__shade,
+  .auth-card::before {
+    animation: none;
+  }
+  .auth-btn-submit::after {
+    display: none;
+  }
+}
+
+/* ── Sign-in: centred form over a GPU backdrop ──────────────── */
+.auth-page--split .auth-container {
+  max-width: 420px;
+}
+
+.auth-page--split .auth-title {
+  font-size: 2rem;
+}
+
+/* Card is slightly translucent so the chip glow shows through its blur. */
+.auth-page--split .auth-card {
+  background:
+    radial-gradient(120% 60% at 50% 0%, rgba(87, 230, 160, 0.08), transparent 60%),
+    linear-gradient(165deg, rgba(32, 59, 48, 0.82) 0%, rgba(23, 43, 33, 0.84) 45%, rgba(16, 27, 22, 0.88) 100%);
+}
+
+/* The showcase is now a full-page decorative layer behind the form. */
+.auth-showcase {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  isolation: isolate;
+  pointer-events: none;
+}
+
+.auth-showcase__shade {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background:
+    radial-gradient(ellipse 55% 60% at 50% 50%, rgba(87, 230, 160, 0.12), transparent 70%),
+    radial-gradient(ellipse 120% 100% at 50% 50%, rgba(8, 14, 11, 0.35) 30%, rgba(8, 14, 11, 0.95) 100%);
+}
+
+/* Rings and the GPU die are centred on the card itself (a large box with equal overhang on every side). */
+.auth-card-wrap {
+  position: relative;
+}
+
+.auth-visual {
+  position: absolute;
+  inset: -700px;
+  z-index: -1;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  perspective: 1200px;
+}
+
+.auth-visual > * {
+  grid-area: 1 / 1;
+}
+
+.auth-visual::before {
+  content: '';
+  grid-area: 1 / 1;
+  width: 620px;
+  height: 620px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(87, 230, 160, 0.2), transparent 65%);
+  filter: blur(14px);
+  animation: authBreathe 5s ease-in-out infinite alternate;
+}
+
+.auth-visual__ring {
+  width: 720px;
+  height: 720px;
+  border-radius: 50%;
+  border: 1px solid rgba(87, 230, 160, 0.14);
+  border-top-color: rgba(87, 230, 160, 0.75);
+  animation: authOrbit 14s linear infinite;
+}
+
+.auth-visual__ring--2 {
+  width: 880px;
+  height: 880px;
+  border: 1px dashed rgba(87, 230, 160, 0.18);
+  animation-duration: 60s;
+  animation-direction: reverse;
+}
+
+.auth-visual__ring--3 {
+  width: 1040px;
+  height: 1040px;
+  border: 1px solid rgba(87, 230, 160, 0.06);
+  border-right-color: rgba(87, 230, 160, 0.4);
+  animation-duration: 30s;
+}
+
+@keyframes authBreathe {
+  from { opacity: 0.6; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1.06); }
+}
+
+@keyframes authOrbit {
+  to { transform: rotate(360deg); }
+}
+
+.auth-page--split .auth-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.auth-secure {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 12px;
+  font-size: 0.76rem;
+  color: var(--ink-3);
+}
+
+.auth-secure svg {
+  color: #57e6a0;
+}
+
+[data-theme="light"] .auth-showcase__shade {
+  background: radial-gradient(ellipse 55% 60% at 50% 50%, rgba(8, 123, 80, 0.1), transparent 70%);
+}
+
+[data-theme="light"] .auth-page--split .auth-card {
+  background: linear-gradient(165deg, rgba(250, 253, 251, 0.9), rgba(238, 245, 240, 0.92));
+}
+
+/* Phones: keep only the soft glow and the inner ring. */
+@media (max-width: 640px) {
+  .auth-visual__ring--2,
+  .auth-visual__ring--3 {
+    display: none;
+  }
+  .auth-visual__ring {
+    width: 480px;
+    height: 480px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-visual::before,
+  .auth-visual__ring {
+    animation: none;
+  }
 }
 
 /* ── Footer ──────────────────────────────────────────────── */
@@ -1441,3 +1787,290 @@
   }
 }
 
+
+/* ── Sign-in / sign-up popup over public pages ───────────────── */
+.auth-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 100500; /* above the navbar and the assistant bubble */
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  overflow-y: auto;
+  padding: clamp(16px, 6vh, 64px) 16px;
+  overflow-x: hidden; /* the sheet starts at the viewport's right edge */
+}
+
+/* Darkens and blurs the page; AuthModal fades its opacity in (250 ms) and out. */
+.auth-modal__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100499;
+  background:
+    radial-gradient(ellipse 60% 70% at 50% 50%, rgba(23, 107, 74, 0.16), transparent 70%),
+    rgba(4, 9, 6, 0.8);
+  /* Light blur: a heavy one is recomputed on every frame of the fade and makes the opening stutter. */
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+  will-change: opacity;
+}
+
+.auth-modal__panel {
+  position: relative;
+  width: 100%;
+  max-width: 460px;
+  margin: auto 0;
+  outline: none;
+}
+
+/* Glowing glass panel that condenses out of the particle splash, then hands over to the form's card. */
+.auth-modal__sheet {
+  position: absolute;
+  inset: -14px;
+  z-index: 0;
+  border-radius: 24px;
+  pointer-events: none;
+  background:
+    radial-gradient(120% 70% at 100% 50%, rgba(87, 230, 160, 0.14), transparent 60%),
+    linear-gradient(165deg, #203b30 0%, #172b21 50%, #101b16 100%);
+  /* No backdrop-filter here: this element moves and scales every frame, so it stays a cheap GPU layer. */
+  will-change: transform, opacity;
+  border: 1px solid rgba(87, 230, 160, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 0 0 1px rgba(87, 230, 160, 0.08),
+    0 0 70px -12px rgba(87, 230, 160, 0.45),
+    0 40px 80px -30px rgba(0, 0, 0, 0.85);
+}
+
+.auth-modal__content {
+  position: relative;
+  z-index: 1;
+}
+
+/* Inside the popup the page behind is already blurred: the card skips its own blur, which would be
+   recomputed on every frame while the form fades in. A near-opaque surface looks the same. */
+.auth-page--modal .auth-card {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(120% 60% at 50% 0%, rgba(87, 230, 160, 0.08), transparent 60%),
+    linear-gradient(165deg, #1f392e 0%, #162a20 45%, #101b16 100%);
+}
+
+[data-theme="light"] .auth-page--modal .auth-card {
+  background: linear-gradient(165deg, #fafdfb, #eef5f0);
+}
+
+.auth-modal__close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid rgba(87, 230, 160, 0.2);
+  background: rgba(16, 27, 22, 0.8);
+  color: #a8b9ae;
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s;
+}
+
+.auth-modal__close:hover {
+  color: #f0f7f2;
+  border-color: rgba(87, 230, 160, 0.55);
+}
+
+.auth-modal__close:focus-visible {
+  outline: 2px solid #57e6a0;
+  outline-offset: 2px;
+}
+
+/* Inside the popup the auth page is just the form: no full-screen backdrop. */
+.auth-page--modal {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  overflow: visible;
+  background: none;
+}
+
+.auth-page--modal::before {
+  display: none;
+}
+
+.auth-page--modal .auth-container {
+  max-width: none;
+}
+
+.auth-page--modal .auth-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 14px;
+}
+
+.auth-page--modal .auth-secure {
+  margin: 0;
+}
+
+[data-theme="light"] .auth-modal__backdrop {
+  background: rgba(23, 43, 33, 0.38);
+}
+
+[data-theme="light"] .auth-modal__sheet {
+  background: linear-gradient(165deg, rgba(250, 253, 251, 0.94), rgba(232, 242, 236, 0.94));
+  border-color: rgba(8, 123, 80, 0.35);
+  box-shadow: 0 0 60px -16px rgba(8, 123, 80, 0.45), 0 30px 60px -28px rgba(23, 43, 33, 0.45);
+}
+
+[data-theme="light"] .auth-modal__close {
+  background: rgba(250, 253, 251, 0.9);
+  color: #4a6355;
+}
+
+@media (max-width: 520px) {
+  .auth-modal__sheet {
+    inset: -8px;
+  }
+}
+
+[data-theme="light"] .auth-page--modal {
+  background: none;
+}
+
+/* ── Card hover: same tilt, border glow and sheen as the GPU marketplace cards ──
+   useTilt sets --tilt-x/--tilt-y/--glare-x/--glare-y/--edge and [data-tilting] on .auth-tilt. */
+@property --edge {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --hover {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.auth-tilt {
+  isolation: isolate;
+  perspective: 1100px;
+  transition: --edge 0.45s ease, --hover 0.45s ease; /* glow fades out on leave */
+}
+
+.auth-tilt[data-tilting] {
+  --hover: 1;
+  transition-duration: 0.15s;
+}
+
+/* Soft emerald light behind the card, following the cursor near the edges. */
+.auth-tilt::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 22px;
+  pointer-events: none;
+  background: radial-gradient(circle at var(--glare-x, 50%) var(--glare-y, 50%), rgba(52, 211, 153, 0.55), rgba(16, 185, 129, 0.2) 25%, transparent 45%);
+  filter: blur(18px);
+  opacity: calc(var(--edge) * 0.6);
+}
+
+/* Gentler than the GPU cards (40% of the angle): this card holds a form. */
+.auth-tilt > .auth-card {
+  transform: rotateX(calc(var(--tilt-x, 0deg) * 0.4)) rotateY(calc(var(--tilt-y, 0deg) * 0.4)) translateY(0);
+  transition: transform 0.55s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.4s ease, border-color 0.4s ease;
+}
+
+.auth-tilt[data-tilting] > .auth-card {
+  transform: rotateX(calc(var(--tilt-x, 0deg) * 0.4)) rotateY(calc(var(--tilt-y, 0deg) * 0.4)) translateY(-4px);
+  transition-duration: 0.12s, 0.3s, 0.3s;
+  border-color: rgba(126, 232, 186, 0.32);
+  box-shadow:
+    0 30px 60px -18px rgba(0, 0, 0, 0.8),
+    0 0 0 1px rgba(80, 227, 150, 0.1),
+    0 28px 60px -28px rgba(80, 227, 150, 0.5);
+}
+
+/* Border: cursor-following mint highlight layered over the travelling light. */
+.auth-tilt > .auth-card::before {
+  padding: 1.5px;
+  background:
+    radial-gradient(circle at var(--glare-x, 50%) var(--glare-y, 50%),
+      rgb(163 230 196 / calc(var(--edge) * 0.95)),
+      rgb(52 211 153 / calc(var(--edge) * 0.55)) 16%,
+      rgb(16 185 129 / calc(var(--edge) * 0.2)) 32%,
+      transparent 46%),
+    conic-gradient(from var(--auth-spin), transparent 0deg, rgba(87, 230, 160, 0.9) 40deg, transparent 100deg, transparent 220deg, rgba(87, 230, 160, 0.45) 260deg, transparent 320deg);
+}
+
+/* Sheen: spotlight under the cursor + a mint holo band. z-index -1 keeps it under the text. */
+.auth-tilt > .auth-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at var(--glare-x, 50%) var(--glare-y, 50%), rgba(170, 255, 214, 0.14), transparent 55%),
+    linear-gradient(115deg, transparent 32%, rgba(80, 227, 150, 0.07) 42%, rgba(190, 255, 225, 0.12) 50%, rgba(52, 211, 153, 0.07) 58%, transparent 68%);
+  background-size: 100% 100%, 260% 260%;
+  background-position: center, var(--glare-x, 50%) var(--glare-y, 50%);
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+
+.auth-tilt[data-tilting] > .auth-card::after {
+  opacity: 1;
+}
+
+[data-theme="light"] .auth-tilt::before {
+  background: radial-gradient(circle at var(--glare-x, 50%) var(--glare-y, 50%), rgba(23, 107, 74, 0.4), rgba(23, 107, 74, 0.14) 25%, transparent 45%);
+}
+
+[data-theme="light"] .auth-tilt > .auth-card::before {
+  background:
+    radial-gradient(circle at var(--glare-x, 50%) var(--glare-y, 50%),
+      rgb(8 123 80 / calc(var(--edge) * 0.9)),
+      rgb(23 107 74 / calc(var(--edge) * 0.45)) 18%,
+      transparent 44%),
+    conic-gradient(from var(--auth-spin), transparent 0deg, rgba(8, 123, 80, 0.85) 40deg, transparent 100deg, transparent 220deg, rgba(8, 123, 80, 0.4) 260deg, transparent 320deg);
+}
+
+[data-theme="light"] .auth-tilt[data-tilting] > .auth-card {
+  border-color: rgba(8, 123, 80, 0.4);
+  box-shadow: 0 26px 50px -20px rgba(23, 43, 33, 0.4), 0 0 0 1px rgba(8, 123, 80, 0.12);
+}
+
+[data-theme="light"] .auth-tilt > .auth-card::after {
+  background:
+    radial-gradient(circle at var(--glare-x, 50%) var(--glare-y, 50%), rgba(255, 255, 255, 0.7), transparent 45%),
+    linear-gradient(115deg, transparent 32%, rgba(8, 123, 80, 0.05) 45%, rgba(255, 255, 255, 0.4) 50%, rgba(8, 123, 80, 0.05) 55%, transparent 68%);
+  background-size: 100% 100%, 260% 260%;
+  background-position: center, var(--glare-x, 50%) var(--glare-y, 50%);
+}
+
+@media (prefers-reduced-motion: reduce), (hover: none) {
+  .auth-tilt > .auth-card,
+  .auth-tilt[data-tilting] > .auth-card {
+    transform: none;
+  }
+  .auth-tilt > .auth-card::after {
+    display: none;
+  }
+}
+
+/* Canvas for the liquid-particle splash (drawn by liquidSplash.ts), between the dimmed page and the popup. */
+.auth-modal__splash {
+  position: fixed;
+  inset: 0;
+  z-index: 100499;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+}

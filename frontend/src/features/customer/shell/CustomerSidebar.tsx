@@ -1,10 +1,9 @@
-import { useState, type RefObject } from 'react'
+import { useCallback, useEffect, useState, type RefObject } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { NavLink } from 'react-router-dom'
-import { ExternalLink, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router-dom'
+import { ChevronDown, ExternalLink, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
 import { LogoMark } from '../../../components/Logo'
-import { CONSOLE_SECTIONS, NAV_GROUPS, getSection, sectionHref } from '../navigation'
+import { CONSOLE_SECTIONS, NAV_GROUPS, getSection, sectionForPath, sectionHref, type ConsoleSection } from '../navigation'
 import type { ConsoleSignals } from './useConsoleSignals'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { fetchWorkspaceBudget } from '../data/serviceClients'
@@ -13,6 +12,59 @@ import { formatCurrency, selectLedger, selectMonthSpend, selectPlan } from '../d
 
 const ACTIVE_SPRING = { type: 'spring', stiffness: 420, damping: 36, mass: 0.9 } as const
 const HOVER_SPRING = { type: 'spring', stiffness: 500, damping: 40, opacity: { duration: 0.12 } } as const
+
+type NavGroup = ConsoleSection['group']
+
+/** Collapsed navigation groups are remembered per browser (a convenience only — never required). */
+export const NAV_GROUPS_STORAGE_KEY = 'inferxe_cx_nav_collapsed_groups_v1'
+
+function readCollapsedGroups(): Set<NavGroup> {
+  try {
+    const raw = localStorage.getItem(NAV_GROUPS_STORAGE_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    return new Set(Array.isArray(parsed) ? (parsed.filter((g) => NAV_GROUPS.includes(g as NavGroup)) as NavGroup[]) : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function writeCollapsedGroups(groups: Set<NavGroup>): void {
+  try {
+    localStorage.setItem(NAV_GROUPS_STORAGE_KEY, JSON.stringify([...groups]))
+  } catch {
+    /* storage unavailable: the state simply isn't remembered */
+  }
+}
+
+/** Collapsible-group state: toggled by the user, and the group of the current route always reopens. */
+function useCollapsedGroups(activeGroup: NavGroup | null) {
+  const [collapsed, setCollapsed] = useState<Set<NavGroup>>(readCollapsedGroups)
+
+  useEffect(() => {
+    if (!activeGroup) return
+    setCollapsed((prev) => {
+      if (!prev.has(activeGroup)) return prev
+      const next = new Set(prev)
+      next.delete(activeGroup)
+      writeCollapsedGroups(next)
+      return next
+    })
+  }, [activeGroup])
+
+  const toggle = useCallback((group: NavGroup) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(group)) next.delete(group)
+      else next.add(group)
+      writeCollapsedGroups(next)
+      return next
+    })
+  }, [])
+
+  return { collapsed, toggle }
+}
+
+const groupDomId = (group: NavGroup) => `cx-nav-group-${group.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
 
 /**
  * Monthly spend limit: the budget the customer saved (8002 /api/workspace/settings) against this
@@ -71,6 +123,9 @@ export function CustomerSidebar({
   closeButtonRef: RefObject<HTMLButtonElement | null>
 }) {
   const [hovered, setHovered] = useState<string | null>(null)
+  const { pathname } = useLocation()
+  const activeGroup = sectionForPath(pathname)?.group ?? null
+  const { collapsed, toggle } = useCollapsedGroups(activeGroup)
   // Collapsed (icon-only) sidebar: names appear beside each icon through the console's HoverTip.
   const showRail = rail && !mobile
   const railTip = (text: string) => (showRail ? { 'data-tip': text, 'data-tip-side': 'right' } : {})
@@ -119,10 +174,31 @@ export function CustomerSidebar({
       </div>
 
       <nav className="cx-nav" onMouseLeave={() => setHovered(null)}>
-        {NAV_GROUPS.map((group) => (
-          <div className="cx-nav__group" key={group}>
-            <div className="cx-nav__label">{group}</div>
-            {CONSOLE_SECTIONS.filter((s) => s.group === group).map((section) => {
+        {NAV_GROUPS.map((group) => {
+          const sections = CONSOLE_SECTIONS.filter((s) => s.group === group && !s.hideInNav)
+          if (sections.length === 0) return null
+          // Single-item groups (General) are not collapsible; the icon rail always shows every item.
+          const collapsible = sections.length > 1 && !showRail
+          const isOpen = !collapsible || !collapsed.has(group)
+          const listId = groupDomId(group)
+          return (
+          <div className={`cx-nav__group${isOpen ? '' : ' is-collapsed'}`} key={group}>
+            {collapsible ? (
+              <button
+                type="button"
+                className="cx-nav__label cx-nav__toggle"
+                aria-expanded={isOpen}
+                aria-controls={listId}
+                onClick={() => toggle(group)}
+              >
+                <span className="cx-nav__label-text">{group}</span>
+                <ChevronDown size={13} className="cx-nav__chevron" aria-hidden="true" />
+              </button>
+            ) : (
+              <div className="cx-nav__label">{group}</div>
+            )}
+            <div className="cx-nav__items" id={listId} hidden={!isOpen}>
+            {isOpen && sections.map((section) => {
               const Icon = section.icon
               return (
                 <NavLink
@@ -159,8 +235,10 @@ export function CustomerSidebar({
                 </NavLink>
               )
             })}
+            </div>
           </div>
-        ))}
+          )
+        })}
       </nav>
 
       <div className="cx-sidebar__footer">

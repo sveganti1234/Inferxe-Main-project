@@ -4,7 +4,7 @@
  * If live data is unavailable or unpopulated in development, offers clearly labelled
  * sample sovereign GPU configurations for exploration and comparison.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   Cpu,
@@ -107,6 +107,7 @@ function ListingCard({
             className={`cx-listing__iconbtn ${saved ? 'cx-listing__iconbtn--active' : ''}`}
             onClick={onToggleSaved}
             disabled={busy}
+            aria-busy={busy || undefined}
             aria-pressed={saved}
             aria-label={saved ? `Remove ${label} from saved listings` : `Save ${label}`}
             title={saved ? 'Remove from Wishlist' : 'Save to Wishlist'}
@@ -320,24 +321,35 @@ export default function GpusPage() {
   )
   const filtersActive = Boolean(query.trim() || providerId || region || archOrStatus !== 'all' || savedFilter === 'saved')
 
+  // One save/unsave at a time per listing; the ref closes the gap before the disabled state renders.
+  const inFlight = useRef(new Set<string>())
   const toggle = async (listing: ListingView, currentlySaved: boolean) => {
+    if (inFlight.current.has(listing.id)) return
+    inFlight.current.add(listing.id)
     setBusyId(listing.id)
     setMessage(null)
     if (listing.isSample) {
       // Development sample data wishlist toggle (persisted locally)
       toggleLocalWishlistId(listing.id)
       setOverrides((o) => ({ ...o, [listing.id]: !currentlySaved }))
+      inFlight.current.delete(listing.id)
       setBusyId(null)
       return
     }
     try {
+      // The customer API (saved_gpu_listings) is the single source of truth shared with the Wishlist page.
       if (currentlySaved) await unsaveGpuListing(listing.id)
       else await saveGpuListing(listing.id)
       setOverrides((o) => ({ ...o, [listing.id]: !currentlySaved }))
+      setMessage({
+        tone: 'success',
+        text: currentlySaved ? `Removed ${listing.name} from your wishlist.` : `Saved ${listing.name} to your wishlist.`,
+      })
       refresh()
     } catch (err) {
       setMessage({ tone: 'error', text: err instanceof CustomerApiError ? err.message : 'That change could not be saved.' })
     } finally {
+      inFlight.current.delete(listing.id)
       setBusyId(null)
     }
   }

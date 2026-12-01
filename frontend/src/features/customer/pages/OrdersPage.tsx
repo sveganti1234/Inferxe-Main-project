@@ -124,16 +124,21 @@ export default function OrdersPage() {
   }
 
   return (
-    <div className="cx-page">
+    <div className="cx-page cx-orders-page">
       {/* ── Context & Page Header ── */}
-      <div className="cx-deploy-header-group">
-        <div className="cx-deploy-context-bar">
-          <Link to="/dashboard/app" className="cx-deploy-backlink">
-            <ChevronLeft size={16} /> Back to overview
-          </Link>
+      <header className="cx-orders-header">
+        <Link to="/dashboard/app" className="cx-orders-backlink">
+          <ChevronLeft size={16} /> Back to overview
+        </Link>
+        <h1 className="cx-title">Orders & Cost History</h1>
+        <p className="cx-subtitle">Track active, completed, and archived compute orders.</p>
+        <div className="cx-orders-header-actions">
+          <ButtonLink to="/dashboard/app/gpus" variant="primary">
+            <Plus size={16} /> New Compute Order
+          </ButtonLink>
           <button
             type="button"
-            className="cx-iconbtn cx-deploy-refresh-btn"
+            className="cx-iconbtn cx-orders-refresh"
             onClick={refresh}
             title="Refresh order records"
             aria-label="Refresh orders"
@@ -141,19 +146,7 @@ export default function OrdersPage() {
             <RefreshCw size={15} className={state.status === 'loading' ? 'is-spinning' : ''} />
           </button>
         </div>
-
-        <div className="cx-deploy-main-header">
-          <div className="cx-deploy-header-text">
-            <h1 className="cx-title">Orders & Cost History</h1>
-            <p className="cx-subtitle">Track active, completed, and archived compute orders.</p>
-          </div>
-          <div className="cx-deploy-header-actions">
-            <ButtonLink to="/dashboard/app/gpus" variant="primary">
-              <Plus size={16} /> New Compute Order
-            </ButtonLink>
-          </div>
-        </div>
-      </div>
+      </header>
 
       {/* ── Alerts & Feedback Banner ── */}
       {actionSuccess ? (
@@ -176,41 +169,36 @@ export default function OrdersPage() {
       ) : null}
 
       {/* ── Orders Card with Toolbar & Table ── */}
-      <Card>
+      <Card className="cx-orders-card">
         {/* Section Heading */}
-        <div className="cx-deploy-section-header">
-          <div className="cx-deploy-section-title-wrap">
-            <div className="cx-deploy-section-icon">
-              <Receipt size={18} />
-            </div>
-            <div>
-              <h2 className="cx-deploy-section-title">Orders & Compute History</h2>
-              <p className="cx-deploy-section-sub">
-                Track historical and active GPU instance reservations, durations, and estimated expenditures.
-              </p>
-            </div>
+        <div className="cx-orders-card-head">
+          <div className="cx-orders-card-icon" aria-hidden="true">
+            <Receipt size={18} />
           </div>
-          <ButtonLink to="/dashboard/app/gpus" variant="secondary" size="sm">
-            <Plus size={14} /> New Compute Order
-          </ButtonLink>
+          <div className="cx-orders-card-text">
+            <h2 className="cx-orders-card-title">Orders & Compute History</h2>
+            <p className="cx-orders-card-sub">
+              Track historical and active GPU instance reservations, durations, and estimated expenditures.
+            </p>
+          </div>
         </div>
 
         {/* Search & Status Tabs Toolbar */}
-        <div className="cx-deploy-toolbar">
-          <div className="cx-search-wrap">
-            <Search size={15} className="cx-search-icon" />
+        <div className="cx-orders-toolbar">
+          <div className="cx-orders-search">
+            <Search size={15} className="cx-orders-search-icon" aria-hidden="true" />
             <input
               type="text"
               placeholder="Search by order ID, workload, datacenter..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="cx-input cx-search-input"
+              className="cx-input cx-search-input cx-orders-search-input"
               aria-label="Search compute orders"
             />
             {searchQuery ? (
               <button
                 type="button"
-                className="cx-search-clear"
+                className="cx-orders-search-clear"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear search query"
               >
@@ -219,7 +207,7 @@ export default function OrdersPage() {
             ) : null}
           </div>
 
-          <div className="cx-deploy-status-pills" role="tablist" aria-label="Order status filter tabs">
+          <div className="cx-orders-filters" role="tablist" aria-label="Order status filter tabs">
             {(
               [
                 { id: 'all', label: 'All', count: counts.all },
@@ -286,8 +274,18 @@ export default function OrdersPage() {
             }
           />
         ) : (
-          <div className="cx-table-wrap">
-            <table className="cx-table cx-table--stack" aria-label="Customer compute orders">
+          <div className="cx-table-wrap cx-orders-table-wrap">
+            <table className="cx-table cx-orders-table" aria-label="Customer compute orders">
+              <colgroup>
+                <col className="cx-orders-col-id" />
+                <col className="cx-orders-col-workload" />
+                <col className="cx-orders-col-facility" />
+                <col className="cx-orders-col-date" />
+                <col className="cx-orders-col-duration" />
+                <col className="cx-orders-col-cost" />
+                <col className="cx-orders-col-status" />
+                <col className="cx-orders-col-action" />
+              </colgroup>
               <thead>
                 <tr>
                   <th scope="col">Order ID</th>
@@ -295,9 +293,9 @@ export default function OrdersPage() {
                   <th scope="col">Datacenter Facility</th>
                   <th scope="col">Order Date</th>
                   <th scope="col">Duration</th>
-                  <th scope="col">Estimated Cost</th>
+                  <th scope="col" className="is-num">Estimated Cost</th>
                   <th scope="col">Status</th>
-                  <th scope="col" className="cx-actions-th">
+                  <th scope="col" className="cx-orders-action-cell">
                     Action
                   </th>
                 </tr>
@@ -340,7 +338,7 @@ export default function OrdersPage() {
                         <span className="cx-order-duration">{order.duration}</span>
                       </td>
 
-                      <td data-label="Estimated Cost">
+                      <td data-label="Estimated Cost" className="is-num">
                         <span className="cx-order-cost-bold">{order.estimatedCost}</span>
                       </td>
 
@@ -356,7 +354,7 @@ export default function OrdersPage() {
                         </StatusPill>
                       </td>
 
-                      <td data-label="Action" className="cx-actions-td">
+                      <td data-label="Action" className="cx-orders-action-cell">
                         <div className="cx-order-row-actions">
                           <Button
                             variant="secondary"

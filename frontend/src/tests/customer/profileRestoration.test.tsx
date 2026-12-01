@@ -103,7 +103,7 @@ describe('Customer User Profile & Organization Restoration (media_1795407667415_
     await renderProfile()
 
     expect(host.textContent).toContain('Profile & Security Settings')
-    expect(host.textContent).toContain('Manage identity credentials, change account password, tenant organization settings, and inspect security tokens.')
+    expect(host.textContent).toContain('Manage identity credentials, change your account password, review security status, and inspect session tokens.')
 
     const jwtBtn = host.querySelector('.cx-inspect-jwt-btn')
     expect(jwtBtn).not.toBeNull()
@@ -147,7 +147,13 @@ describe('Customer User Profile & Organization Restoration (media_1795407667415_
 
     expect(updateSpy).toHaveBeenCalledWith('Ada Lovelace')
     expect(saveSessionSpy).toHaveBeenCalled()
-    expect(host.textContent).toContain('User profile and organization preferences updated.')
+    expect(host.textContent).toContain('Display name updated.')
+  })
+
+  it('does not duplicate organization editing (organization details live on Workspace Settings)', async () => {
+    await renderProfile()
+    expect(host.querySelector('#cx-prof-org')).toBeNull()
+    expect(host.textContent).not.toContain('Monthly Spending Limit')
   })
 
   it('renders Change Account Password card with checklist and eye toggle', async () => {
@@ -197,13 +203,16 @@ describe('Customer User Profile & Organization Restoration (media_1795407667415_
     expect(host.textContent).toContain('Payload (Claims & Scopes)')
     expect(host.textContent).toContain('Frontend Transparency Disclosure:')
 
-    const copyBtn = host.querySelector('.cx-modal-foot button') as HTMLButtonElement
+    // Rendered with the shared accessible Dialog (overlay, focus trap, Escape to close)
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull()
+
+    const copyBtn = host.querySelector('.cx-dialog__foot button') as HTMLButtonElement
     await act(async () => {
       copyBtn.click()
     })
     expect(copySpy).toHaveBeenCalled()
 
-    const closeBtn = host.querySelector('.cx-modal-head button') as HTMLButtonElement
+    const closeBtn = host.querySelector('.cx-dialog__close') as HTMLButtonElement
     await act(async () => {
       closeBtn.click()
     })
