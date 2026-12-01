@@ -218,8 +218,8 @@ describe('Workspace Storage — StoragePage Rendering', () => {
     })
 
     expect(host.textContent).toContain('Workspace Storage')
-    expect(host.textContent).toContain('Storage Capacity & Quota')
-    expect(host.textContent).toContain('Total Capacity')
+    expect(host.textContent).toContain('Storage allocation')
+    expect(host.textContent).toContain('Allocated quota')
     expect(host.textContent).toContain('Storage Used')
     expect(host.textContent).toContain('Available Space')
     expect(host.textContent).toContain('Total Files')
@@ -289,6 +289,6 @@ describe('Workspace Storage — StoragePage Rendering', () => {
 
     expect(host.textContent).toContain('checkpoints')
     expect(host.textContent).toContain('dataset.csv')
-    expect(host.textContent).toContain('1.00 MB')
+    expect(host.textContent).toContain('1 MB')
   })
 })

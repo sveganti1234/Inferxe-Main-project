@@ -13,7 +13,7 @@ import uuid
 import asyncio
 import httpx2
 from typing import Optional, Tuple
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -92,6 +92,10 @@ from inference.schemas import (
     NotebookTelemetryResponse,
     RecommendRequest,
     PricingEstimateRequest,
+    StorageVolumeCreateRequest,
+    StorageVolumeResponse,
+    StorageVolumeListResponse,
+    StorageVolumeDeleteResponse,
 )
 from inference.catalog import load_catalog
 from inference.routing import recommend, estimate_price, summarize_usage
@@ -1580,3 +1584,125 @@ def resume_gpu_deployment(deployment_id: str, user_id: str = Depends(require_cog
 def terminate_gpu_deployment(deployment_id: str, user_id: str = Depends(require_cognito_user),
                              service: GpuDeploymentService = Depends(get_gpu_deployment_service)):
     return _gpu_action(service.terminate, user_id, deployment_id)
+
+
+# ── Persistent Storage Volumes (Phase 1) ─────────────────────────────────────────
+
+from inference.volume_auth import VolumePrincipal, require_volume_access  # Cognito or scoped volume API key
+from inference.volume_throttle import throttled
+
+_volume_list_access = throttled(require_volume_access("volumes:read"), "list")  # P2c per-credential throttle
+from storage.service import (
+    StorageConflictError,
+    StorageNotFoundError,
+    StorageService,
+    StorageServiceError,
+    StorageServiceUnavailableError,
+    StorageValidationError,
+)
+
+
+def get_storage_service() -> StorageService:
+    """FastAPI dependency providing StorageService instance (503 when no storage provider is configured)."""
+    try:
+        return StorageService()
+    except StorageServiceError as err:
+        raise _storage_http_error(err)
+
+
+def _storage_http_error(err: Exception) -> HTTPException:
+    if isinstance(err, StorageValidationError):
+        return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=err.message)
+    if isinstance(err, StorageNotFoundError):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=err.message)
+    if isinstance(err, StorageConflictError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=err.message)
+    if isinstance(err, StorageServiceUnavailableError):
+        return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=err.message)
+    if isinstance(err, StorageServiceError):
+        return HTTPException(status_code=err.status_code, detail=err.message)
+    return HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(err))
+
+
+@router.post(
+    "/storage/volumes",
+    response_model=StorageVolumeResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Provision a persistent storage volume",
+)
+async def create_storage_volume(
+    req: StorageVolumeCreateRequest,
+    user_id: str = Depends(require_cognito_user),
+    service: StorageService = Depends(get_storage_service),
+):
+    try:
+        row = await service.create_volume(
+            user_id=user_id,
+            name=req.name,
+            capacity_gb=req.capacity_gb,
+            description=req.description,
+            region=req.region or "in-south-1",
+            storage_type=req.storage_type or "juicefs_r2",
+        )
+        return StorageVolumeResponse.from_row(row)
+    except StorageServiceError as err:
+        raise _storage_http_error(err)
+
+
+@router.get(
+    "/storage/volumes",
+    response_model=StorageVolumeListResponse,
+    summary="List customer persistent storage volumes",
+)
+async def list_storage_volumes(
+    status_filter: Optional[str] = Query(None, alias="status", description="Filter by volume status"),
+    principal: VolumePrincipal = Depends(_volume_list_access),  # Cognito or volumes:read/write key
+    service: StorageService = Depends(get_storage_service),
+):
+    try:
+        rows = await service.list_volumes(user_id=principal.user_id, status=status_filter)
+        return StorageVolumeListResponse(
+            success=True,
+            count=len(rows),
+            volumes=[StorageVolumeResponse.from_row(r) for r in rows],
+        )
+    except StorageServiceError as err:
+        raise _storage_http_error(err)
+
+
+@router.get(
+    "/storage/volumes/{volume_id}",
+    response_model=StorageVolumeResponse,
+    summary="Get persistent storage volume details",
+)
+async def get_storage_volume(
+    volume_id: str,
+    user_id: str = Depends(require_cognito_user),
+    service: StorageService = Depends(get_storage_service),
+):
+    try:
+        row = await service.get_volume(user_id=user_id, volume_id=volume_id)
+        return StorageVolumeResponse.from_row(row)
+    except StorageServiceError as err:
+        raise _storage_http_error(err)
+
+
+@router.delete(
+    "/storage/volumes/{volume_id}",
+    response_model=StorageVolumeDeleteResponse,
+    summary="Delete an unattached persistent storage volume",
+)
+async def delete_storage_volume(
+    volume_id: str,
+    user_id: str = Depends(require_cognito_user),
+    service: StorageService = Depends(get_storage_service),
+):
+    try:
+        await service.delete_volume(user_id=user_id, volume_id=volume_id)
+        return StorageVolumeDeleteResponse(
+            success=True,
+            message=f"Storage volume '{volume_id}' deleted successfully.",
+            volume_id=volume_id,
+        )
+    except StorageServiceError as err:
+        raise _storage_http_error(err)
