@@ -18,6 +18,10 @@ export interface VariableProximityProps extends HTMLAttributes<HTMLSpanElement> 
   label?: string;
   fromFontVariationSettings?: string;
   toFontVariationSettings?: string;
+  highlights?: string[];
+  highlightColor?: string;
+  highlightToColor?: string;
+  highlightFontVariationSettings?: string;
   containerRef?: RefObject<HTMLElement | null>;
   radius?: number;
   falloff?: 'linear' | 'exponential' | 'gaussian';
@@ -95,6 +99,10 @@ const VariableProximity = forwardRef<HTMLSpanElement, VariableProximityProps>((p
     label = '',
     fromFontVariationSettings = "'wght' 400, 'opsz' 9",
     toFontVariationSettings = "'wght' 1000, 'opsz' 40",
+    highlights,
+    highlightColor,
+    highlightToColor,
+    highlightFontVariationSettings,
     containerRef,
     radius = 50,
     falloff = 'linear',
@@ -138,6 +146,43 @@ const VariableProximity = forwardRef<HTMLSpanElement, VariableProximityProps>((p
       toValue: toSettings.get(axis) ?? fromValue,
     }));
   }, [fromFontVariationSettings, toFontVariationSettings]);
+
+  const highlightAxes = useMemo(() => {
+    if (!highlightFontVariationSettings) return null;
+    const baseSettings = parseSettings(highlightFontVariationSettings);
+    const toSettings = parseSettings(toFontVariationSettings);
+    return Array.from(baseSettings.entries()).map(([axis, fromValue]) => ({
+      axis,
+      fromValue,
+      toValue: Math.max(fromValue, toSettings.get(axis) ?? fromValue),
+    }));
+  }, [highlightFontVariationSettings, toFontVariationSettings]);
+
+  const highlightedChars = useMemo(() => {
+    const flags: boolean[] = [];
+    const charHighlight = new Array<boolean>(label.length).fill(false);
+    if (highlights && highlights.length > 0) {
+      highlights.forEach((phrase) => {
+        if (!phrase) return;
+        let idx = 0;
+        while ((idx = label.indexOf(phrase, idx)) !== -1) {
+          for (let j = idx; j < idx + phrase.length; j += 1) {
+            charHighlight[j] = true;
+          }
+          idx += phrase.length;
+        }
+      });
+    }
+    let charPos = 0;
+    const splitWords = label.split(' ');
+    splitWords.forEach((word, wordIdx) => {
+      for (let i = 0; i < word.length; i += 1) {
+        flags.push(Boolean(charHighlight[charPos + i]));
+      }
+      charPos += word.length + (wordIdx < splitWords.length - 1 ? 1 : 0);
+    });
+    return flags;
+  }, [label, highlights]);
 
   useIsoLayoutEffect(() => {
     const root = rootRef.current;
@@ -207,11 +252,15 @@ const VariableProximity = forwardRef<HTMLSpanElement, VariableProximityProps>((p
     const painted: string[] = [];
     const moved: string[] = [];
     const anchors: Array<{ x: number; y: number } | undefined> = [];
-    const tinted = Boolean(fromColor || toColor);
+    const tinted = Boolean(fromColor || toColor || highlightColor || highlightToColor);
     const fromRgb = parseHexColor(fromColor);
     const toRgb = parseHexColor(toColor);
+    const hiFromRgb = parseHexColor(highlightColor || toColor || fromColor);
+    const hiToRgb = parseHexColor(highlightToColor || highlightColor || toColor);
     const restColor = fromColor || 'currentColor';
     const nearColor = toColor || 'currentColor';
+    const hiRestColor = highlightColor || restColor;
+    const hiNearColor = highlightToColor || hiRestColor;
     const growth = (Number(scale) || 1) - 1;
     const rise = Number(lift) || 0;
     const transformed = growth !== 0 || rise !== 0;
@@ -228,14 +277,16 @@ const VariableProximity = forwardRef<HTMLSpanElement, VariableProximityProps>((p
     let span = 1;
     let visible = true;
 
-    letterRefs.current.forEach((letter) => {
+    letterRefs.current.forEach((letter, idx) => {
       if (!letter) return;
+      const isHi = highlightedChars[idx];
       if (!tinted) letter.style.color = '';
+      else if (isHi) letter.style.color = highlightColor || toColor || fromColor || '';
       if (!transformed) letter.style.transform = '';
     });
 
-    const settingsAt = (level: number) =>
-      axes
+    const formatAxes = (list: typeof axes, level: number) =>
+      list
         .map(({ axis, fromValue, toValue }) => {
           const raw = fromValue + (toValue - fromValue) * level;
           const step = Math.abs(toValue - fromValue) >= 40 ? 4 : 1;
@@ -244,7 +295,23 @@ const VariableProximity = forwardRef<HTMLSpanElement, VariableProximityProps>((p
         })
         .join(', ');
 
-    const colorAt = (level: number) => {
+    const settingsAt = (level: number, isHi: boolean) => {
+      if (isHi && highlightAxes) return formatAxes(highlightAxes, level);
+      return formatAxes(axes, level);
+    };
+
+    const colorAt = (level: number, isHi: boolean) => {
+      if (isHi) {
+        if (level <= 0) return highlightColor || toColor || fromColor || '';
+        if (hiFromRgb && hiToRgb) {
+          const t = Math.round(level * 32) / 32;
+          const r = Math.round(hiFromRgb[0] + (hiToRgb[0] - hiFromRgb[0]) * t);
+          const g = Math.round(hiFromRgb[1] + (hiToRgb[1] - hiFromRgb[1]) * t);
+          const b = Math.round(hiFromRgb[2] + (hiToRgb[2] - hiFromRgb[2]) * t);
+          return `rgb(${r} ${g} ${b})`;
+        }
+        return `color-mix(in oklab, ${hiRestColor} ${((1 - level) * 100).toFixed(0)}%, ${hiNearColor})`;
+      }
       if (level <= 0) return fromColor || '';
       if (fromRgb && toRgb) {
         const t = Math.round(level * 32) / 32;
@@ -360,14 +427,16 @@ const VariableProximity = forwardRef<HTMLSpanElement, VariableProximityProps>((p
         }
         levels[index] = next;
 
-        const settings = next === 0 ? fromFontVariationSettings : settingsAt(next);
+        const isHi = Boolean(highlightedChars[index]);
+        const restSettings = isHi && highlightFontVariationSettings ? highlightFontVariationSettings : fromFontVariationSettings;
+        const settings = next === 0 ? restSettings : settingsAt(next, isHi);
         if (written[index] !== settings) {
           written[index] = settings;
           letter.style.fontVariationSettings = settings;
         }
 
         if (tinted) {
-          const paint = colorAt(next);
+          const paint = colorAt(next, isHi);
           if (painted[index] !== paint) {
             painted[index] = paint;
             letter.style.color = paint;
@@ -463,7 +532,12 @@ const VariableProximity = forwardRef<HTMLSpanElement, VariableProximityProps>((p
     };
   }, [
     axes,
+    highlightAxes,
+    highlightedChars,
     fromFontVariationSettings,
+    highlightFontVariationSettings,
+    highlightColor,
+    highlightToColor,
     containerRef,
     radius,
     falloff,
@@ -501,6 +575,7 @@ const VariableProximity = forwardRef<HTMLSpanElement, VariableProximityProps>((p
           <span data-word="" style={{ display: 'inline-block', whiteSpace: 'nowrap' }}>
             {word.split('').map((letter) => {
               const currentLetterIndex = letterIndex++;
+              const isHi = highlightedChars[currentLetterIndex];
               return (
                 <span
                   key={currentLetterIndex}
@@ -509,8 +584,11 @@ const VariableProximity = forwardRef<HTMLSpanElement, VariableProximityProps>((p
                   }}
                   style={{
                     display: 'inline-block',
-                    fontVariationSettings: fromFontVariationSettings,
-                    color: fromColor || undefined,
+                    fontVariationSettings:
+                      isHi && highlightFontVariationSettings
+                        ? highlightFontVariationSettings
+                        : fromFontVariationSettings,
+                    color: (isHi ? highlightColor : fromColor) || undefined,
                     transformOrigin: '50% 80%',
                   }}
                   aria-hidden="true"

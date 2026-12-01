@@ -89,12 +89,14 @@ function Hero() {
         >
           <VariableProximity
             label="Request compute by what your workload needs. Inferxe is a unified control plane between your applications and GPU providers — placing every workload by compatibility, cost and measured performance."
-            fromFontVariationSettings="'GRAD' 0, 'wght' 420, 'opsz' 14"
-            toFontVariationSettings="'GRAD' 150, 'wght' 420, 'opsz' 32"
+            fromFontVariationSettings="'GRAD' 0, 'wght' 440, 'opsz' 15"
+            toFontVariationSettings="'GRAD' 150, 'wght' 440, 'opsz' 32"
+            highlights={['compatibility', 'cost', 'measured performance']}
+            highlightFontVariationSettings="'GRAD' 135, 'wght' 560, 'opsz' 22"
             fromColor="#ffffff"
             toColor="#ffffff"
             containerRef={leadRef}
-            radius={110}
+            radius={115}
             falloff="gaussian"
             smoothing={0.08}
             scale={1.08}
