@@ -16,7 +16,7 @@ export function PipelineSteps() {
 
   useEffect(() => {
     if (paused) return
-    const t = window.setInterval(() => setActive((a) => (a + 1) % STEPS.length), 2800)
+    const t = window.setInterval(() => setActive((a) => (a + 1) % STEPS.length), 1000)
     return () => window.clearInterval(t)
   }, [paused])
 

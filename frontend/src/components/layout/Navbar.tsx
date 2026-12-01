@@ -141,9 +141,9 @@ export function Navbar() {
               </button>
             </>
           ) : (
-            // One entry point: the sign-up popup links to sign-in.
-            <LinkButton to="/signup" size="sm" arrow className="nav__cta">
-              Sign up
+            // One entry point: the sign-in popup links to sign-up.
+            <LinkButton to="/login" size="sm" arrow className="nav__cta">
+              Sign in
             </LinkButton>
           )}
           <button className="nav__burger" aria-label={mobile ? 'Close menu' : 'Open menu'} aria-expanded={mobile} onClick={() => setMobile((v) => !v)}>
@@ -186,8 +186,8 @@ export function Navbar() {
                   </button>
                 </>
               ) : (
-                <LinkButton to="/signup" block size="lg" arrow className="mt-2" onClick={() => setMobile(false)}>
-                  Sign up
+                <LinkButton to="/login" block size="lg" arrow className="mt-2" onClick={() => setMobile(false)}>
+                  Sign in
                 </LinkButton>
               )}
             </div>

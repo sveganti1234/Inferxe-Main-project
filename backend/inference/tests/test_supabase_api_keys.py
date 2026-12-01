@@ -169,7 +169,7 @@ class MockSupabaseAPIKeysTransport:
 
             # Validate select columns if specified
             select_cols: Optional[List[str]] = None
-            if "select" in query:
+            if "select" in query and query["select"][0].strip() != "*":  # PostgREST: * = every column
                 select_cols = [c.strip() for c in query["select"][0].split(",") if c.strip()]
                 unknown_sel = set(select_cols) - SUPABASE_API_KEYS_COLUMNS
                 if unknown_sel:

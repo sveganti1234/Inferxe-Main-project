@@ -40,6 +40,9 @@ from inference.database import (
 from inference.routes import router, _close_health_http_client
 from gpu_health.routes import router as gpu_health_router
 from inference.notebook_proxy import router as notebook_proxy_router
+from inference.volume_auth import VolumeAPIError
+from inference.volume_sync_routes import router as volume_sync_router
+from inference.volume_cleanup import router as volume_cleanup_router
 
 # Configure logging
 logging.basicConfig(
@@ -157,6 +160,16 @@ app.include_router(router)
 app.include_router(gpu_health_router)
 # Mount the notebook proxy (/nb/<notebook id>/... -> the notebook's JupyterLab)
 app.include_router(notebook_proxy_router)
+# Mount Persistent Volume Sync file endpoints (/api/v1/storage/volumes/{id}/files|uploads|downloads)
+app.include_router(volume_sync_router)
+# Internal cleanup endpoint for the scheduled job (404 until INFERXE_CLEANUP_TOKEN_SHA256 is set)
+app.include_router(volume_cleanup_router)
+
+
+@app.exception_handler(VolumeAPIError)
+async def volume_api_exception_handler(request: Request, exc: VolumeAPIError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail, "code": exc.code},
+                        headers=exc.headers)
 
 
 # Custom validation error handler (HTTP 422)

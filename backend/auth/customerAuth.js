@@ -187,8 +187,8 @@ async function syncProfile(
 
     // Block inactive or suspended accounts.
     if (
-      existing.data?.status === 'suspended' ||
-      existing.data?.status === 'inactive'
+      existing?.data?.status === 'suspended' ||
+      existing?.data?.status === 'inactive'
     ) {
       return sendJson(res, 403, {
         ok: false,
@@ -197,7 +197,7 @@ async function syncProfile(
     }
 
     // Admins must use the separate administrator sign-in.
-    if (existing.data?.role === 'admin') {
+    if (existing?.data?.role === 'admin') {
       return sendJson(res, 403, {
         ok: false,
         error: 'Use the separate administrator sign-in.',

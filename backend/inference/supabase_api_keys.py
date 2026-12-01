@@ -32,7 +32,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from inference.supabase_config import (
     SupabaseConfigurationError,
@@ -47,7 +47,13 @@ API_KEY_METADATA_COLUMNS = (
     "id,user_id,organization_id,name,key_prefix,status,"
     "created_at,last_used_at,expires_at,revoked_at"
 )
-API_KEY_VERIFY_COLUMNS = f"{API_KEY_METADATA_COLUMNS},secret_hash"
+# select=* (not an explicit list) so verification works before AND after migration 016 adds `scopes`:
+# naming a missing column would make PostgREST reject every lookup and break inference auth.
+API_KEY_VERIFY_COLUMNS = "*"
+
+API_KEY_SCOPES = frozenset({"inference", "volumes:read", "volumes:write"})
+VOLUME_SCOPES = frozenset({"volumes:read", "volumes:write"})
+LEGACY_API_KEY_SCOPES = frozenset({"inference"})  # keys read before migration 016 (no `scopes` column)
 
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -218,9 +224,19 @@ class SupabaseAPIKeyRecord:
     last_used_at: Optional[datetime] = None
     expires_at: Optional[datetime] = None
     revoked_at: Optional[datetime] = None
+    scopes: Optional[FrozenSet[str]] = None  # None = row read before migration 016 (legacy inference-only key)
 
     def __post_init__(self) -> None:
         self.status = normalize_api_key_status(self.status)
+
+    @property
+    def effective_scopes(self) -> FrozenSet[str]:
+        """Scopes this key may use. Volume scopes require an expiry (also enforced by migration 016)."""
+        scopes = LEGACY_API_KEY_SCOPES if self.scopes is None else self.scopes & API_KEY_SCOPES
+        return scopes if self.expires_at is not None else scopes - VOLUME_SCOPES
+
+    def has_scope(self, scope: str) -> bool:
+        return scope in self.effective_scopes
 
     @property
     def environment(self) -> str:
@@ -266,6 +282,13 @@ class SupabaseAPIKeyRecord:
         if raw_secret_hash is not None and not isinstance(raw_secret_hash, str):
             raise SupabaseAPIKeyServiceUnavailableError("Received malformed API key record from Supabase.")
 
+        scopes: Optional[FrozenSet[str]] = None
+        if "scopes" in row:
+            raw_scopes = row["scopes"]
+            if not isinstance(raw_scopes, list) or not all(isinstance(s, str) for s in raw_scopes):
+                raise SupabaseAPIKeyServiceUnavailableError("Received malformed API key record from Supabase.")
+            scopes = frozenset(s.strip() for s in raw_scopes)
+
         try:
             key_uuid = raw_id if isinstance(raw_id, uuid.UUID) else uuid.UUID(raw_id.strip())
             org_uuid = _parse_optional_uuid(row.get("organization_id"))
@@ -291,6 +314,7 @@ class SupabaseAPIKeyRecord:
             last_used_at=last_used_at,
             expires_at=expires_at,
             revoked_at=revoked_at,
+            scopes=scopes,
         )
 
 

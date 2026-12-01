@@ -53,23 +53,23 @@ afterEach(() => {
 })
 
 describe('auth popup', () => {
-  it('opens the popup from the single navbar Sign up button, reaches sign-in, and closes back', async () => {
+  it('opens the popup from the single navbar Sign in button, reaches sign-up, and closes back', async () => {
     await renderApp('/pricing')
-    // The navbar has only Sign up; sign-in is reached from inside the popup.
+    // The navbar has only Sign in; sign-up is reached from inside the popup.
     expect(host.querySelector('a.nav__signin')).toBeNull()
-    const signUp = () => host.querySelector<HTMLAnchorElement>('a.nav__cta')
-    expect(await waitFor(() => !!signUp())).toBe(true)
+    const signIn = () => host.querySelector<HTMLAnchorElement>('a.nav__cta')
+    expect(await waitFor(() => !!signIn())).toBe(true)
 
-    await act(async () => { signUp()!.click() })
-    expect(await waitFor(() => modal()?.textContent?.includes('Create your account') ?? false)).toBe(true)
+    await act(async () => { signIn()!.click() })
+    expect(await waitFor(() => modal()?.textContent?.includes('Sign in to Inferxe') ?? false)).toBe(true)
     // The public page stays rendered underneath (navbar + main), not replaced by the full auth screen.
     expect(host.querySelector('#main')).not.toBeNull()
     expect(host.querySelector('.auth-page--split')).toBeNull()
 
-    // Switching to sign-in stays inside the popup.
-    const signIn = modal()!.querySelector<HTMLAnchorElement>('a[href="/login"]')!
-    await act(async () => { signIn.click() })
-    expect(await waitFor(() => modal()?.textContent?.includes('Sign in to Inferxe') ?? false)).toBe(true)
+    // Switching to sign-up stays inside the popup.
+    const signUp = modal()!.querySelector<HTMLAnchorElement>('a[href="/signup"]')!
+    await act(async () => { signUp.click() })
+    expect(await waitFor(() => modal()?.textContent?.includes('Create your account') ?? false)).toBe(true)
 
     await act(async () => { document.querySelector<HTMLButtonElement>('.auth-modal__close')!.click() })
     expect(await waitFor(() => !modal())).toBe(true)
@@ -81,9 +81,12 @@ describe('auth popup', () => {
       username: 'cust_old', email: 'old@example.test', createdAt: Date.now(),
     }))
     await renderApp('/pricing')
-    const signUp = () => host.querySelector<HTMLAnchorElement>('a.nav__cta')
-    expect(await waitFor(() => !!signUp())).toBe(true)
-    await act(async () => { signUp()!.click() })
+    const signIn = () => host.querySelector<HTMLAnchorElement>('a.nav__cta')
+    expect(await waitFor(() => !!signIn())).toBe(true)
+    await act(async () => { signIn()!.click() })
+    expect(await waitFor(() => !!modal()?.querySelector('a[href="/signup"]'))).toBe(true)
+    const signUp = modal()!.querySelector<HTMLAnchorElement>('a[href="/signup"]')!
+    await act(async () => { signUp.click() })
     expect(await waitFor(() => modal()?.textContent?.includes('Create your account') ?? false)).toBe(true)
     expect(modal()!.textContent).not.toContain('Verify your email')
   })
