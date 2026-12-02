@@ -262,21 +262,14 @@ export default function DashboardOverview() {
 
               {/* Col 3: GPU Pill Badge */}
               <div>
-                <span className="dash-deploy-gpu-badge" style={{ borderRadius: '9999px', padding: '3px 14px' }}>
+                <span className="dash-deploy-gpu-badge">
                   {dep.gpu}
                 </span>
               </div>
 
               {/* Col 4: Status Text */}
               <div className="dash-deploy-status">
-                <span className="tag" style={{
-                  borderRadius: '9999px',
-                  padding: '3px 14px',
-                  background: dep.status === 'Running' ? 'rgba(80, 227, 150, 0.18)' : 'rgba(245, 158, 11, 0.14)',
-                  color: dep.status === 'Running' ? 'var(--brand-hi)' : 'var(--amber)',
-                  fontWeight: 500,
-                  fontSize: '0.78rem'
-                }}>
+                <span className={`tag ${dep.status === 'Running' ? 'tag--emerald' : 'tag--clay'}`}>
                   {dep.status}
                 </span>
               </div>
