@@ -193,17 +193,18 @@ export const PROVIDERS: ProviderItem[] = [
   },
 ]
 
+const ROW_1 = PROVIDERS.slice(0, 8)
+const ROW_2 = PROVIDERS.slice(8)
+
+/** Two logo rows at the bottom of the hero: row 1 scrolls left, row 2 scrolls right. */
 export const ProviderMarquee: FC = () => {
   return (
-    <section className="strip" aria-label="GPU and model providers">
-      <div className="strip__head">
-        <span className="strip__eyebrow">From real-time inference to trillion-token workloads, routing across leading GPU clouds</span>
-      </div>
+    <div className="strip strip--hero" aria-label="GPU and model providers">
       <div className="marquee">
         {[0, 1].map((n) => (
           <div className="marquee__track" key={n} aria-hidden={n === 1}>
-            {PROVIDERS.map((p, i) => (
-              <div className="strip__provider" key={`${n}-${p.id}-${i}`}>
+            {ROW_1.map((p, i) => (
+              <div className="strip__provider" key={`r1-${n}-${p.id}-${i}`}>
                 <span className="strip__logo">{p.renderLogo()}</span>
                 <span className="strip__name">{p.name}</span>
               </div>
@@ -211,6 +212,18 @@ export const ProviderMarquee: FC = () => {
           </div>
         ))}
       </div>
-    </section>
+      <div className="marquee marquee--reverse">
+        {[0, 1].map((n) => (
+          <div className="marquee__track" key={n} aria-hidden={n === 1}>
+            {ROW_2.map((p, i) => (
+              <div className="strip__provider" key={`r2-${n}-${p.id}-${i}`}>
+                <span className="strip__logo">{p.renderLogo()}</span>
+                <span className="strip__name">{p.name}</span>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
   )
 }

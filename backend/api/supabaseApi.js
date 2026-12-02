@@ -8,6 +8,7 @@ import { authenticateCognitoRequest, readCustomerJsonBody, sendCustomerJson } fr
 import { extractAdminTokenFromRequest, verifyAdminSession, verifyAdminToken } from '../auth/adminAuth.js'
 import { getSupabaseAdminClient } from '../lib/supabase.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
+import { handleAdminStorageApi } from './adminStorageApi.js'
 
 const WORKSPACE_SELECTS = {
   organizations: 'id, name, slug, billing_email, status, created_at',
@@ -1575,6 +1576,10 @@ async function handleAdminApi(req, res, path) {
     const supabase = getSupabaseAdminClient()
     if (path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
       return await handleAdminCustomerApi(req, res, path, { supabase, admin })
+    }
+    // Persistent Volume Sync monitoring (read-only; GET requires users:view, verified above)
+    if (path.startsWith('/api/admin/data/storage/')) {
+      return await handleAdminStorageApi(req, res, path, { supabase })
     }
     if (path === '/api/admin/data/users' && req.method === 'GET') {
       return sendJson(res, 200, { ok: true, users: await getAdminUsers(supabase) })

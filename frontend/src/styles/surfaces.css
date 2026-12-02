@@ -799,8 +799,15 @@
 .marquee:hover .marquee__track {
   animation-play-state: paused;
 }
+.marquee--reverse .marquee__track {
+  animation-name: marquee-reverse;
+}
 @keyframes marquee {
   to { transform: translateX(-100%); }
+}
+@keyframes marquee-reverse {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
 }
 
 /* HTTP method badges */

@@ -393,3 +393,186 @@ class GpuDeploymentResponse(BaseModel):
             started_at=text("started_at"), stopped_at=text("stopped_at"),
             last_status_sync_at=text("last_status_sync_at"), created_at=text("created_at"), updated_at=text("updated_at"),
         )
+
+
+# ── Persistent Storage Volumes ───────────────────────────────────────────────────
+
+class StorageVolumeCreateRequest(BaseModel):
+    """Request payload to provision a persistent storage volume."""
+    name: str = Field(..., min_length=1, max_length=100, description="Customer-assigned volume name")
+    capacity_gb: int = Field(..., ge=1, le=10240, description="Volume capacity in gigabytes (1 to 10240)")
+    description: Optional[str] = Field(default=None, max_length=500, description="Optional description of the volume")
+    region: Optional[str] = Field(default="in-south-1", max_length=64, description="Target storage region")
+    storage_type: Optional[str] = Field(default="juicefs_r2", max_length=32, description="Underlying filesystem/storage type")
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            raise ValueError("Volume name must not be blank")
+        return clean
+
+
+class StorageAttachmentItem(BaseModel):
+    """Summary of an attachment to a GPU deployment."""
+    id: str
+    volume_id: str
+    deployment_id: str
+    mount_path: str
+    access_mode: str
+    status: str
+    attached_at: Optional[str] = None
+    detached_at: Optional[str] = None
+    error_message: Optional[str] = None
+
+
+class StorageVolumeResponse(BaseModel):
+    """Customer persistent storage volume response."""
+    id: str
+    user_id: str
+    name: str
+    description: Optional[str] = None
+    status: str
+    storage_type: str
+    region: str
+    capacity_gb: int
+    used_bytes: int = 0
+    provider_volume_ref: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    active_attachments: List[StorageAttachmentItem] = Field(default_factory=list)
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+    @classmethod
+    def from_row(cls, row: Dict[str, Any]) -> "StorageVolumeResponse":
+        meta = row.get("metadata") or {}
+        if isinstance(meta, str):
+            try:
+                import json
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+
+        raw_attachments = row.get("active_attachments") or []
+        attachments = []
+        for a in raw_attachments:
+            if isinstance(a, dict):
+                attachments.append(
+                    StorageAttachmentItem(
+                        id=str(a.get("id", "")),
+                        volume_id=str(a.get("volume_id", "")),
+                        deployment_id=str(a.get("deployment_id", "")),
+                        mount_path=str(a.get("mount_path", "/mnt/storage")),
+                        access_mode=str(a.get("access_mode", "ReadWriteOnce")),
+                        status=str(a.get("status", "attaching")),
+                        attached_at=str(a["attached_at"]) if a.get("attached_at") else None,
+                        detached_at=str(a["detached_at"]) if a.get("detached_at") else None,
+                        error_message=str(a["error_message"]) if a.get("error_message") else None,
+                    )
+                )
+
+        text = lambda k: str(row[k]) if row.get(k) is not None else None  # noqa: E731
+        return cls(
+            id=str(row["id"]),
+            user_id=str(row["user_id"]),
+            name=str(row["name"]),
+            description=text("description"),
+            status=str(row.get("status", "available")),
+            storage_type=str(row.get("storage_type", "juicefs_r2")),
+            region=str(row.get("region", "in-south-1")),
+            capacity_gb=int(row.get("capacity_gb", 0)),
+            used_bytes=int(row.get("used_bytes", 0)),
+            provider_volume_ref=text("provider_volume_ref"),
+            metadata=meta if isinstance(meta, dict) else {},
+            active_attachments=attachments,
+            created_at=text("created_at"),
+            updated_at=text("updated_at"),
+        )
+
+
+class StorageVolumeListResponse(BaseModel):
+    """List response for customer persistent storage volumes."""
+    success: bool = True
+    count: int
+    volumes: List[StorageVolumeResponse]
+
+
+class StorageVolumeDeleteResponse(BaseModel):
+    """Response returned upon deleting a storage volume."""
+    success: bool = True
+    message: str
+    volume_id: str
+
+
+
+# ── Persistent Volume Sync (P2b) ─────────────────────────────────────────────────
+
+class VolumeUploadReservationRequest(BaseModel):
+    """Reserve one file upload. Paths are validated and normalised by the service (portable, relative)."""
+    model_config = {"extra": "forbid"}
+    path: str = Field(..., min_length=1, max_length=1024)
+    size_bytes: int = Field(..., ge=0, strict=True)
+    sha256: Optional[str] = Field(default=None, max_length=64)
+    content_type: Optional[str] = Field(default=None, max_length=255)
+
+
+class VolumeUploadInstruction(BaseModel):
+    """method 'PUT': send the bytes to `url`. method 'tus': resumable upload to `endpoint` with `headers` on every
+    request (x-signature = the single-object token) and `metadata` in Upload-Metadata, in `chunk_size` chunks."""
+    method: Literal["PUT", "tus"]
+    url: Optional[str] = None
+    endpoint: Optional[str] = None
+    headers: Dict[str, str] = Field(default_factory=dict)
+    metadata: Optional[Dict[str, str]] = None
+    chunk_size: Optional[int] = None
+
+
+class VolumeUploadReservationResponse(BaseModel):
+    upload_id: str
+    path: str
+    size_bytes: int
+    expires_at: Optional[str] = None
+    upload: VolumeUploadInstruction
+
+
+class VolumeFileItem(BaseModel):
+    path: str
+    size_bytes: int
+    sha256: Optional[str] = None
+    content_type: Optional[str] = None
+    committed_at: Optional[str] = None
+
+    @classmethod
+    def from_row(cls, row: Dict[str, Any]) -> "VolumeFileItem":
+        text = lambda k: str(row[k]) if row.get(k) is not None else None  # noqa: E731
+        return cls(path=str(row["path"]), size_bytes=int(row["size_bytes"]), sha256=text("sha256"),
+                   content_type=text("content_type"), committed_at=text("committed_at"))
+
+
+class VolumeFileListResponse(BaseModel):
+    files: List[VolumeFileItem]
+    next_cursor: Optional[str] = None
+
+
+class VolumeCommitResponse(BaseModel):
+    file: VolumeFileItem
+
+
+class VolumeDownloadRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    paths: List[str] = Field(..., min_length=1, max_length=50)
+
+
+class VolumeDownloadItem(BaseModel):
+    path: str
+    size_bytes: int
+    sha256: Optional[str] = None
+    url: str
+
+
+class VolumeDownloadResponse(BaseModel):
+    files: List[VolumeDownloadItem]
+    missing: List[str] = Field(default_factory=list)
+    url_ttl_seconds: int
+    egress: Dict[str, Any] = Field(default_factory=dict)

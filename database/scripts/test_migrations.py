@@ -69,7 +69,11 @@ APPLIED = ["000_baseline_schema.sql", "003_supabase_rag_tables.sql", "SEED", "00
 PROPOSED = ["007_document_metadata_tenant_isolation.sql", "008_routing_decisions.sql",
             "013_revoke_public_function_execute.sql", "014_gpu_health_history_cleanup.sql",
             "015_customer_workspace_files_revoke_public.sql", "016_customer_storage_usage.sql",
-            "017_rate_limit_counters.sql", "018_payment_orders.sql"]
+            "017_rate_limit_counters.sql", "018_payment_orders.sql",
+            # Persistent volumes and API-key scopes (teammates, 2026-12-01): same numbers as other files, ordered here
+            # as in database/migrations/MIGRATIONS.md.
+            "013_persistent_storage_volumes.sql", "015_persistent_volume_files.sql", "016_api_key_scopes.sql",
+            "017_persistent_volume_limits.sql", "018_persistent_volume_download_refund.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -261,8 +265,8 @@ def recovery(srv, r):
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("39 public tables (31 baseline + 8 from migrations, incl. routing_decisions, rate_limit_counters, payment_orders)",
-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 39)
+    r.ok("44 public tables (31 baseline + 8 from migrations incl. routing_decisions, rate_limit_counters, payment_orders"
+         " + 5 persistent-volume tables)", one(cur, "select count(*) from pg_tables where schemaname='public'"), 44)
     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "
@@ -279,8 +283,8 @@ def recovery(srv, r):
     # added when the suite moved into the repository
     r.ok("the 3 baseline functions exist", one(cur, "select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace "
          "where n.nspname='public' and p.proname in ('set_updated_at','bump_admin_session_version','sync_customer_profile')"), 3)
-    r.ok("12 triggers as in production (11 set_updated_at incl. customer_plans from 004, 1 session-version)",
-         one(cur, "select count(*) from pg_trigger where not tgisinternal and tgname in ('set_updated_at','admin_users_update_session_version')"), 12)
+    r.ok("14 triggers (production's 12: 11 set_updated_at incl. customer_plans from 004, 1 session-version; + 2 on persistent volumes)",
+         one(cur, "select count(*) from pg_trigger where not tgisinternal and tgname in ('set_updated_at','admin_users_update_session_version')"), 14)
     r.ok("013: service_role keeps EXECUTE on admin_set_customer_plan",
          one(cur, "select has_function_privilege('service_role', 'public.admin_set_customer_plan(text,text,timestamptz,timestamptz,text,text)', 'EXECUTE')"), True)
     cur.execute("CREATE FUNCTION public._migtest_new_fn() RETURNS int LANGUAGE sql AS 'select 1'")
@@ -467,7 +471,10 @@ def migrate_tool(srv, r):
         return res.returncode, res.stdout + res.stderr
 
     rc, out = run("status")
-    r.ok("status: every pending migration reported NOT applied", (rc, out.count("NOT applied")), (0, 8))
+    r.ok("status: all 13 pending migrations (both chains) reported NOT applied", (rc, out.count("NOT applied")), (0, 13))
+    rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
+    r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
+         (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
     rc, out = run("apply", "016_customer_storage_usage.sql", "--confirm", "016")
     r.ok("apply refuses without the exact file name as confirmation", (rc != 0, "Refusing" in out), (True, True))
     rc, out = run("apply", "009_customer_workspace_files.sql", "--confirm", "009_customer_workspace_files.sql")
@@ -479,7 +486,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "008_routing_decisions.sql", "--confirm", "008_routing_decisions.sql")
     r.ok("apply again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after: 2 applied, 6 pending", (out.count("NOT applied"), out.count("  applied ")), (6, 2))
+    r.ok("status after: 2 applied, 11 pending", (out.count("NOT applied"), out.count("  applied ")), (11, 2))
     r.ok("status never writes: no new objects from a status run",
          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
     env.pop("MIGRATION_DATABASE_URL")

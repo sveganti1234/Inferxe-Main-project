@@ -1,6 +1,7 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
-import { lazy, Suspense, useEffect } from 'react'
-import { Route, Routes, useLocation } from 'react-router-dom'
+import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
+import { Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
+import { AuthModal } from './components/auth/AuthModal'
 import { Footer } from './components/layout/Footer'
 import { Navbar } from './components/layout/Navbar'
 import { Ambient, ScrollProgress } from './components/layout/Ambient'
@@ -22,6 +23,7 @@ const Contact = lazy(() => import('./pages/Contact'))
 const Legal = lazy(() => import('./pages/Legal'))
 const Developers = lazy(() => import('./pages/Developers'))
 const Roadmap = lazy(() => import('./pages/Roadmap'))
+const Docs = lazy(() => import('./pages/Docs'))
 const NotFound = lazy(() => import('./pages/NotFound'))
 
 // Dashboard pages — statically imported for instantaneous 0ms tab switching without suspension or skeleton flicker
@@ -53,14 +55,17 @@ const GpuHealthDashboard = lazy(() => import('./pages/dashboard/GpuHealthDashboa
 import { CustomerHeartbeat } from './components/dashboard/CustomerHeartbeat'
 // Admin-only chrome: kept out of the public entry bundle (rendered inside the route Suspense boundary).
 const AdminShell = lazy(() => import('./components/dashboard/AdminShell').then((m) => ({ default: m.AdminShell })))
-const Login = lazy(() => import('./pages/Login'))
+const loadLogin = () => import('./pages/Login')
+const Login = lazy(loadLogin)
 import { AdminGuard } from './components/auth/AdminGuard'
 import { SuperadminGuard } from './components/auth/SuperadminGuard'
 import { CustomerGuard } from './components/auth/CustomerGuard'
 
 /** Scroll to top on route change, or to the #hash target when present. */
-function ScrollManager() {
-  const { pathname, hash } = useLocation()
+function ScrollManager({ at }: { at?: Location }) {
+  const current = useLocation()
+  // `at` is the page actually on screen, so opening or closing the sign-in popup does not scroll it.
+  const { pathname, hash } = at ?? current
   useEffect(() => {
     if (hash) {
       const id = decodeURIComponent(hash.slice(1))
@@ -88,9 +93,27 @@ function PageFallback() {
 
 export default function App() {
   const location = useLocation()
+  const navigate = useNavigate()
   const isDashboard = location.pathname.startsWith('/dashboard')
   // /login/callback: Cognito hosted-UI return URL (Login finishes the sign-in from ?code=); an alias of /login
   const isAuth = location.pathname === '/login' || location.pathname === '/login/callback' || location.pathname === '/signup' || location.pathname === '/forgot-password'
+
+  // Sign-in, sign-up and reset open as a popup over the public page the visitor came from.
+  // A direct visit, a refresh, or a redirect from a protected dashboard page has no such page, so it gets the full screen.
+  const lastPublicPage = useRef<Location | null>(null)
+  if (isDashboard) lastPublicPage.current = null
+  else if (!isAuth) lastPublicPage.current = location
+  const background = isAuth ? lastPublicPage.current : null
+  const closeAuthModal = useCallback(() => {
+    if (background) navigate(`${background.pathname}${background.search}${background.hash}`)
+  }, [background, navigate])
+  // Load the sign-in form in the background on public pages, so the popup opens with it already rendered.
+  const onPublicPage = !isDashboard && !isAuth
+  useEffect(() => {
+    if (!onPublicPage) return
+    const id = window.setTimeout(() => void loadLogin(), 1500)
+    return () => window.clearTimeout(id)
+  }, [onPublicPage])
 
   if (isDashboard) {
     return (
@@ -247,7 +270,7 @@ export default function App() {
     )
   }
 
-  if (isAuth) {
+  if (isAuth && !background) {
     return (
       <MotionConfig reducedMotion="user">
         <ScrollManager />
@@ -267,6 +290,8 @@ export default function App() {
     )
   }
 
+  const page = background ?? location
+
   return (
     <MotionConfig reducedMotion="user">
       <a href="#main" className="skip-link">
@@ -276,18 +301,18 @@ export default function App() {
       <ScrollProgress />
       <Navbar />
       <CommandPalette />
-      <ScrollManager />
+      <ScrollManager at={page} />
       <AnimatePresence mode="wait" initial={false}>
         <motion.main
           id="main"
-          key={location.pathname}
+          key={page.pathname}
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -8 }}
           transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
         >
           <Suspense fallback={<PageFallback />}>
-            <Routes location={location}>
+            <Routes location={page}>
               <Route path="/" element={<Home />} />
               <Route path="/platform" element={<Platform />} />
               <Route path="/how-it-works" element={<HowItWorks />} />
@@ -301,6 +326,8 @@ export default function App() {
               <Route path="/terms" element={<Legal kind="terms" />} />
               <Route path="/developers" element={<Developers />} />
               <Route path="/roadmap" element={<Roadmap />} />
+              <Route path="/docs" element={<Docs />} />
+              <Route path="/docs/:slug" element={<Docs />} />
               <Route path="/login" element={<Login />} />
               <Route path="/login/callback" element={<Login />} />
               <Route path="/signup" element={<Login initialMode="signup" />} />
@@ -311,6 +338,18 @@ export default function App() {
         </motion.main>
       </AnimatePresence>
       <Footer />
+      <AnimatePresence>
+        {background && (
+          <AuthModal key="auth-modal" onClose={closeAuthModal} contentKey={location.pathname}>
+            <Suspense fallback={<PageFallback />}>
+              <Login
+                modal
+                initialMode={location.pathname === '/signup' ? 'signup' : location.pathname === '/forgot-password' ? 'forgot' : 'login'}
+              />
+            </Suspense>
+          </AuthModal>
+        )}
+      </AnimatePresence>
       <CustomerHeartbeat />
         <Suspense fallback={null}>
           <GlobalBotCompanion />

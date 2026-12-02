@@ -1,5 +1,5 @@
 """
-Status and one-at-a-time application of the pending migrations (007, 008, 013-018), for the operator who has the
+Status and one-at-a-time application of the pending migrations (007, 008, 013-018 in both chains), for the operator who has the
 approvals. It never reads .env files: the target is MIGRATION_DATABASE_URL, set by hand for the session.
 
   status                       read-only session (refused writes): which migrations are applied, and what each needs
@@ -45,6 +45,19 @@ PENDING = {
     "017_rate_limit_counters.sql": (
         "select to_regprocedure('public.rate_limit_hit(text[],integer[])') is not null", [], "Anjana"),
     "018_payment_orders.sql": ("select to_regclass('public.payment_orders') is not null", [], "Anjana and the wallet owner"),
+    # Persistent volumes and API-key scopes (teammates, 2026-12-01): a separate chain sharing numbers 013-018.
+    "013_persistent_storage_volumes.sql": ("select to_regclass('public.storage_volumes') is not null", [],
+                                           "Jyotirmayee and Anjana"),
+    "015_persistent_volume_files.sql": ("select to_regclass('public.storage_volume_files') is not null",
+                                        ["013_persistent_storage_volumes.sql"], "Jyotirmayee and Anjana"),
+    "016_api_key_scopes.sql": (
+        "select exists (select 1 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'api_keys' and column_name = 'scopes')", [], "Jyotirmayee and Anjana"),
+    "017_persistent_volume_limits.sql": ("select to_regclass('public.storage_volume_egress_monthly') is not null",
+                                         ["015_persistent_volume_files.sql"], "Jyotirmayee and Anjana"),
+    "018_persistent_volume_download_refund.sql": (
+        "select to_regprocedure('public.storage_volume_refund_download') is not null or exists (select 1 from pg_proc "
+        "where proname = 'storage_volume_refund_download')", ["017_persistent_volume_limits.sql"], "Jyotirmayee and Anjana"),
 }
 NEEDED_BY = {
     "008_routing_decisions.sql": "GET /api/v1/recommend/decisions (502 without it); POST /recommend records decisions",

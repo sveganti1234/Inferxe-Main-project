@@ -36,6 +36,7 @@ import { formatInteger } from '../data/selectors'
 import { getSection, sectionHref } from '../navigation'
 import { CopyButton, Field, InlineStatus, TextArea, TextInput } from '../ui/controls'
 import { Button, ButtonLink, Card, CardHeader, Notice, PageHeader, StatusPill } from '../ui/primitives'
+import { LoadingBlock } from '../ui/states'
 
 type Gate = { runnable: true } | { runnable: false; reason: string; tone: 'checking' | 'unavailable' | 'unknown' }
 
@@ -157,8 +158,9 @@ export default function PlaygroundPage() {
         </Notice>
       )}
 
-      <div className="cx-playground">
-        <div className="cx-stack">
+      {/* Single full-width column: service status → request → response */}
+      <div className="cx-stack cx-playground-stack">
+          {/* ── Inference service status ── */}
           <Card aria-labelledby="cx-health-title">
             <div className="cx-health">
               <span className="cx-tile__icon" aria-hidden="true"><FlaskConical size={17} /></span>
@@ -179,6 +181,7 @@ export default function PlaygroundPage() {
             </div>
           </Card>
 
+          {/* ── Request ── */}
           <Card aria-labelledby="cx-run-title">
             <CardHeader id="cx-run-title" title="Request" description="Only the prompt, max tokens and temperature are sent." />
             <div className="cx-form">
@@ -234,7 +237,7 @@ export default function PlaygroundPage() {
                     onChange={(e) => setPrompt(e.target.value)}
                     onBlur={() => setTouched((t) => ({ ...t, prompt: true }))}
                     onKeyDown={onPromptKeyDown}
-                    rows={7}
+                    rows={8}
                     maxLength={PROMPT_MAX_CHARS + 200}
                     placeholder="Explain tensor parallelism in two sentences."
                     aria-describedby={describedBy}
@@ -272,8 +275,8 @@ export default function PlaygroundPage() {
               </div>
             </div>
           </Card>
-        </div>
 
+        {/* ── Response (directly below the request) ── */}
         <Card aria-labelledby="cx-response-title" className="cx-response-card">
           <CardHeader
             id="cx-response-title"
@@ -295,7 +298,10 @@ export default function PlaygroundPage() {
             ) : null}
             {notice ? <InlineStatus tone="success">{notice}</InlineStatus> : null}
             {running ? (
-              <p className="cx-response__empty">Waiting for the model… The first request can take a while. You can cancel at any time.</p>
+              <>
+                <LoadingBlock lines={3} label="Waiting for the model" />
+                <p className="cx-response__empty">Waiting for the model… The first request can take a while. You can cancel at any time.</p>
+              </>
             ) : result ? (
               <>
                 <pre className="cx-response__text" tabIndex={0} aria-label="Model response">{result.text}</pre>

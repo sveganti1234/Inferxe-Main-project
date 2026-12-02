@@ -1,147 +1,230 @@
-import { motion, useInView } from 'framer-motion'
-import { Activity, BarChart3, Cpu, FileText, KeyRound, LayoutDashboard, Server } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import {
+  Activity,
+  BrainCircuit,
+  Cpu,
+  HardDrive,
+  KeyRound,
+  LayoutDashboard,
+  Rocket,
+  Wallet,
+} from 'lucide-react'
+import { useState } from 'react'
 
-/** Catmull-Rom → cubic Bézier smoothing for the sample chart. */
-function smooth(pts: [number, number][]) {
-  let d = `M ${pts[0][0]} ${pts[0][1]}`
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i - 1] ?? pts[i]
-    const p1 = pts[i]
-    const p2 = pts[i + 1]
-    const p3 = pts[i + 2] ?? p2
-    const c1x = p1[0] + (p2[0] - p0[0]) / 6
-    const c1y = p1[1] + (p2[1] - p0[1]) / 6
-    const c2x = p2[0] - (p3[0] - p1[0]) / 6
-    const c2y = p2[1] - (p3[1] - p1[1]) / 6
-    d += ` C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2[0]} ${p2[1]}`
-  }
-  return d
-}
+type TabId = 'overview' | 'gpus' | 'deployments' | 'billing'
 
-const toPts = (vals: number[], w: number, h: number, pad = 6): [number, number][] => {
-  const min = Math.min(...vals)
-  const max = Math.max(...vals)
-  return vals.map((v, i) => [(i / (vals.length - 1)) * w, h - pad - ((v - min) / (max - min || 1)) * (h - pad * 2)])
-}
-
-const KPIS = [
-  { label: 'Active deployments', value: '3', series: [2, 2, 3, 3, 2, 3, 3, 3] },
-  { label: 'Est. spend · today', value: '₹1,240', series: [10, 18, 26, 40, 55, 70, 88, 100] },
-  { label: 'p95 TTFT', value: '0.42 s', series: [0.6, 0.55, 0.5, 0.52, 0.46, 0.44, 0.43, 0.42] },
-  { label: 'Throughput', value: '118 tok/s', series: [80, 92, 88, 104, 110, 106, 116, 118] },
+const SIDEBAR_GROUPS: { group: string; items: { id: TabId | string; label: string; icon: typeof LayoutDashboard; clickable?: boolean }[] }[] = [
+  {
+    group: 'General',
+    items: [{ id: 'overview', label: 'Overview', icon: LayoutDashboard, clickable: true }],
+  },
+  {
+    group: 'Compute & AI',
+    items: [
+      { id: 'gpus', label: 'GPU Marketplace', icon: Cpu, clickable: true },
+      { id: 'deployments', label: 'Deployments', icon: Rocket, clickable: true },
+      { id: 'models', label: 'LLM Catalog', icon: BrainCircuit },
+      { id: 'storage', label: 'Storage', icon: HardDrive },
+    ],
+  },
+  {
+    group: 'Orders & Billing',
+    items: [
+      { id: 'billing', label: 'Billing & Wallet', icon: Wallet, clickable: true },
+      { id: 'api-keys', label: 'API Keys', icon: KeyRound },
+    ],
+  },
 ]
-const SERIES = [22, 26, 24, 31, 38, 34, 42, 51, 47, 55, 62, 58, 66, 72, 69, 78, 84, 80, 88, 95, 91, 99, 104, 110]
-const ROWS = [
-  { name: 'qwen-chat-prod', model: 'Qwen2.5 7B', gpu: 'L4', state: 'Running', rate: '₹60/hr' },
-  { name: 'llama-8b-api', model: 'Llama 3.1 8B', gpu: 'L40S', state: 'Running', rate: '₹100/hr' },
-  { name: 'mistral-eval', model: 'Mistral 7B', gpu: 'L40S', state: 'Provisioning', rate: '₹100/hr' },
-]
-const REPLY =
-  'A 14B model at FP16 needs ≈ 30 GB for weights plus KV cache. An L40S (48 GB) fits with headroom; an L4 (24 GB) does not. Estimated ₹100/hr.'
 
-function Spark({ series }: { series: number[] }) {
-  const pts = toPts(series, 100, 28, 3)
-  return (
-    <svg viewBox="0 0 100 28" preserveAspectRatio="none" className="spark" aria-hidden>
-      <motion.path d={smooth(pts)} fill="none" stroke="#9be015" strokeWidth="1.6" strokeLinecap="round" initial={{ pathLength: 0 }} whileInView={{ pathLength: 1 }} viewport={{ once: true }} transition={{ duration: 1.4, ease: 'easeOut' }} />
-    </svg>
-  )
-}
+const STATS = [
+  { label: 'Wallet balance', value: '₹18,450', sub: 'Normal · INR' },
+  { label: 'Active GPUs', value: '3', sub: '2 running · 1 starting' },
+  { label: 'Month spend', value: '₹4,280', sub: 'Verified debits' },
+  { label: 'Est. burn', value: '₹260/hr', sub: '~71 hrs runway' },
+]
+
+const DEPLOYMENTS = [
+  { name: 'qwen-chat-prod', model: 'Qwen2.5 7B', gpu: 'L4 · 24 GB', state: 'Running', tone: 'ok', rate: '₹60/hr' },
+  { name: 'llama-8b-api', model: 'Llama 3.1 8B', gpu: 'L40S · 48 GB', state: 'Running', tone: 'ok', rate: '₹100/hr' },
+  { name: 'mistral-eval', model: 'Mistral 7B', gpu: 'L40S · 48 GB', state: 'Provisioning', tone: 'warn', rate: '₹100/hr' },
+]
+
+const MARKET_GPUS = [
+  { name: 'NVIDIA L4', vram: '24 GB', region: 'IN · Mumbai', rate: '₹60/hr', avail: 'Available' },
+  { name: 'NVIDIA L40S', vram: '48 GB', region: 'IN · Mumbai', rate: '₹100/hr', avail: 'Available' },
+  { name: 'NVIDIA H100', vram: '80 GB', region: 'IN · Navi Mumbai', rate: '₹275/hr', avail: 'Limited' },
+]
+
+const LEDGER = [
+  { desc: 'Wallet top-up · UPI', date: 'Today, 09:14', amount: '+₹10,000', pos: true },
+  { desc: 'llama-8b-api · L40S (6h)', date: 'Yesterday', amount: '-₹600', pos: false },
+  { desc: 'qwen-chat-prod · L4 (12h)', date: '2 days ago', amount: '-₹720', pos: false },
+]
 
 export function ConsolePreview() {
-  const ref = useRef<HTMLDivElement>(null)
-  const inView = useInView(ref, { amount: 0.35 })
-  const [chars, setChars] = useState(0)
-
-  useEffect(() => {
-    if (!inView) return
-    const t = window.setInterval(() => setChars((c) => (c >= REPLY.length + 40 ? 0 : c + 1)), 38)
-    return () => window.clearInterval(t)
-  }, [inView])
-
-  const pts = toPts(SERIES, 560, 150, 10)
-  const line = smooth(pts)
-  const area = `${line} L 560 150 L 0 150 Z`
+  const [tab, setTab] = useState<TabId>('overview')
 
   return (
-    <div className="console glass glass--deep" ref={ref}>
+    <div className="console cx-prev glass glass--deep">
       <div className="console__bar">
         <span className="code__dots" aria-hidden>
           <i />
           <i />
           <i />
         </span>
-        <span className="console__url">Inferxe Console</span>
-        <span className="chip chip--amber chip--sm">sample data</span>
+        <span className="console__url">app.inferxe.ai / dashboard / app</span>
+        <span className="chip chip--lime chip--sm">Customer Console</span>
       </div>
-      <div className="console__body">
-        <aside className="console__side" aria-hidden>
-          {[LayoutDashboard, Server, Cpu, BarChart3, KeyRound, FileText].map((Icon, i) => (
-            <span key={i} className={i === 0 ? 'is-on' : ''}>
-              <Icon />
-            </span>
+
+      <div className="cx-prev__shell">
+        <aside className="cx-prev__side" aria-label="Console preview navigation">
+          <div className="cx-prev__brand">
+            <span className="cx-prev__dot" aria-hidden />
+            <strong>Inferxe</strong>
+            <small>Workspace</small>
+          </div>
+          {SIDEBAR_GROUPS.map((g) => (
+            <div key={g.group} className="cx-prev__group">
+              <span className="cx-prev__glabel">{g.group}</span>
+              {g.items.map((item) => {
+                const Icon = item.icon
+                const isOn = tab === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`cx-prev__nav ${isOn ? 'is-on' : ''}`}
+                    onClick={() => {
+                      if (item.clickable) setTab(item.id as TabId)
+                    }}
+                    disabled={!item.clickable}
+                  >
+                    <Icon size={13} aria-hidden />
+                    <span>{item.label}</span>
+                  </button>
+                )
+              })}
+            </div>
           ))}
         </aside>
 
-        <div className="console__main">
-          <div className="console__kpis">
-            {KPIS.map((k) => (
-              <div key={k.label} className="well console__kpi">
-                <span className="readout-label">{k.label}</span>
-                <b className="readout">{k.value}</b>
-                <Spark series={k.series} />
-              </div>
-            ))}
+        <div className="cx-prev__main">
+          <div className="cx-prev__head">
+            <div>
+              <span className="cx-prev__crumb">
+                {tab === 'overview' && 'General / Overview'}
+                {tab === 'gpus' && 'Compute & AI / GPU Marketplace'}
+                {tab === 'deployments' && 'Compute & AI / Deployments'}
+                {tab === 'billing' && 'Orders & Billing / Billing & Wallet'}
+              </span>
+              <strong>
+                {tab === 'overview' && 'Welcome back'}
+                {tab === 'gpus' && 'GPU Marketplace'}
+                {tab === 'deployments' && 'Active Deployments'}
+                {tab === 'billing' && 'Billing & Wallet'}
+              </strong>
+            </div>
+            <span className="cx-prev__cta">+ Deploy GPU</span>
           </div>
 
-          <div className="console__grid">
-            <div className="console__chart well">
-              <div className="row row--between">
-                <span className="readout-label">Usage · last 24 h</span>
-                <span className="row" style={{ gap: 6 }}>
-                  <Activity className="console__act" aria-hidden />
-                  <span className="readout-label">sample</span>
-                </span>
-              </div>
-              <svg viewBox="0 0 560 150" preserveAspectRatio="none" aria-hidden>
-                <defs>
-                  <linearGradient id="ca" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor="#76b900" stopOpacity=".45" />
-                    <stop offset="1" stopColor="#76b900" stopOpacity="0" />
-                  </linearGradient>
-                </defs>
-                {[30, 70, 110].map((y) => (
-                  <line key={y} x1="0" x2="560" y1={y} y2={y} stroke="#fff" strokeOpacity=".05" />
+          {tab === 'overview' && (
+            <>
+              <div className="cx-prev__stats">
+                {STATS.map((s) => (
+                  <div key={s.label} className="cx-prev__stat">
+                    <span>{s.label}</span>
+                    <b>{s.value}</b>
+                    <small>{s.sub}</small>
+                  </div>
                 ))}
-                <motion.path d={area} fill="url(#ca)" initial={{ opacity: 0 }} whileInView={{ opacity: 1 }} viewport={{ once: true }} transition={{ duration: 1.2, delay: 0.5 }} />
-                <motion.path d={line} fill="none" stroke="#b6f23a" strokeWidth="2.2" strokeLinecap="round" initial={{ pathLength: 0 }} whileInView={{ pathLength: 1 }} viewport={{ once: true }} transition={{ duration: 1.8, ease: 'easeOut' }} />
-              </svg>
-            </div>
-
-            <div className="console__chat well">
-              <span className="readout-label">Inference playground</span>
-              <p className="console__q">Which GPU should serve a 14B model at 16k context?</p>
-              <p className="console__a">
-                {REPLY.slice(0, chars)}
-                <i className="console__caret" />
-              </p>
-            </div>
-          </div>
-
-          <div className="console__table">
-            {ROWS.map((r) => (
-              <div key={r.name} className="console__row">
-                <span className="row" style={{ gap: 9 }}>
-                  <b>{r.name}</b>
-                </span>
-                <span>{r.model}</span>
-                <span className="tag">{r.gpu}</span>
-                <span className="console__state">{r.state}</span>
-                <span className="readout-label">{r.rate}</span>
               </div>
-            ))}
-          </div>
+
+              <div className="cx-prev__card">
+                <div className="cx-prev__card-head">
+                  <span>Active deployments</span>
+                  <small>
+                    <Activity size={12} aria-hidden /> Live telemetry
+                  </small>
+                </div>
+                <div className="cx-prev__rows">
+                  {DEPLOYMENTS.map((r) => (
+                    <div key={r.name} className="cx-prev__row">
+                      <div>
+                        <b>{r.name}</b>
+                        <small>{r.model}</small>
+                      </div>
+                      <span className="cx-prev__tag">{r.gpu}</span>
+                      <span className={`cx-prev__pill is-${r.tone}`}>{r.state}</span>
+                      <span className="cx-prev__rate">{r.rate}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === 'gpus' && (
+            <div className="cx-prev__card">
+              <div className="cx-prev__card-head">
+                <span>Listed NVIDIA capacity</span>
+                <small>India-first regions</small>
+              </div>
+              <div className="cx-prev__rows">
+                {MARKET_GPUS.map((g) => (
+                  <div key={g.name} className="cx-prev__row">
+                    <div>
+                      <b>{g.name}</b>
+                      <small>{g.region}</small>
+                    </div>
+                    <span className="cx-prev__tag">{g.vram}</span>
+                    <span className="cx-prev__pill is-ok">{g.avail}</span>
+                    <span className="cx-prev__rate">{g.rate}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tab === 'deployments' && (
+            <div className="cx-prev__card">
+              <div className="cx-prev__card-head">
+                <span>Running &amp; provisioning workloads</span>
+                <small>3 total</small>
+              </div>
+              <div className="cx-prev__rows">
+                {DEPLOYMENTS.map((r) => (
+                  <div key={r.name} className="cx-prev__row">
+                    <div>
+                      <b>{r.name}</b>
+                      <small>{r.model}</small>
+                    </div>
+                    <span className="cx-prev__tag">{r.gpu}</span>
+                    <span className={`cx-prev__pill is-${r.tone}`}>{r.state}</span>
+                    <span className="cx-prev__rate">{r.rate}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tab === 'billing' && (
+            <div className="cx-prev__card">
+              <div className="cx-prev__card-head">
+                <span>Recent wallet ledger</span>
+                <small>Balance: ₹18,450</small>
+              </div>
+              <div className="cx-prev__rows">
+                {LEDGER.map((l) => (
+                  <div key={l.desc} className="cx-prev__row cx-prev__row--ledger">
+                    <div>
+                      <b>{l.desc}</b>
+                      <small>{l.date}</small>
+                    </div>
+                    <span className={`cx-prev__rate ${l.pos ? 'is-pos' : ''}`}>{l.amount}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

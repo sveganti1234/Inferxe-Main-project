@@ -1,0 +1,58 @@
+# Persistent Volume Sync: hourly cleanup trigger (P2e).
+# Calls POST <INFERXE_CLEANUP_URL> with the dedicated INFERXE_CLEANUP_TOKEN secret. The backend stores only the
+# token's SHA-256 (INFERXE_CLEANUP_TOKEN_SHA256). This repository is public, so Actions logs are public: the job
+# prints only the HTTP status code, never the URL, token, headers or response body.
+# Needs: repository secret INFERXE_CLEANUP_TOKEN, repository variable INFERXE_CLEANUP_URL
+# (e.g. https://<backend host>/api/v1/internal/storage/cleanup). If either is missing the job skips.
+# Scheduled workflows are disabled by GitHub after 60 days without repository activity; P2f staleness alerting
+# covers that, and the backend also cleans up opportunistically during API traffic.
+name: volume-cleanup
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # hourly, off the top of the hour (UTC)
+  workflow_dispatch: {}
+
+permissions: {}            # the job needs no repository access
+
+concurrency:
+  group: volume-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Trigger cleanup
+        env:
+          TOKEN: ${{ secrets.INFERXE_CLEANUP_TOKEN }}
+          URL: ${{ vars.INFERXE_CLEANUP_URL }}
+        run: |
+          if [ -z "$TOKEN" ] || [ -z "$URL" ]; then
+            echo "::notice::Cleanup is not configured (secret or variable missing); skipping."
+            exit 0
+          fi
+          # The token must not appear in process arguments: write the header to an owner-only curl config file
+          # (printf is a shell builtin, so no process ever carries it) and delete that file however the step ends.
+          case "$TOKEN" in
+            *[!A-Za-z0-9._~-]*) echo "::error::INFERXE_CLEANUP_TOKEN contains unsupported characters."; exit 1 ;;
+          esac
+          umask 077
+          cfg="$(mktemp)"
+          trap 'rm -f "$cfg"' EXIT
+          trap 'exit 129' HUP
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" > "$cfg"
+          # Render Free may need about a minute to wake: retry transient failures (timeouts, 429, 5xx).
+          # --silent without --show-error: curl's own error text can name the host, so it stays out of the log.
+          code=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+                 --max-time 120 --retry 3 --retry-delay 30 --retry-max-time 300 \
+                 --config "$cfg" --request POST "${URL}") || code="000"
+          echo "status=${code}"
+          case "$code" in
+            200) echo "Cleanup ran." ;;
+            409|429) echo "Cleanup skipped: already running or ran recently." ;;
+            *) echo "::error::Cleanup request failed (HTTP ${code})."; exit 1 ;;
+          esac

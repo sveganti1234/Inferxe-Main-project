@@ -1,27 +1,30 @@
 /**
- * Workspace Storage Management — Upload, organize, download, and delete
- * customer-isolated workspace files, datasets, model weights, and scripts.
+ * Workspace Storage — upload, organize, download and delete customer-isolated workspace files.
+ * Uses only the Workspace Files API (/api/customer/storage/*); unrelated to Persistent Volume Sync.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import {
   AlertCircle,
-  ArrowLeft,
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   ChevronRight,
   Database,
   Download,
   FileCode,
-  FileImage,
-  FileSpreadsheet,
   FileText,
   FileUp,
+  Files,
   Folder,
+  FolderOpen,
   FolderPlus,
   HardDrive,
   Loader2,
+  PieChart,
   RefreshCw,
   Search,
   Trash2,
+  UploadCloud,
   X,
 } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
@@ -39,94 +42,66 @@ import type { StorageUsage, WorkspaceFile } from '../data/types'
 import { getSection } from '../navigation'
 import { Field, TextInput } from '../ui/controls'
 import { ConfirmDialog, Dialog } from '../ui/Dialog'
-import { Button, Card, CardHeader, Notice, PageHeader, Stat, StatusPill } from '../ui/primitives'
-import { EmptyState, ErrorState, LoadingBlock } from '../ui/states'
+import { Button, Notice, PageHeader } from '../ui/primitives'
+import { ErrorState, Skeleton } from '../ui/states'
+import {
+  FILE_FILTERS,
+  breadcrumbsFor,
+  categoryOf,
+  formatBytes,
+  formatModified,
+  matchesFilter,
+  sortFiles,
+  typeLabel,
+  type FileCategory,
+  type SortDir,
+  type SortKey,
+} from './storageBrowser'
+import '../styles/storage.css'
 
-function formatBytes(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || isNaN(bytes)) return '0 B'
-  if (bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return `${(bytes / Math.pow(k, i)).toFixed(2)} ${sizes[i]}`
+const MAX_UPLOAD_BYTES = 500 * 1024 * 1024 // 500 MB client-side cap (unchanged)
+const SEARCH_DEBOUNCE_MS = 300
+
+type UploadPhase = 'idle' | 'reading' | 'uploading' | 'done' | 'error'
+
+function FileIcon({ file }: { file: WorkspaceFile }) {
+  const kind = categoryOf(file)
+  const Icon =
+    kind === 'folders' ? Folder : kind === 'python' ? FileCode : kind === 'datasets' ? Database : kind === 'models' ? HardDrive : FileText
+  return (
+    <span className="cx-storage__file-icon" data-kind={kind} aria-hidden="true">
+      <Icon size={16} />
+    </span>
+  )
 }
 
-function formatDate(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  try {
-    const d = new Date(iso)
-    return d.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  } catch {
-    return '—'
+function uploadErrorMessage(err: unknown): string {
+  if (err instanceof CustomerApiError) {
+    if (err.status === 413) return 'The storage service rejected this file as too large for a single upload. Try a smaller file.'
+    return err.message
   }
-}
-
-function getFileIcon(file: WorkspaceFile) {
-  if (file.is_folder) return <Folder size={18} className="text-amber-400 shrink-0" />
-  const ext = file.name.split('.').pop()?.toLowerCase() || ''
-  if (['py', 'js', 'ts', 'jsx', 'tsx', 'sh', 'bash', 'json', 'yaml', 'yml'].includes(ext)) {
-    return <FileCode size={18} className="text-cyan-400 shrink-0" />
-  }
-  if (['csv', 'tsv', 'parquet', 'arrow', 'xlsx'].includes(ext)) {
-    return <FileSpreadsheet size={18} className="text-emerald-400 shrink-0" />
-  }
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) {
-    return <FileImage size={18} className="text-purple-400 shrink-0" />
-  }
-  if (['pt', 'bin', 'safetensors', 'onnx', 'ckpt', 'h5'].includes(ext)) {
-    return <Database size={18} className="text-orange-400 shrink-0" />
-  }
-  return <FileText size={18} className="text-zinc-400 shrink-0" />
-}
-
-function getFileTypeLabel(file: WorkspaceFile): string {
-  if (file.is_folder) return 'Folder'
-  const ext = file.name.split('.').pop()?.toLowerCase() || ''
-  const types: Record<string, string> = {
-    py: 'Python Script',
-    js: 'JavaScript',
-    ts: 'TypeScript',
-    json: 'JSON Data',
-    csv: 'CSV Dataset',
-    tsv: 'TSV Dataset',
-    parquet: 'Parquet Dataset',
-    pt: 'PyTorch Weights',
-    safetensors: 'SafeTensors Weights',
-    bin: 'Binary Model',
-    onnx: 'ONNX Model',
-    zip: 'ZIP Archive',
-    tar: 'TAR Archive',
-    gz: 'GZ Archive',
-    txt: 'Text Document',
-    md: 'Markdown',
-    pdf: 'PDF Document',
-    png: 'PNG Image',
-    jpg: 'JPEG Image',
-  }
-  return types[ext] || (file.mime_type ? file.mime_type.split('/')[1]?.toUpperCase() || 'File' : 'File')
+  return err instanceof Error ? err.message : 'Upload failed. Please try again.'
 }
 
 export default function StoragePage() {
   const section = getSection('storage')
   usePageMeta('Workspace Storage · Inferxe', section.description)
 
-  // Current navigation folder
-  const [currentFolder, setCurrentFolder] = useState<string>('/')
-  const [searchQuery, setSearchQuery] = useState<string>('')
+  // Navigation & browsing
+  const [currentFolder, setCurrentFolder] = useState('/')
+  const [searchInput, setSearchInput] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [filter, setFilter] = useState<FileCategory>('all')
+  const [sortKey, setSortKey] = useState<SortKey>('name')
+  const [sortDir, setSortDir] = useState<SortDir>('asc')
 
-  // Data state
+  // Data
   const [files, setFiles] = useState<WorkspaceFile[]>([])
   const [usage, setUsage] = useState<StorageUsage | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<CustomerApiError | null>(null)
+  const requestRef = useRef<AbortController | null>(null)
 
-  // Feedback notifications
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
 
   // Create folder dialog
@@ -138,34 +113,35 @@ export default function StoragePage() {
   // Upload dialog
   const [uploadOpen, setUploadOpen] = useState(false)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
-  const [uploading, setUploading] = useState(false)
-  const [uploadProgressText, setUploadProgressText] = useState('')
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase>('idle')
+  const [readPercent, setReadPercent] = useState(0)
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [zoneDragging, setZoneDragging] = useState(false)
+  const [browserDragging, setBrowserDragging] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const uploading = uploadPhase === 'reading' || uploadPhase === 'uploading'
 
-  // Delete dialog
+  // Delete / download
   const [deleteTarget, setDeleteTarget] = useState<WorkspaceFile | null>(null)
   const [deleting, setDeleting] = useState(false)
-
-  // Downloading target ID
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
 
-  // Load files
   const loadFiles = useCallback(async (folder: string, search?: string) => {
+    requestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
     setLoading(true)
     setError(null)
     try {
-      const res = await fetchStorageFiles(folder, search)
+      const res = await fetchStorageFiles(folder, search, controller.signal)
+      if (controller.signal.aborted) return
       setFiles(res.items)
       setUsage(res.usage)
     } catch (err) {
-      if (err instanceof CustomerApiError) {
-        setError(err)
-      } else {
-        setError(new CustomerApiError('server', 'Failed to load storage files.'))
-      }
+      if (controller.signal.aborted) return
+      setError(err instanceof CustomerApiError ? err : new CustomerApiError('server', 'Failed to load storage files.'))
     } finally {
-      setLoading(false)
+      if (requestRef.current === controller) setLoading(false)
     }
   }, [])
 
@@ -173,35 +149,51 @@ export default function StoragePage() {
     void loadFiles(currentFolder, searchQuery)
   }, [currentFolder, searchQuery, loadFiles])
 
-  // Clear feedback after 5 seconds
+  useEffect(() => () => requestRef.current?.abort(), [])
+
+  // Debounce search so each keystroke does not hit the API.
+  useEffect(() => {
+    const timer = setTimeout(() => setSearchQuery(searchInput.trim()), SEARCH_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [searchInput])
+
   useEffect(() => {
     if (!feedback) return
     const timer = setTimeout(() => setFeedback(null), 5000)
     return () => clearTimeout(timer)
   }, [feedback])
 
-  // Breadcrumb items
-  const breadcrumbs = useMemo(() => {
-    const parts = currentFolder.split('/').filter(Boolean)
-    const crumbs = [{ name: 'Root', path: '/' }]
-    let accumulated = ''
-    for (const part of parts) {
-      accumulated += `/${part}`
-      crumbs.push({ name: part, path: accumulated })
-    }
-    return crumbs
-  }, [currentFolder])
+  const reload = () => void loadFiles(currentFolder, searchQuery)
 
-  // Navigate up one folder
-  const handleNavigateUp = () => {
-    if (currentFolder === '/') return
-    const segments = currentFolder.split('/').filter(Boolean)
-    segments.pop()
-    const parent = segments.length === 0 ? '/' : `/${segments.join('/')}`
-    setCurrentFolder(parent)
+  const navigateTo = (path: string) => {
+    setCurrentFolder(path)
+    setSearchInput('')
+    setSearchQuery('')
   }
 
-  // Create folder handler
+  const breadcrumbs = useMemo(() => breadcrumbsFor(currentFolder), [currentFolder])
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<FileCategory, number> = { all: files.length, folders: 0, documents: 0, datasets: 0, python: 0, models: 0 }
+    for (const f of files) {
+      const c = categoryOf(f)
+      if (c !== 'other') counts[c] += 1
+    }
+    return counts
+  }, [files])
+
+  const visibleFiles = useMemo(
+    () => sortFiles(files.filter((f) => matchesFilter(f, filter)), sortKey, sortDir),
+    [files, filter, sortKey, sortDir],
+  )
+
+  // ── Folder creation ──
+  const openCreateFolder = () => {
+    setNewFolderName('')
+    setFolderError(null)
+    setCreateFolderOpen(true)
+  }
+
   const handleCreateFolder = async (e: FormEvent) => {
     e.preventDefault()
     setFolderError(null)
@@ -214,7 +206,6 @@ export default function StoragePage() {
       setFolderError('Folder name cannot contain slashes or relative segments.')
       return
     }
-
     setCreatingFolder(true)
     try {
       await createStorageFolder(currentFolder, name)
@@ -229,68 +220,119 @@ export default function StoragePage() {
     }
   }
 
-  // Upload handler
+  // ── Upload ──
+  const validateFile = (file: File): string | null => {
+    if (file.size > MAX_UPLOAD_BYTES) return 'File exceeds the 500 MB upload limit.'
+    if (usage && usage.available_bytes < file.size) return 'Not enough available storage quota for this file.'
+    return null
+  }
+
+  const chooseFile = (file: File | undefined) => {
+    if (!file) return
+    setSelectedFile(file)
+    setUploadPhase('idle')
+    setReadPercent(0)
+    setUploadError(validateFile(file))
+  }
+
+  const resetUpload = () => {
+    setSelectedFile(null)
+    setUploadPhase('idle')
+    setReadPercent(0)
+    setUploadError(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
+  const openUpload = (file?: File) => {
+    resetUpload()
+    setUploadOpen(true)
+    chooseFile(file)
+  }
+
+  const closeUpload = () => {
+    if (uploading) return
+    setUploadOpen(false)
+    resetUpload()
+  }
+
   const handleUpload = async (e: FormEvent) => {
     e.preventDefault()
-    setUploadError(null)
     if (!selectedFile) {
       setUploadError('Please select a file to upload.')
       return
     }
-
-    const maxBytes = 500 * 1024 * 1024 // 500 MB
-    if (selectedFile.size > maxBytes) {
-      setUploadError('File exceeds the 500 MB upload limit.')
+    const invalid = validateFile(selectedFile)
+    if (invalid) {
+      setUploadError(invalid)
       return
     }
-
-    if (usage && usage.available_bytes < selectedFile.size) {
-      setUploadError('Not enough available storage quota for this file.')
-      return
-    }
-
-    setUploading(true)
-
+    const file = selectedFile
+    setUploadError(null)
     try {
-      if (selectedFile.size > DIRECT_UPLOAD_MAX_BYTES) {
-        setUploadProgressText('Uploading to secure workspace storage...')
-        await uploadStorageFileViaSignedUrl(currentFolder, selectedFile)
+      if (file.size > DIRECT_UPLOAD_MAX_BYTES) {
+        // Over the 16 KB customer API body limit: the file goes straight to Storage through a signed URL and is
+        // registered with the size Storage measured (needs migration 016; until then the server answers 503).
+        setUploadPhase('uploading')
+        await uploadStorageFileViaSignedUrl(currentFolder, file)
       } else {
-        setUploadProgressText('Reading file into memory...')
+        setUploadPhase('reading')
+        setReadPercent(0)
         const base64Data = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader()
-          reader.onload = () => {
-            const result = reader.result as string
-            const base64 = result.split(',')[1] || ''
-            resolve(base64)
+          reader.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) setReadPercent(Math.round((ev.loaded / ev.total) * 100))
           }
+          reader.onload = () => resolve(String(reader.result).split(',')[1] || '')
           reader.onerror = () => reject(new Error('Failed to read file contents.'))
-          reader.readAsDataURL(selectedFile)
+          reader.readAsDataURL(file)
         })
-
-        setUploadProgressText('Uploading to secure workspace storage...')
-        await uploadStorageFile(
-          currentFolder,
-          selectedFile.name,
-          base64Data,
-          selectedFile.type || 'application/octet-stream'
-        )
+        setReadPercent(100)
+        setUploadPhase('uploading')
+        await uploadStorageFile(currentFolder, file.name, base64Data, file.type || 'application/octet-stream')
       }
-
-      setUploadOpen(false)
-      setSelectedFile(null)
-      if (fileInputRef.current) fileInputRef.current.value = ''
-      setFeedback({ tone: 'success', text: `File "${selectedFile.name}" uploaded successfully.` })
+      setUploadPhase('done')
+      setFeedback({ tone: 'success', text: `File "${file.name}" uploaded successfully.` })
       await loadFiles(currentFolder, searchQuery)
     } catch (err) {
-      setUploadError(err instanceof CustomerApiError ? err.message : 'Upload failed. Please try again.')
-    } finally {
-      setUploading(false)
-      setUploadProgressText('')
+      setUploadPhase('error')
+      setUploadError(uploadErrorMessage(err))
     }
   }
 
-  // Download handler
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files')
+
+  const zoneDragProps = {
+    onDragOver: (e: DragEvent) => {
+      if (!hasFiles(e) || uploading) return
+      e.preventDefault()
+      setZoneDragging(true)
+    },
+    onDragLeave: () => setZoneDragging(false),
+    onDrop: (e: DragEvent) => {
+      e.preventDefault()
+      setZoneDragging(false)
+      if (!uploading) chooseFile(e.dataTransfer.files[0])
+    },
+  }
+
+  const browserDragProps = {
+    onDragOver: (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      setBrowserDragging(true)
+    },
+    onDragLeave: (e: DragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setBrowserDragging(false)
+    },
+    onDrop: (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      setBrowserDragging(false)
+      openUpload(e.dataTransfer.files[0])
+    },
+  }
+
+  // ── Download / delete ──
   const handleDownload = async (file: WorkspaceFile) => {
     if (file.is_folder) return
     setDownloadingId(file.id)
@@ -303,59 +345,84 @@ export default function StoragePage() {
       a.click()
       document.body.removeChild(a)
     } catch (err) {
-      setFeedback({
-        tone: 'error',
-        text: err instanceof CustomerApiError ? err.message : 'Failed to generate download link.',
-      })
+      setFeedback({ tone: 'error', text: err instanceof CustomerApiError ? err.message : 'Failed to generate download link.' })
     } finally {
       setDownloadingId(null)
     }
   }
 
-  // Delete handler
   const handleDeleteConfirm = async () => {
     if (!deleteTarget) return
     setDeleting(true)
     try {
       await deleteStorageItem(deleteTarget.id)
-      setFeedback({
-        tone: 'success',
-        text: `${deleteTarget.is_folder ? 'Folder' : 'File'} "${deleteTarget.name}" deleted.`,
-      })
+      setFeedback({ tone: 'success', text: `${deleteTarget.is_folder ? 'Folder' : 'File'} "${deleteTarget.name}" deleted.` })
       setDeleteTarget(null)
       await loadFiles(currentFolder, searchQuery)
     } catch (err) {
-      setFeedback({
-        tone: 'error',
-        text: err instanceof CustomerApiError ? err.message : 'Failed to delete item.',
-      })
+      setFeedback({ tone: 'error', text: err instanceof CustomerApiError ? err.message : 'Failed to delete item.' })
     } finally {
       setDeleting(false)
     }
   }
 
-  const quotaPercent = usage?.quota_percent ?? 0
-  const progressToneClass =
-    quotaPercent > 90 ? 'bg-red-500' : quotaPercent > 70 ? 'bg-amber-500' : 'bg-emerald-500'
+  // ── Usage (only values reported by the API; unknown renders as an em dash) ──
+  const quotaPercent = usage && Number.isFinite(usage.quota_percent) ? Math.max(0, usage.quota_percent) : null
+  const level = quotaPercent === null ? 'ok' : quotaPercent >= 90 ? 'danger' : quotaPercent >= 70 ? 'warn' : 'ok'
+  const percentText = quotaPercent === null ? '—' : `${quotaPercent < 1 && quotaPercent > 0 ? '<1' : Math.round(quotaPercent)}%`
+
+  const kpis = [
+    {
+      icon: <PieChart size={18} />,
+      label: 'Storage Used',
+      value: formatBytes(usage?.used_bytes),
+      hint: quotaPercent === null ? 'Usage not reported' : `${percentText} of allocated quota`,
+    },
+    {
+      icon: <Files size={18} />,
+      label: 'Total Files',
+      value: usage && Number.isFinite(usage.total_files) ? usage.total_files.toLocaleString() : '—',
+      hint: 'Across all folders, excluding folders',
+    },
+    {
+      icon: <HardDrive size={18} />,
+      label: 'Available Space',
+      value: formatBytes(usage?.available_bytes),
+      hint: usage ? `of ${formatBytes(usage.total_bytes)} allocated` : 'Quota not reported',
+    },
+  ]
+
+  const isFiltered = Boolean(searchQuery) || filter !== 'all'
+  const showSkeleton = loading && files.length === 0
 
   return (
-    <div className="cx-page space-y-6">
-      <PageHeader
-        title="Workspace Storage"
-        description="Persistent cloud storage for customer datasets, model weights, code scripts, and artifacts."
-        actions={
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={() => setCreateFolderOpen(true)}>
-              <FolderPlus size={16} />
-              <span>New Folder</span>
-            </Button>
-            <Button variant="primary" onClick={() => setUploadOpen(true)}>
-              <FileUp size={16} />
-              <span>Upload File</span>
-            </Button>
-          </div>
-        }
-      />
+    <div className="cx-page cx-storage">
+      <div>
+        <nav className="cx-storage__crumbs" aria-label="Breadcrumb">
+          <span>Workspace</span>
+          <ChevronRight size={12} aria-hidden="true" />
+          <span aria-current="page">Storage</span>
+        </nav>
+        <PageHeader
+          title="Workspace Storage"
+          description="Datasets, model weights, scripts and artifacts for your workspace."
+          actions={
+            <>
+              <Button variant="ghost" onClick={reload} disabled={loading} title="Refresh storage" aria-label="Refresh storage">
+                <RefreshCw size={16} className={loading ? 'cx-spin' : undefined} />
+              </Button>
+              <Button variant="secondary" onClick={openCreateFolder}>
+                <FolderPlus size={16} />
+                <span>New Folder</span>
+              </Button>
+              <Button variant="primary" onClick={() => openUpload()}>
+                <FileUp size={16} />
+                <span>Upload File</span>
+              </Button>
+            </>
+          }
+        />
+      </div>
 
       {feedback && (
         <Notice
@@ -366,250 +433,314 @@ export default function StoragePage() {
         </Notice>
       )}
 
-      {/* Storage Capacity Overview Card */}
-      <Card>
-        <CardHeader
-          title="Storage Capacity & Quota"
-          description="Real-time capacity tracking across your customer workspace."
-          action={
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void loadFiles(currentFolder, searchQuery)}
-              disabled={loading}
-              title="Refresh storage"
-            >
-              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-            </Button>
-          }
-        />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-4">
-          <Stat
-            icon={<HardDrive size={16} />}
-            label="Total Capacity"
-            value={formatBytes(usage?.total_bytes)}
-            hint="Maximum allocated quota"
-          />
-          <Stat
-            icon={<Database size={16} />}
-            label="Storage Used"
-            value={formatBytes(usage?.used_bytes)}
-            hint={`${quotaPercent}% utilized`}
-          />
-          <Stat
-            icon={<HardDrive size={16} />}
-            label="Available Space"
-            value={formatBytes(usage?.available_bytes)}
-            hint="Ready for new files"
-          />
-          <Stat
-            icon={<FileText size={16} />}
-            label="Total Files"
-            value={usage?.total_files ?? 0}
-            hint="Excluding virtual folders"
-          />
-        </div>
-
-        {/* Visual Progress Bar */}
-        <div className="mt-5 pt-4 border-t border-zinc-800">
-          <div className="flex justify-between items-center text-xs text-zinc-400 mb-1.5">
-            <span>Storage Allocation</span>
-            <span>{quotaPercent}% Used</span>
+      {/* Overview */}
+      <section className="cx-storage__kpis" aria-label="Storage overview">
+        {kpis.map((kpi) => (
+          <div key={kpi.label} className="cx-storage__kpi">
+            <span className="cx-storage__kpi-icon" aria-hidden="true">
+              {kpi.icon}
+            </span>
+            <div className="cx-storage__kpi-text">
+              <span className="cx-storage__kpi-label">{kpi.label}</span>
+              <span className="cx-storage__kpi-value">{usage || !loading ? kpi.value : <Skeleton width={90} height={20} />}</span>
+              <span className="cx-storage__kpi-hint">{kpi.hint}</span>
+            </div>
           </div>
-          <div className="w-full bg-zinc-800 rounded-full h-2 overflow-hidden">
-            <div
-              className={`h-full transition-all duration-300 rounded-full ${progressToneClass}`}
-              style={{ width: `${Math.min(100, quotaPercent)}%` }}
-            />
-          </div>
+        ))}
+      </section>
+
+      <section className="cx-storage__panel cx-storage__allocation" aria-label="Storage allocation">
+        <div className="cx-storage__allocation-head">
+          <strong>Storage allocation</strong>
+          <span>
+            {formatBytes(usage?.used_bytes)} of {formatBytes(usage?.total_bytes)} · {percentText}
+          </span>
         </div>
-      </Card>
+        <div
+          className="cx-storage__bar"
+          role="progressbar"
+          aria-label="Allocated quota used"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={quotaPercent === null ? undefined : Math.min(100, quotaPercent)}
+        >
+          <div className="cx-storage__bar-fill" data-level={level} style={{ width: `${Math.min(100, quotaPercent ?? 0)}%` }} />
+        </div>
+        <div className="cx-storage__allocation-meta">
+          <span>
+            Allocated quota: <b>{formatBytes(usage?.total_bytes)}</b>
+          </span>
+          <span>
+            Provider capacity: <b>not reported by the storage service</b>
+          </span>
+        </div>
+      </section>
 
-      {/* Navigation Toolbar & Search */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-zinc-900/60 p-3 rounded-lg border border-zinc-800">
-        {/* Breadcrumb Path Bar */}
-        <div className="flex items-center gap-1.5 overflow-x-auto text-sm text-zinc-300 py-1">
-          {currentFolder !== '/' && (
-            <button
-              type="button"
-              onClick={handleNavigateUp}
-              className="p-1 hover:bg-zinc-800 rounded text-zinc-400 hover:text-white transition-colors mr-1"
-              title="Go up one folder"
-            >
-              <ArrowLeft size={16} />
-            </button>
-          )}
-
-          {breadcrumbs.map((crumb, idx) => (
-            <div key={crumb.path} className="flex items-center gap-1.5 shrink-0">
-              {idx > 0 && <ChevronRight size={14} className="text-zinc-600" />}
+      {/* File browser */}
+      <section className="cx-storage__panel cx-storage__browser" aria-label="Files" {...browserDragProps}>
+        <div className="cx-storage__toolbar">
+          <div className="cx-storage__toolbar-row">
+            <nav className="cx-storage__path" aria-label="Folder path">
+              {searchQuery ? (
+                <span className="cx-storage__path-label">
+                  Search results for “{searchQuery}” in all folders
+                </span>
+              ) : (
+                breadcrumbs.map((crumb, idx) => {
+                  const last = idx === breadcrumbs.length - 1
+                  return (
+                    <span key={crumb.path} style={{ display: 'contents' }}>
+                      {idx > 0 && <ChevronRight size={14} className="cx-storage__path-sep" aria-hidden="true" />}
+                      <button
+                        type="button"
+                        className="cx-storage__path-btn"
+                        aria-current={last ? 'page' : undefined}
+                        onClick={() => !last && navigateTo(crumb.path)}
+                        title={crumb.path}
+                      >
+                        {crumb.name}
+                      </button>
+                    </span>
+                  )
+                })
+              )}
+            </nav>
+            <div className="cx-storage__search" role="search">
+              <Search size={15} aria-hidden="true" />
+              <label className="cx-sr-only" htmlFor="cx-storage-search">
+                Search files
+              </label>
+              <input
+                id="cx-storage-search"
+                type="search"
+                placeholder="Search files by name…"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  className="cx-storage__search-clear"
+                  onClick={() => {
+                    setSearchInput('')
+                    setSearchQuery('')
+                  }}
+                  aria-label="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="cx-storage__toolbar-row">
+            <div className="cx-storage__filters" role="group" aria-label="Filter by type">
+              {FILE_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className="cx-storage__chip"
+                  aria-pressed={filter === f.id}
+                  onClick={() => setFilter(f.id)}
+                >
+                  {f.label}
+                  {!loading && <span className="cx-storage__chip-count">{filterCounts[f.id]}</span>}
+                </button>
+              ))}
+            </div>
+            <div className="cx-storage__sort">
+              <label htmlFor="cx-storage-sort">Sort by</label>
+              <select id="cx-storage-sort" value={sortKey} onChange={(e) => setSortKey(e.target.value as SortKey)}>
+                <option value="name">Name</option>
+                <option value="size">Size</option>
+                <option value="modified">Modified date</option>
+              </select>
               <button
                 type="button"
-                onClick={() => {
-                  setCurrentFolder(crumb.path)
-                  setSearchQuery('')
-                }}
-                className={`px-2 py-0.5 rounded text-xs font-medium transition-colors ${
-                  idx === breadcrumbs.length - 1
-                    ? 'bg-zinc-800 text-white font-semibold'
-                    : 'text-zinc-400 hover:text-white hover:bg-zinc-800/60'
-                }`}
+                className="cx-storage__icon-btn"
+                onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                aria-label={sortDir === 'asc' ? 'Sorted ascending, switch to descending' : 'Sorted descending, switch to ascending'}
+                title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
               >
-                {crumb.name}
+                {sortDir === 'asc' ? <ArrowUp size={14} /> : <ArrowDown size={14} />}
               </button>
             </div>
-          ))}
+          </div>
         </div>
 
-        {/* Search Input */}
-        <div className="relative min-w-[220px]">
-          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
-          <input
-            type="text"
-            placeholder="Search files..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-8 py-1.5 bg-zinc-950 border border-zinc-800 rounded-md text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-cyan-500 transition-colors"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-white"
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Files & Folders Table Card */}
-      <Card flush>
-        {loading ? (
-          <div className="p-8">
-            <LoadingBlock label="Loading workspace files..." />
+        {error ? (
+          <div className="cx-storage__state">
+            <ErrorState error={error} what="workspace storage" onRetry={reload} />
           </div>
-        ) : error ? (
-          <div className="p-8">
-            <ErrorState
-              error={error}
-              what="workspace storage"
-              onRetry={() => void loadFiles(currentFolder, searchQuery)}
-            />
-          </div>
-        ) : files.length === 0 ? (
-          <div className="p-8">
-            <EmptyState
-              icon={<Folder size={32} className="text-zinc-500" />}
-              title={searchQuery ? 'No matching files found' : 'This folder is empty'}
-              body={
-                searchQuery
-                  ? `No files or folders matched "${searchQuery}".`
-                  : 'Upload datasets, scripts, or create subfolders to get started.'
-              }
-              actions={
-                searchQuery ? (
-                  <Button variant="secondary" onClick={() => setSearchQuery('')}>
-                    Clear search
+        ) : !showSkeleton && visibleFiles.length === 0 ? (
+          <div className="cx-storage__empty">
+            <span className="cx-storage__empty-art" aria-hidden="true">
+              {isFiltered ? <Search size={30} /> : <FolderOpen size={32} />}
+            </span>
+            <h3>{isFiltered ? 'No matching files found' : 'This folder is empty'}</h3>
+            <p>
+              {searchQuery
+                ? `No files or folders matched “${searchQuery}”.`
+                : filter !== 'all'
+                  ? 'Nothing in this folder matches the selected filter.'
+                  : 'Drag and drop a file here, or upload datasets, scripts and model weights to get started.'}
+            </p>
+            <div className="cx-storage__empty-actions">
+              {isFiltered ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setSearchInput('')
+                    setSearchQuery('')
+                    setFilter('all')
+                  }}
+                >
+                  Clear search and filters
+                </Button>
+              ) : (
+                <>
+                  <Button variant="secondary" onClick={openCreateFolder}>
+                    <FolderPlus size={16} /> New Folder
                   </Button>
-                ) : (
-                  <div className="flex gap-2">
-                    <Button variant="secondary" onClick={() => setCreateFolderOpen(true)}>
-                      <FolderPlus size={16} /> New Folder
-                    </Button>
-                    <Button variant="primary" onClick={() => setUploadOpen(true)}>
-                      <FileUp size={16} /> Upload File
-                    </Button>
-                  </div>
-                )
-              }
-            />
+                  <Button variant="primary" onClick={() => openUpload()}>
+                    <FileUp size={16} /> Upload File
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
         ) : (
-          <div className="cx-table-wrap">
-            <table className="cx-table">
+          <div className="cx-storage__table-wrap">
+            <table className="cx-storage__table" aria-busy={loading}>
               <thead>
                 <tr>
-                  <th className="w-1/2">Name</th>
-                  <th>Type</th>
-                  <th>Size</th>
-                  <th>Last Modified</th>
-                  <th className="text-right">Actions</th>
+                  <th scope="col">Name</th>
+                  <th scope="col" className="cx-storage__col--type">
+                    Type
+                  </th>
+                  <th scope="col" className="is-num cx-storage__col--size">
+                    Size
+                  </th>
+                  <th scope="col" className="cx-storage__col--modified">
+                    Modified
+                  </th>
+                  <th scope="col" className="is-actions">
+                    <span className="cx-sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {files.map((file) => (
-                  <tr
-                    key={file.id}
-                    className={file.is_folder ? 'cursor-pointer hover:bg-zinc-800/40' : ''}
-                    onClick={() => {
-                      if (file.is_folder) {
-                        setCurrentFolder(file.path)
-                        setSearchQuery('')
-                      }
-                    }}
-                  >
-                    <td>
-                      <div className="flex items-center gap-2.5 font-medium text-white">
-                        {getFileIcon(file)}
-                        <span className="truncate max-w-[280px] sm:max-w-md">{file.name}</span>
-                      </div>
-                    </td>
-                    <td>
-                      <StatusPill tone={file.is_folder ? 'info' : 'neutral'}>
-                        {getFileTypeLabel(file)}
-                      </StatusPill>
-                    </td>
-                    <td className="is-num text-zinc-400">
-                      {file.is_folder ? '—' : formatBytes(file.size_bytes)}
-                    </td>
-                    <td className="text-zinc-400 text-xs">
-                      {formatDate(file.updated_at || file.created_at)}
-                    </td>
-                    <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="flex items-center justify-end gap-1.5">
-                        {!file.is_folder && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void handleDownload(file)}
-                            disabled={downloadingId === file.id}
-                            title="Download file"
-                          >
-                            {downloadingId === file.id ? (
-                              <Loader2 size={14} className="animate-spin text-cyan-400" />
-                            ) : (
-                              <Download size={14} />
-                            )}
-                          </Button>
-                        )}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setDeleteTarget(file)}
-                          className="hover:text-red-400"
-                          title={`Delete ${file.is_folder ? 'folder' : 'file'}`}
-                        >
-                          <Trash2 size={14} />
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {showSkeleton
+                  ? Array.from({ length: 4 }, (_, i) => (
+                      <tr key={i} className="cx-storage__skeleton-row">
+                        <td>
+                          <Skeleton width="60%" />
+                        </td>
+                        <td className="cx-storage__col--type">
+                          <Skeleton width={70} />
+                        </td>
+                        <td className="cx-storage__col--size">
+                          <Skeleton width={50} />
+                        </td>
+                        <td className="cx-storage__col--modified">
+                          <Skeleton width={110} />
+                        </td>
+                        <td />
+                      </tr>
+                    ))
+                  : visibleFiles.map((file) => {
+                      const size = file.is_folder ? '—' : formatBytes(file.size_bytes)
+                      const modified = formatModified(file.updated_at || file.created_at)
+                      return (
+                        <tr key={file.id}>
+                          <td>
+                            <div className="cx-storage__name">
+                              <FileIcon file={file} />
+                              <div className="cx-storage__name-text">
+                                {file.is_folder ? (
+                                  <button
+                                    type="button"
+                                    className="cx-storage__name-btn"
+                                    onClick={() => navigateTo(file.path)}
+                                    title={`Open ${file.path}`}
+                                  >
+                                    {file.name}
+                                  </button>
+                                ) : (
+                                  <span className="cx-storage__name-label" title={file.name}>
+                                    {file.name}
+                                  </span>
+                                )}
+                                {searchQuery && <span className="cx-storage__name-sub">in {file.folder_path || '/'}</span>}
+                                <span className="cx-storage__name-sub cx-storage__name-sub--mobile">
+                                  {file.is_folder ? 'Folder' : size} · {modified}
+                                </span>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="cx-storage__col--type">
+                            <span className="cx-storage__type">{typeLabel(file)}</span>
+                          </td>
+                          <td className="is-num cx-storage__col--size">{size}</td>
+                          <td className="cx-storage__col--modified">{modified}</td>
+                          <td className="is-actions">
+                            <div className="cx-storage__actions">
+                              {!file.is_folder && (
+                                <button
+                                  type="button"
+                                  className="cx-storage__icon-btn"
+                                  onClick={() => void handleDownload(file)}
+                                  disabled={downloadingId === file.id}
+                                  aria-label={`Download ${file.name}`}
+                                  title="Download"
+                                >
+                                  {downloadingId === file.id ? <Loader2 size={14} className="cx-spin" /> : <Download size={14} />}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="cx-storage__icon-btn cx-storage__icon-btn--danger"
+                                onClick={() => setDeleteTarget(file)}
+                                aria-label={`Delete ${file.is_folder ? 'folder' : 'file'} ${file.name}`}
+                                title="Delete"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
               </tbody>
             </table>
           </div>
         )}
-      </Card>
 
-      {/* Create Folder Dialog */}
+        {!error && !showSkeleton && visibleFiles.length > 0 && (
+          <div className="cx-storage__footer">
+            {visibleFiles.length === files.length
+              ? `${files.length} item${files.length === 1 ? '' : 's'}`
+              : `Showing ${visibleFiles.length} of ${files.length} items`}
+          </div>
+        )}
+
+        {browserDragging && (
+          <div className="cx-storage__drop-overlay" aria-hidden="true">
+            <span>
+              <UploadCloud size={28} />
+            </span>
+            Drop to upload to {currentFolder}
+          </div>
+        )}
+      </section>
+
+      {/* Create folder */}
       <Dialog
         open={createFolderOpen}
-        onClose={() => setCreateFolderOpen(false)}
+        onClose={() => !creatingFolder && setCreateFolderOpen(false)}
         title="Create New Folder"
         description={`Creates a subfolder in ${currentFolder}`}
       >
-        <form onSubmit={handleCreateFolder} className="space-y-4">
+        <form onSubmit={handleCreateFolder} className="cx-storage-upload">
           <Field label="Folder Name" error={folderError || undefined}>
             {({ inputId, invalid }) => (
               <TextInput
@@ -625,8 +756,7 @@ export default function StoragePage() {
               />
             )}
           </Field>
-
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="cx-storage-upload__buttons">
             <Button variant="secondary" onClick={() => setCreateFolderOpen(false)} disabled={creatingFolder}>
               Cancel
             </Button>
@@ -637,63 +767,123 @@ export default function StoragePage() {
         </form>
       </Dialog>
 
-      {/* Upload File Dialog */}
-      <Dialog
-        open={uploadOpen}
-        onClose={() => !uploading && setUploadOpen(false)}
-        title="Upload Workspace File"
-        description={`Destination: ${currentFolder}`}
-      >
-        <form onSubmit={handleUpload} className="space-y-4">
-          <div
-            onClick={() => fileInputRef.current?.click()}
-            className="border-2 border-dashed border-zinc-700 hover:border-zinc-500 rounded-lg p-6 text-center cursor-pointer transition-colors bg-zinc-900/40"
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files && e.target.files[0]) {
-                  setSelectedFile(e.target.files[0])
-                  setUploadError(null)
-                }
-              }}
-            />
-            <FileUp size={32} className="mx-auto text-zinc-400 mb-2" />
-            <p className="text-sm font-medium text-white">
-              {selectedFile ? selectedFile.name : 'Click to select a file'}
-            </p>
-            <p className="text-xs text-zinc-500 mt-1">
-              {selectedFile ? `${formatBytes(selectedFile.size)}` : 'Max 500 MB per file'}
-            </p>
-          </div>
-
-          {uploadError && (
-            <Notice icon={<AlertCircle size={16} />} tone="warning">
-              {uploadError}
-            </Notice>
-          )}
-
-          {uploadProgressText && (
-            <div className="flex items-center gap-2 text-xs text-cyan-400 font-medium">
-              <Loader2 size={14} className="animate-spin" />
-              <span>{uploadProgressText}</span>
+      {/* Upload */}
+      <Dialog open={uploadOpen} onClose={closeUpload} dismissible={!uploading} title="Upload File" description={`Destination: ${currentFolder}`}>
+        <form onSubmit={handleUpload} className="cx-storage-upload">
+          {uploadPhase === 'done' && selectedFile ? (
+            <div className="cx-storage-upload__result" data-tone="success" role="status">
+              <CheckCircle2 size={18} />
+              <div>
+                <strong>Upload complete</strong>
+                <p>
+                  “{selectedFile.name}” ({formatBytes(selectedFile.size)}) was saved to {currentFolder}.
+                </p>
+              </div>
             </div>
+          ) : (
+            <>
+              <div
+                className="cx-storage-upload__zone"
+                data-dragging={zoneDragging}
+                role="button"
+                tabIndex={uploading ? -1 : 0}
+                aria-disabled={uploading}
+                aria-label="Choose a file to upload, or drop it here"
+                onClick={() => !uploading && fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (!uploading && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault()
+                    fileInputRef.current?.click()
+                  }
+                }}
+                {...zoneDragProps}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  hidden
+                  onChange={(e) => {
+                    chooseFile(e.target.files?.[0])
+                    e.target.value = ''
+                  }}
+                />
+                <span className="cx-storage-upload__zone-icon" aria-hidden="true">
+                  <UploadCloud size={22} />
+                </span>
+                <strong>{zoneDragging ? 'Drop file to select it' : 'Drag and drop a file, or click to browse'}</strong>
+                <small>
+                  Up to 500 MB per file{usage ? ` · ${formatBytes(usage.available_bytes)} available` : ''}
+                </small>
+              </div>
+
+              {selectedFile && (
+                <div className="cx-storage-upload__file">
+                  <FileText size={18} aria-hidden="true" />
+                  <div className="cx-storage-upload__file-name">
+                    <strong title={selectedFile.name}>{selectedFile.name}</strong>
+                    <small>{formatBytes(selectedFile.size)}</small>
+                  </div>
+                  {!uploading && (
+                    <button type="button" className="cx-storage__icon-btn" onClick={resetUpload} aria-label="Remove selected file">
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {uploading && (
+                <div className="cx-storage-upload__progress" role="status" aria-live="polite">
+                  <div className="cx-storage-upload__progress-row">
+                    <span>{uploadPhase === 'reading' ? 'Preparing file…' : 'Uploading to workspace storage…'}</span>
+                    {uploadPhase === 'reading' && <span>{readPercent}%</span>}
+                  </div>
+                  <div className="cx-storage-upload__bar" data-indeterminate={uploadPhase === 'uploading'}>
+                    <span style={{ width: `${readPercent}%` }} />
+                  </div>
+                </div>
+              )}
+
+              {uploadError && (
+                <div className="cx-storage-upload__result" data-tone="error" role="alert">
+                  <AlertCircle size={18} />
+                  <div>
+                    <strong>{uploadPhase === 'error' ? 'Upload failed' : 'Cannot upload this file'}</strong>
+                    <p>{uploadError}</p>
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setUploadOpen(false)} disabled={uploading}>
-              Cancel
-            </Button>
-            <Button variant="primary" type="submit" disabled={uploading || !selectedFile}>
-              {uploading ? 'Uploading...' : 'Upload'}
-            </Button>
+          <div className="cx-storage-upload__buttons">
+            {uploadPhase === 'done' ? (
+              <>
+                <Button variant="secondary" onClick={resetUpload}>
+                  Upload another
+                </Button>
+                <Button variant="primary" onClick={closeUpload}>
+                  Done
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button variant="secondary" onClick={closeUpload} disabled={uploading}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  type="submit"
+                  disabled={uploading || !selectedFile || (Boolean(uploadError) && uploadPhase !== 'error')}
+                >
+                  {uploading ? <Loader2 size={16} className="cx-spin" /> : <FileUp size={16} />}
+                  {uploading ? 'Uploading…' : uploadPhase === 'error' ? 'Retry upload' : 'Upload'}
+                </Button>
+              </>
+            )}
           </div>
         </form>
       </Dialog>
 
-      {/* Delete Confirmation Dialog */}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         onCancel={() => setDeleteTarget(null)}

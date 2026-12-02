@@ -129,7 +129,6 @@ export function Navbar() {
           <button className="nav__search" onClick={() => window.dispatchEvent(new Event('inferxe:palette'))} aria-label="Search the site (Ctrl K)">
             <Search aria-hidden />
             <span>Search</span>
-            <kbd>Ctrl K</kbd>
           </button>
           {session ? (
             <>
@@ -142,14 +141,10 @@ export function Navbar() {
               </button>
             </>
           ) : (
-            <>
-              <Link to="/login" className="nav__signin">
-                Sign in
-              </Link>
-              <LinkButton to="/signup" size="sm" arrow className="nav__cta">
-                Sign up
-              </LinkButton>
-            </>
+            // One entry point: the sign-in popup links to sign-up.
+            <LinkButton to="/login" size="sm" arrow className="nav__cta">
+              Sign in
+            </LinkButton>
           )}
           <button className="nav__burger" aria-label={mobile ? 'Close menu' : 'Open menu'} aria-expanded={mobile} onClick={() => setMobile((v) => !v)}>
             {mobile ? <X /> : <Menu />}
@@ -191,18 +186,9 @@ export function Navbar() {
                   </button>
                 </>
               ) : (
-                <>
-                  <Link
-                    to="/login"
-                    className="btn btn--glass btn--block mt-2"
-                    onClick={() => setMobile(false)}
-                  >
-                    Sign in
-                  </Link>
-                  <LinkButton to="/signup" block size="lg" arrow className="mt-2" onClick={() => setMobile(false)}>
-                    Sign up
-                  </LinkButton>
-                </>
+                <LinkButton to="/login" block size="lg" arrow className="mt-2" onClick={() => setMobile(false)}>
+                  Sign in
+                </LinkButton>
               )}
             </div>
           </motion.div>

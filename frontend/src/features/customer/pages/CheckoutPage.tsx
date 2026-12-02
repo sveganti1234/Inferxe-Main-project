@@ -223,9 +223,9 @@ export default function CheckoutPage() {
         </div>
       </div>
 
-      {/* ── 2-Column Responsive Layout: Left Hardware Config, Right Cost Summary ── */}
-      <div className="cx-checkout-grid">
-        {/* ── Left Column: Hardware Configuration ── */}
+      {/* ── Single-column layout: Hardware Configuration, then Order Cost Summary below it ── */}
+      <div className="cx-checkout-stack">
+        {/* ── Hardware Configuration ── */}
         <Card className="cx-checkout-card">
           <div className="cx-checkout-card-header">
             <h3>Hardware Configuration</h3>
@@ -373,7 +373,7 @@ export default function CheckoutPage() {
           </div>
         </Card>
 
-        {/* ── Right Column: Order Cost Summary ── */}
+        {/* ── Order Cost Summary (below Hardware Configuration) ── */}
         <Card className="cx-checkout-card">
           <div className="cx-checkout-card-header">
             <h3>Order Cost Summary</h3>

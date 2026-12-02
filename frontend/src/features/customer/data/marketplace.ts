@@ -133,17 +133,22 @@ export const SAMPLE_GPU_LISTINGS: ListingView[] = [
   },
 ]
 
+/**
+ * Browser-local favourites for the development SAMPLE listings only (shown when the live catalogue is
+ * empty). Real listings are saved through the customer API (`saved_gpu_listings`) and never read from here.
+ */
 export const WISHLIST_STORAGE_KEY = 'inferxe_demo_wishlist_v1'
+/** Sample ids a demo can preload explicitly; nothing is pre-favourited by default. */
 export const DEFAULT_WISHLIST_IDS = ['sample-gpu-101', 'sample-gpu-104']
 
 export function getLocalWishlistIds(): string[] {
   try {
     const raw = localStorage.getItem(WISHLIST_STORAGE_KEY)
-    if (!raw) return DEFAULT_WISHLIST_IDS
+    if (!raw) return []
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : DEFAULT_WISHLIST_IDS
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []
   } catch {
-    return DEFAULT_WISHLIST_IDS
+    return []
   }
 }
 

@@ -1,25 +1,29 @@
 /**
- * User Profile & Organization — Personal account details, avatar, security credentials,
- * and sovereign tenant enclave status.
- * Restored in accordance with customer portal reference design (media_1795407667415_67fe490d.jpg).
+ * Profile & Settings — personal identity (name, email, avatar, access role), account password,
+ * security status and JWT session inspection.
+ *
+ * Workspace-level settings (spending limit, CORS origins, notifications, organization details and limits)
+ * live on the Workspace Settings page; this page deliberately does not repeat them.
  */
-import { useMemo, useState, useEffect, type FormEvent } from 'react'
-import {
-  ArrowLeft,
-  Check,
-  Copy,
-  Eye,
-  EyeOff,
-  Lock,
-  ShieldCheck,
-  X,
-} from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { ArrowLeft, Check, Copy, Eye, EyeOff, Lock, ShieldCheck, UserRound, X } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { changeUserPassword, getSession, getUserPasswordLastUpdated, saveSession } from '../../../lib/authStore'
-import { updateDisplayName } from '../data/serviceClients'
+import { CustomerApiError } from '../data/http'
+import { DISPLAY_NAME_MAX, updateDisplayName } from '../data/serviceClients'
+import { selectProfileSummary } from '../data/selectors'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
-import { Button, ButtonLink, Card, StatusPill } from '../ui/primitives'
+import { Dialog } from '../ui/Dialog'
+import { Button, ButtonLink, Card, CardHeader, StatusPill } from '../ui/primitives'
+
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase()
+  return (parts[0] ?? '').slice(0, 2).toUpperCase() || 'PS'
+}
+
+type StrengthTone = 'none' | 'weak' | 'fair' | 'good' | 'strong'
 
 export default function ProfilePage() {
   const section = getSection('profile')
@@ -29,32 +33,32 @@ export default function ProfilePage() {
   const session = getSession()
   const sessionUser = session?.user
 
-  // Profile Credentials State
-  const initialName = workspace?.profile?.full_name || sessionUser?.fullName || ''
-  const initialOrg = (sessionUser as any)?.organization || 'Customer Workspace'
-  const profileEmail = workspace?.profile?.email || sessionUser?.email || ''
+  // ── Identity ──
+  const savedName = workspace?.profile?.full_name || sessionUser?.fullName || ''  // no invented personal name
+  const profileEmail = workspace?.profile?.email || sessionUser?.email || ''  // no invented personal email
+  // Organization is shown for context only; it is managed on the Workspace Settings page.
+  const orgName =
+    (workspace ? selectProfileSummary(workspace).organization?.name : null) ||
+    (sessionUser as { organization?: string } | undefined)?.organization ||
+    'Customer Workspace'
 
-  const [profileName, setProfileName] = useState(initialName)
-  const [profileOrg, setProfileOrg] = useState(initialOrg)
-  const [profileAvatar, setProfileAvatar] = useState(() => {
-    const parts = initialName.trim().split(/\s+/)
-    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase()
-    return initialName.slice(0, 2).toUpperCase() || 'PS'
-  })
-
-  useEffect(() => {
-    if (workspace?.profile?.full_name) {
-      setProfileName(workspace.profile.full_name)
-      const parts = workspace.profile.full_name.trim().split(/\s+/)
-      if (parts.length >= 2) setProfileAvatar((parts[0][0] + parts[1][0]).toUpperCase())
-      else if (parts.length === 1 && parts[0]) setProfileAvatar(parts[0].slice(0, 2).toUpperCase())
-    }
-  }, [workspace?.profile?.full_name])
+  const [profileName, setProfileName] = useState(savedName)
+  useEffect(() => setProfileName(savedName), [savedName])
+  const profileAvatar = initialsOf(profileName || savedName)
 
   const [profileSaving, setProfileSaving] = useState(false)
   const [profileNotice, setProfileNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
 
-  // Password Update State
+  const trimmedName = profileName.trim()
+  const nameInvalid =
+    trimmedName.length === 0
+      ? 'Display name cannot be empty.'
+      : trimmedName.length > DISPLAY_NAME_MAX
+        ? `Use ${DISPLAY_NAME_MAX} characters or fewer.`
+        : null
+  const nameDirty = trimmedName !== savedName.trim()
+
+  // ── Password ──
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -64,62 +68,57 @@ export default function ProfilePage() {
   const [pwdSubmitting, setPwdSubmitting] = useState(false)
   const [pwdError, setPwdError] = useState<string | null>(null)
   const [pwdSuccess, setPwdSuccess] = useState<string | null>(null)
-  const [lastUpdated, setLastUpdated] = useState<string | null>(() =>
-    getUserPasswordLastUpdated(profileEmail)
-  )
+  const [lastUpdated, setLastUpdated] = useState<string | null>(() => getUserPasswordLastUpdated(profileEmail))
 
-  // JWT Modal State
+  // ── JWT inspector ──
   const [showJwtModal, setShowJwtModal] = useState(false)
   const [copiedToken, setCopiedToken] = useState(false)
 
-  // Password strength calculation
-  const pwdStrength = useMemo(() => {
-    if (!newPassword) return { score: 0, label: 'Not entered', color: 'var(--ink-4)', percent: 0 }
+  const pwdStrength = useMemo((): { tone: StrengthTone; label: string; percent: number } => {
+    if (!newPassword) return { tone: 'none', label: 'Not entered', percent: 0 }
     let s = 0
     if (newPassword.length >= 8) s += 1
     if (newPassword.length >= 12) s += 1
     if (/[A-Z]/.test(newPassword) && /[a-z]/.test(newPassword)) s += 1
     if (/[0-9]/.test(newPassword)) s += 1
     if (/[^A-Za-z0-9]/.test(newPassword)) s += 1
-
-    if (s <= 1) return { score: 1, label: 'Weak', color: '#ef4444', percent: 25 }
-    if (s <= 2) return { score: 2, label: 'Fair', color: '#f59e0b', percent: 50 }
-    if (s <= 3) return { score: 3, label: 'Good', color: '#38bdf8', percent: 75 }
-    return { score: 4, label: 'Strong', color: '#10b981', percent: 100 }
+    if (s <= 1) return { tone: 'weak', label: 'Weak', percent: 25 }
+    if (s <= 2) return { tone: 'fair', label: 'Fair', percent: 50 }
+    if (s <= 3) return { tone: 'good', label: 'Good', percent: 75 }
+    return { tone: 'strong', label: 'Strong', percent: 100 }
   }, [newPassword])
 
-  // Validation rules checklist
   const rules = useMemo(() => ({
     minLen: newPassword.length >= 8,
     hasNumOrSymbol: /[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(newPassword),
     matches: Boolean(newPassword && confirmPassword && newPassword === confirmPassword),
   }), [newPassword, confirmPassword])
 
-  // Handle Profile Save
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault()
+    if (nameInvalid || !nameDirty) return
     setProfileSaving(true)
     setProfileNotice(null)
     try {
-      if (profileName.trim()) {
-        await updateDisplayName(profileName.trim()) // a failed save must not be reported as saved
-      }
+      await updateDisplayName(trimmedName)
+      // Keep the signed-in session (sidebar account name) in step with the saved profile.
       const activeSession = getSession()
       if (activeSession?.user) {
-        activeSession.user.fullName = profileName.trim()
-        ;(activeSession.user as any).organization = profileOrg.trim()
+        activeSession.user.fullName = trimmedName
         saveSession(activeSession)
       }
-      setProfileNotice({ tone: 'success', text: 'User profile and organization preferences updated.' })
+      setProfileNotice({ tone: 'success', text: 'Display name updated.' })
       refresh?.()
-    } catch {
-      setProfileNotice({ tone: 'error', text: 'Failed to update profile settings.' })
+    } catch (err) {
+      setProfileNotice({
+        tone: 'error',
+        text: err instanceof CustomerApiError ? err.message : 'Your display name could not be updated.',
+      })
     } finally {
       setProfileSaving(false)
     }
   }
 
-  // Handle Password Submit
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setPwdError(null)
@@ -185,7 +184,6 @@ export default function ProfilePage() {
 
   const hasPasswordInput = Boolean(currentPassword || newPassword || confirmPassword)
 
-  // Copy Bearer Token
   const handleCopyBearer = () => {
     const mockBearer = 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3JfOTRhN2UyYjEwOWM0IiwiZW1haWwiOiJ2ZWdhbnRpc2FoaXRoQGdtYWlsLmNvbSJ9.simulated_eddsa_signature'
     if (navigator.clipboard?.writeText) {
@@ -195,6 +193,52 @@ export default function ProfilePage() {
       })
     }
   }
+
+  const passwordField = (
+    id: string,
+    label: string,
+    value: string,
+    setValue: (v: string) => void,
+    shown: boolean,
+    setShown: (v: boolean) => void,
+    placeholder: string,
+    autoComplete: string,
+    toggleLabel: string,
+    extra?: ReactNode,
+    after?: ReactNode,
+  ) => (
+    <div className="cx-field">
+      <div className="cx-field-label-row">
+        <label htmlFor={id}>{label}</label>
+        {extra}
+      </div>
+      <div className="cx-input-wrap">
+        <input
+          id={id}
+          type={shown ? 'text' : 'password'}
+          className="cx-input"
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value)
+            setPwdError(null)
+          }}
+          placeholder={placeholder}
+          required
+          autoComplete={autoComplete}
+        />
+        <button
+          type="button"
+          className="cx-input-tool-btn"
+          onClick={() => setShown(!shown)}
+          title={shown ? 'Hide password' : 'Show password'}
+          aria-label={toggleLabel}
+        >
+          {shown ? <EyeOff size={16} /> : <Eye size={16} />}
+        </button>
+      </div>
+      {after}
+    </div>
+  )
 
   return (
     <div className="cx-profile-page">
@@ -222,36 +266,30 @@ export default function ProfilePage() {
       <div className="cx-section-toolbar cx-profile-toolbar">
         <div>
           <h2>Profile & Security Settings</h2>
-          <p>Manage identity credentials, change account password, tenant organization settings, and inspect security tokens.</p>
+          <p>Manage identity credentials, change your account password, review security status, and inspect session tokens.</p>
         </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => setShowJwtModal(true)}
-          className="cx-inspect-jwt-btn"
-        >
+        <Button variant="secondary" size="sm" onClick={() => setShowJwtModal(true)} className="cx-inspect-jwt-btn">
           <ShieldCheck size={16} /> Inspect JWT Session Token
         </Button>
       </div>
 
-      {/* ── Top 2-Column Grid: Profile Credentials & Change Password ── */}
-      <div className="cx-profile-two-col">
-        {/* Left Card: Profile Credentials */}
-        <Card className="cx-profile-card">
-          <div className="cx-card-header-row">
-            <h3>Profile Credentials</h3>
-            <StatusPill tone="success">Verified Tenant</StatusPill>
-          </div>
+      {/* ── 1. Profile Credentials (full width) ── */}
+      <Card className="cx-profile-card" aria-labelledby="cx-prof-creds-title">
+          <CardHeader
+            id="cx-prof-creds-title"
+            title={<span className="cx-title-icon"><UserRound size={17} aria-hidden="true" /> Profile Credentials</span>}
+            description="How you appear across the Inferxe console"
+            action={<StatusPill tone="success">Verified Tenant</StatusPill>}
+          />
 
-          <form className="cx-profile-form" onSubmit={handleSaveProfile}>
-            {/* Identity Header */}
+          <form className="cx-profile-form" onSubmit={handleSaveProfile} noValidate>
             <div className="cx-profile-identity">
               <div className="cx-profile-avatar" aria-hidden="true">
                 {profileAvatar}
               </div>
               <div className="cx-profile-id-text">
-                <strong className="cx-profile-name">{profileName}</strong>
-                <small className="cx-profile-org">{profileOrg}</small>
+                <strong className="cx-profile-name">{profileName || savedName}</strong>
+                <small className="cx-profile-org">{orgName}</small>
               </div>
             </div>
 
@@ -260,12 +298,13 @@ export default function ProfilePage() {
                 className={`cx-alert cx-alert--${profileNotice.tone}`}
                 role={profileNotice.tone === 'error' ? 'alert' : 'status'}
               >
-                {profileNotice.tone === 'success' ? <Check size={16} /> : <X size={16} />}
+                {profileNotice.tone === 'success' ? <Check size={15} aria-hidden="true" /> : <X size={15} aria-hidden="true" />}
                 <span>{profileNotice.text}</span>
               </div>
             )}
 
-            {/* Full Name */}
+            {/* Identity fields share one responsive row on wide screens (shared .cx-grid--3) */}
+            <div className="cx-grid cx-grid--3 cx-form-fields">
             <div className="cx-field">
               <label htmlFor="cx-prof-fullname">Full Name</label>
               <input
@@ -274,17 +313,20 @@ export default function ProfilePage() {
                 required
                 className="cx-input"
                 value={profileName}
+                maxLength={DISPLAY_NAME_MAX}
+                autoComplete="name"
+                aria-invalid={nameDirty && Boolean(nameInvalid)}
+                aria-describedby={nameDirty && nameInvalid ? 'cx-prof-fullname-error' : undefined}
                 onChange={(e) => {
-                  const val = e.target.value
-                  setProfileName(val)
-                  const parts = val.trim().split(/\s+/)
-                  if (parts.length >= 2) setProfileAvatar((parts[0][0] + parts[1][0]).toUpperCase())
-                  else if (parts.length === 1 && parts[0]) setProfileAvatar(parts[0].slice(0, 2).toUpperCase())
+                  setProfileName(e.target.value)
+                  setProfileNotice(null)
                 }}
               />
+              {nameDirty && nameInvalid ? (
+                <small id="cx-prof-fullname-error" className="cx-field-hint cx-field-hint--error">{nameInvalid}</small>
+              ) : null}
             </div>
 
-            {/* Work Email */}
             <div className="cx-field">
               <div className="cx-field-label-row">
                 <label htmlFor="cx-prof-email">Work Email</label>
@@ -303,20 +345,6 @@ export default function ProfilePage() {
               </small>
             </div>
 
-            {/* Organization Name */}
-            <div className="cx-field">
-              <label htmlFor="cx-prof-org">Organization Name</label>
-              <input
-                id="cx-prof-org"
-                type="text"
-                required
-                className="cx-input"
-                value={profileOrg}
-                onChange={(e) => setProfileOrg(e.target.value)}
-              />
-            </div>
-
-            {/* Access Role */}
             <div className="cx-field">
               <label htmlFor="cx-prof-role">Access Role</label>
               <input
@@ -327,158 +355,71 @@ export default function ProfilePage() {
                 value="Customer Tenant / Infrastructure Operator"
               />
             </div>
+            </div>
 
-            <div className="cx-form-actions" style={{ marginTop: 14 }}>
-              <Button variant="primary" type="submit" disabled={profileSaving}>
+            <div className="cx-form-actions">
+              <Button variant="primary" type="submit" disabled={profileSaving || !nameDirty || Boolean(nameInvalid)}>
                 {profileSaving ? 'Saving…' : 'Save Profile Changes'}
               </Button>
             </div>
           </form>
         </Card>
 
-        {/* Right Card: Change Account Password */}
-        <Card className="cx-profile-card">
-          <div className="cx-card-header-row">
-            <div className="cx-card-title-icon-wrap">
-              <Lock size={16} className="cx-accent-icon" />
-              <h3>Change Account Password</h3>
-            </div>
-            <StatusPill tone="neutral">{formattedDate}</StatusPill>
-          </div>
+      {/* ── 2. Change Account Password (full width, below Profile Credentials) ── */}
+      <Card className="cx-profile-card" aria-labelledby="cx-prof-pwd-title">
+          <CardHeader
+            id="cx-prof-pwd-title"
+            title={<span className="cx-title-icon"><Lock size={17} aria-hidden="true" /> Change Account Password</span>}
+            description="Security settings for your sign-in credentials"
+            action={<StatusPill tone="neutral">{formattedDate}</StatusPill>}
+          />
 
           <form className="cx-password-form" onSubmit={handlePasswordSubmit}>
             {pwdError && (
               <div className="cx-alert cx-alert--error" role="alert">
-                <X size={15} style={{ flexShrink: 0 }} />
+                <X size={15} aria-hidden="true" />
                 <span>{pwdError}</span>
               </div>
             )}
-
             {pwdSuccess && (
               <div className="cx-alert cx-alert--success" role="status">
-                <Check size={15} style={{ flexShrink: 0 }} />
+                <Check size={15} aria-hidden="true" />
                 <span>{pwdSuccess}</span>
               </div>
             )}
 
-            {/* Current Password Field */}
-            <div className="cx-field">
-              <div className="cx-field-label-row">
-                <label htmlFor="cx-pwd-current">Current Password</label>
-                <small className="cx-required-badge">Required</small>
-              </div>
-              <div className="cx-input-wrap">
-                <input
-                  id="cx-pwd-current"
-                  type={showCurrent ? 'text' : 'password'}
-                  className="cx-input"
-                  value={currentPassword}
-                  onChange={(e) => {
-                    setCurrentPassword(e.target.value)
-                    setPwdError(null)
-                  }}
-                  placeholder="Enter current password"
-                  required
-                  autoComplete="current-password"
-                />
-                <button
-                  type="button"
-                  className="cx-input-tool-btn"
-                  onClick={() => setShowCurrent(!showCurrent)}
-                  title={showCurrent ? 'Hide password' : 'Show password'}
-                  aria-label="Toggle current password visibility"
-                >
-                  {showCurrent ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-            </div>
+            {/* Current / New / Confirm share one responsive row on wide screens (shared .cx-grid--3) */}
+            <div className="cx-grid cx-grid--3 cx-form-fields">
+            {passwordField(
+              'cx-pwd-current', 'Current Password', currentPassword, setCurrentPassword, showCurrent, setShowCurrent,
+              'Enter current password', 'current-password', 'Toggle current password visibility',
+              <small className="cx-required-badge">Required</small>,
+            )}
 
-            {/* New Password Field */}
-            <div className="cx-field">
-              <div className="cx-field-label-row">
-                <label htmlFor="cx-pwd-new">New Password</label>
-                {newPassword && (
-                  <span className="cx-pwd-strength-label" style={{ color: pwdStrength.color, fontWeight: 600 }}>
-                    Strength: {pwdStrength.label}
-                  </span>
-                )}
-              </div>
-              <div className="cx-input-wrap">
-                <input
-                  id="cx-pwd-new"
-                  type={showNew ? 'text' : 'password'}
-                  className="cx-input"
-                  value={newPassword}
-                  onChange={(e) => {
-                    setNewPassword(e.target.value)
-                    setPwdError(null)
-                  }}
-                  placeholder="Enter new password (min. 8 characters)"
-                  required
-                  autoComplete="new-password"
-                />
-                <button
-                  type="button"
-                  className="cx-input-tool-btn"
-                  onClick={() => setShowNew(!showNew)}
-                  title={showNew ? 'Hide password' : 'Show password'}
-                  aria-label="Toggle new password visibility"
-                >
-                  {showNew ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-
-              {/* Strength Meter Bar */}
-              {newPassword && (
+            {passwordField(
+              'cx-pwd-new', 'New Password', newPassword, setNewPassword, showNew, setShowNew,
+              'Enter new password (min. 8 characters)', 'new-password', 'Toggle new password visibility',
+              newPassword ? (
+                <span className={`cx-pwd-strength-label is-${pwdStrength.tone}`}>Strength: {pwdStrength.label}</span>
+              ) : null,
+              newPassword ? (
                 <div className="cx-pwd-meter-track" aria-hidden="true">
-                  <div
-                    className="cx-pwd-meter-fill"
-                    style={{
-                      width: `${pwdStrength.percent}%`,
-                      backgroundColor: pwdStrength.color,
-                    }}
-                  />
+                  <div className={`cx-pwd-meter-fill is-${pwdStrength.tone}`} style={{ width: `${pwdStrength.percent}%` }} />
                 </div>
-              )}
+              ) : null,
+            )}
+
+            {passwordField(
+              'cx-pwd-confirm', 'Confirm New Password', confirmPassword, setConfirmPassword, showConfirm, setShowConfirm,
+              'Re-enter new password', 'new-password', 'Toggle confirm password visibility',
+              confirmPassword ? (
+                <small className={`cx-pwd-match ${rules.matches ? 'is-ok' : 'is-bad'}`}>
+                  {rules.matches ? '✓ Matches' : '✗ Does not match'}
+                </small>
+              ) : null,
+            )}
             </div>
 
-            {/* Confirm New Password Field */}
-            <div className="cx-field">
-              <div className="cx-field-label-row">
-                <label htmlFor="cx-pwd-confirm">Confirm New Password</label>
-                {confirmPassword && (
-                  <small style={{ color: rules.matches ? '#10b981' : '#ef4444', fontWeight: 600 }}>
-                    {rules.matches ? '✓ Matches' : '✗ Does not match'}
-                  </small>
-                )}
-              </div>
-              <div className="cx-input-wrap">
-                <input
-                  id="cx-pwd-confirm"
-                  type={showConfirm ? 'text' : 'password'}
-                  className="cx-input"
-                  value={confirmPassword}
-                  onChange={(e) => {
-                    setConfirmPassword(e.target.value)
-                    setPwdError(null)
-                  }}
-                  placeholder="Re-enter new password"
-                  required
-                  autoComplete="new-password"
-                />
-                <button
-                  type="button"
-                  className="cx-input-tool-btn"
-                  onClick={() => setShowConfirm(!showConfirm)}
-                  title={showConfirm ? 'Hide password' : 'Show password'}
-                  aria-label="Toggle confirm password visibility"
-                >
-                  {showConfirm ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-            </div>
-
-            {/* Requirements Checklist */}
             <div className="cx-pwd-checklist">
               <div className={`cx-pwd-check-item ${rules.minLen ? 'is-valid' : ''}`}>
                 <span className="cx-pwd-check-dot">{rules.minLen ? '✓' : '•'}</span>
@@ -494,60 +435,50 @@ export default function ProfilePage() {
               </div>
             </div>
 
-            {/* Action Buttons */}
-            <div className="cx-form-actions" style={{ marginTop: 14 }}>
-              <Button
-                variant="primary"
-                type="submit"
-                disabled={pwdSubmitting}
-                className="cx-update-pwd-btn"
-              >
+            <div className="cx-form-actions">
+              <Button variant="primary" type="submit" disabled={pwdSubmitting} className="cx-update-pwd-btn">
                 <Lock size={14} />
                 {pwdSubmitting ? 'Updating Password...' : 'Update Password'}
               </Button>
               {hasPasswordInput && (
-                <Button
-                  variant="secondary"
-                  type="button"
-                  onClick={handleResetPassword}
-                  disabled={pwdSubmitting}
-                >
+                <Button variant="secondary" type="button" onClick={handleResetPassword} disabled={pwdSubmitting}>
                   Reset
                 </Button>
               )}
             </div>
           </form>
         </Card>
-      </div>
 
-      {/* ── Bottom Section: Sovereign Tenant Security & Enclave Status ── */}
-      <Card className="cx-profile-card cx-enclave-card">
-        <div className="cx-card-header-row">
-          <h3>Sovereign Tenant Security & Enclave Status</h3>
-          <StatusPill tone="neutral">Local Enclave</StatusPill>
-        </div>
+      {/* ── 3. Sovereign Tenant Security & Enclave Status (full width, below the password section) ── */}
+      <Card className="cx-profile-card cx-enclave-card" aria-labelledby="cx-prof-enclave-title">
+        <CardHeader
+          id="cx-prof-enclave-title"
+          title={<span className="cx-title-icon"><ShieldCheck size={17} aria-hidden="true" /> Sovereign Tenant Security & Enclave Status</span>}
+          description="Two-factor authentication, data residency and session security"
+          action={<StatusPill tone="neutral">Local Enclave</StatusPill>}
+        />
 
         <div className="cx-enclave-body">
           <div className="cx-enclave-grid">
             <div className="cx-enclave-item">
-              <Check size={16} className="cx-enclave-check" />
+              <Check size={16} className="cx-enclave-check" aria-hidden="true" />
               <span>Two-Factor Authentication (TOTP) Enabled</span>
               <StatusPill tone="success">Active</StatusPill>
             </div>
             <div className="cx-enclave-item">
-              <Check size={16} className="cx-enclave-check" />
+              <Check size={16} className="cx-enclave-check" aria-hidden="true" />
               <span>Zero Cross-Border Data Transfer Enforced</span>
               <StatusPill tone="neutral">MeitY SLA</StatusPill>
             </div>
             <div className="cx-enclave-item">
-              <Check size={16} className="cx-enclave-check" />
+              <Check size={16} className="cx-enclave-check" aria-hidden="true" />
               <span>OpenAI Drop-In SDK Gateway Paired</span>
               <StatusPill tone="success">Active</StatusPill>
             </div>
           </div>
 
           <div className="cx-enclave-info-box">
-            <ShieldCheck size={18} className="cx-enclave-shield" />
+            <ShieldCheck size={18} className="cx-enclave-shield" aria-hidden="true" />
             <span>
               Demo profile credentials and authentication tokens are secured in local client storage. Production sessions verify Ed25519 signatures issued by Inferxe Sovereign Auth Enclaves.
             </span>
@@ -561,79 +492,60 @@ export default function ProfilePage() {
         </div>
       </Card>
 
-      {/* ── JWT Token Inspector Modal ── */}
-      {showJwtModal && (
-        <div className="cx-modal-backdrop" onClick={() => setShowJwtModal(false)}>
-          <div className="cx-modal cx-modal--wide" onClick={(e) => e.stopPropagation()}>
-            <div className="cx-modal-head">
-              <h3>JWT Session Token Inspector</h3>
-              <button
-                type="button"
-                className="cx-iconbtn"
-                onClick={() => setShowJwtModal(false)}
-                aria-label="Close"
-              >
-                <X size={16} />
-              </button>
-            </div>
+      {/* ── JWT Session Token Inspector (shared accessible dialog) ── */}
+      <Dialog
+        open={showJwtModal}
+        size="wide"
+        title="JWT Session Token Inspector"
+        onClose={() => setShowJwtModal(false)}
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={handleCopyBearer}>
+              <Copy size={14} /> {copiedToken ? 'Copied Token!' : 'Copy Bearer Token'}
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => setShowJwtModal(false)}>
+              Close
+            </Button>
+          </>
+        }
+      >
+        <p className="cx-jwt-modal-desc">
+          Decoded structure of simulated JSON Web Token (RFC 7519) passed via <code>Authorization: Bearer</code>:
+        </p>
 
-            <div className="cx-modal-body">
-              <p className="cx-jwt-modal-desc">
-                Decoded structure of simulated JSON Web Token (RFC 7519) passed via <code>Authorization: Bearer</code>:
-              </p>
-
-              <div className="cx-jwt-code-grid">
-                {/* Header */}
-                <div className="cx-jwt-code-box">
-                  <span className="cx-jwt-code-title cx-jwt-code-title--cyan">
-                    Header (Algorithm & Token Type)
-                  </span>
-                  <pre className="cx-jwt-code-pre">
-                    {JSON.stringify({ alg: 'EdDSA', typ: 'JWT', kid: 'inferxe-sovereign-auth-2026-v1' }, null, 2)}
-                  </pre>
-                </div>
-
-                {/* Payload */}
-                <div className="cx-jwt-code-box">
-                  <span className="cx-jwt-code-title cx-jwt-code-title--green">
-                    Payload (Claims & Scopes)
-                  </span>
-                  <pre className="cx-jwt-code-pre">
-                    {JSON.stringify({
-                      sub: 'usr_94a7e2b109c4',
-                      email: profileEmail,
-                      name: profileName,
-                      org: profileOrg,
-                      roles: ['customer', 'tenant_admin'],
-                      scopes: ['inference:read', 'inference:write', 'gpus:reserve', 'tokens:create'],
-                      iss: 'https://auth.inferxe.com',
-                      aud: 'https://api.inferxe.com',
-                      iat: 1791782400,
-                      exp: 1791868800,
-                    }, null, 2)}
-                  </pre>
-                </div>
-              </div>
-
-              <div className="cx-enclave-info-box" style={{ marginTop: 12 }}>
-                <ShieldCheck size={18} className="cx-enclave-shield" />
-                <span>
-                  <strong>Frontend Transparency Disclosure:</strong> This interface demonstrates token verification claims and scopes. No actual cryptographic signing keys or secrets are stored in the client.
-                </span>
-              </div>
-            </div>
-
-            <div className="cx-modal-foot">
-              <Button variant="secondary" size="sm" onClick={handleCopyBearer}>
-                <Copy size={14} /> {copiedToken ? 'Copied Token!' : 'Copy Bearer Token'}
-              </Button>
-              <Button variant="primary" size="sm" onClick={() => setShowJwtModal(false)}>
-                Close
-              </Button>
-            </div>
+        <div className="cx-jwt-code-grid">
+          <div className="cx-jwt-code-box">
+            <span className="cx-jwt-code-title cx-jwt-code-title--cyan">Header (Algorithm & Token Type)</span>
+            <pre className="cx-jwt-code-pre">
+              {JSON.stringify({ alg: 'EdDSA', typ: 'JWT', kid: 'inferxe-sovereign-auth-2026-v1' }, null, 2)}
+            </pre>
+          </div>
+          <div className="cx-jwt-code-box">
+            <span className="cx-jwt-code-title cx-jwt-code-title--green">Payload (Claims & Scopes)</span>
+            <pre className="cx-jwt-code-pre">
+              {JSON.stringify({
+                sub: 'usr_94a7e2b109c4',
+                email: profileEmail,
+                name: profileName || savedName,
+                org: orgName,
+                roles: ['customer', 'tenant_admin'],
+                scopes: ['inference:read', 'inference:write', 'gpus:reserve', 'tokens:create'],
+                iss: 'https://auth.inferxe.com',
+                aud: 'https://api.inferxe.com',
+                iat: 1791782400,
+                exp: 1791868800,
+              }, null, 2)}
+            </pre>
           </div>
         </div>
-      )}
+
+        <div className="cx-enclave-info-box cx-jwt-disclosure">
+          <ShieldCheck size={18} className="cx-enclave-shield" aria-hidden="true" />
+          <span>
+            <strong>Frontend Transparency Disclosure:</strong> This interface demonstrates token verification claims and scopes. No actual cryptographic signing keys or secrets are stored in the client.
+          </span>
+        </div>
+      </Dialog>
     </div>
   )
 }

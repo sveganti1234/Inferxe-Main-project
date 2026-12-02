@@ -343,9 +343,8 @@ describe('Notifications', () => {
 
 /* ───────────────────────── Settings ───────────────────────── */
 describe('Settings', () => {
-  it('shows the real profile and never renders internal identifiers', async () => {
+  it('shows the real organization details and never renders internal identifiers', async () => {
     await render('/dashboard/app/settings')
-    expect(document.querySelector<HTMLInputElement>('input[autocomplete="name"]')?.value).toBe('Ada Lovelace')
     expect(text()).toContain('Acme Research')
     expect(text()).toContain('Active')
     expect(text()).toContain('Default limits')
@@ -355,13 +354,31 @@ describe('Settings', () => {
     }
   })
 
+  it('does not repeat the personal profile or password forms (they live on the Profile page)', async () => {
+    await render('/dashboard/app/settings')
+    expect(document.querySelector('input[autocomplete="name"]')).toBeNull()
+    expect(document.querySelector('input[type="password"]')).toBeNull()
+  })
+})
+
+/* ───────────────────────── Profile (personal identity & password) ───────────────────────── */
+describe('Profile', () => {
+  it('shows the real profile name and never renders internal identifiers', async () => {
+    await render('/dashboard/app/profile')
+    expect(document.querySelector<HTMLInputElement>('input[autocomplete="name"]')?.value).toBe('Ada Lovelace')
+    const html = document.body.innerHTML
+    for (const secret of ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'org-internal-id-123', 'acme-slug-internal', 'billing-secret@acme.test']) {
+      expect(html).not.toContain(secret)
+    }
+  })
+
   it('updates the display name through PATCH /api/customer/profile', async () => {
     const bodies: unknown[] = []
     handlers['PATCH /api/customer/profile'] = (_u, init) => { bodies.push(JSON.parse(String(init.body))); return jsonResponse(200, { ok: true, profile: { full_name: 'Ada King' } }) }
-    await render('/dashboard/app/settings')
+    await render('/dashboard/app/profile')
     const workspaceLoadsBefore = calls().filter((c) => c === 'GET /api/customer/workspace').length
     await type(document.querySelector<HTMLInputElement>('input[autocomplete="name"]')!, '  Ada King ')
-    await click(byText('button', /Save changes/))
+    await click(byText('button', /Save Profile Changes/))
     expect(bodies).toEqual([{ full_name: 'Ada King' }])
     expect(text()).toContain('Display name updated.')
     expect(calls().filter((c) => c === 'GET /api/customer/workspace').length).toBeGreaterThan(workspaceLoadsBefore)
@@ -370,27 +387,27 @@ describe('Settings', () => {
 
   it('surfaces profile update errors', async () => {
     handlers['PATCH /api/customer/profile'] = () => jsonResponse(400, { ok: false, error: 'Full name must be between 1 and 150 characters.' })
-    await render('/dashboard/app/settings')
+    await render('/dashboard/app/profile')
     await type(document.querySelector<HTMLInputElement>('input[autocomplete="name"]')!, 'New Name')
-    await click(byText('button', /Save changes/))
+    await click(byText('button', /Save Profile Changes/))
     expect(text()).toContain('Full name must be between 1 and 150 characters.')
   })
 
   it('changes the password through the existing Cognito utility', async () => {
-    await render('/dashboard/app/settings')
+    await render('/dashboard/app/profile')
     const [current, next, confirm] = [...document.querySelectorAll<HTMLInputElement>('input[type="password"]')]
     await type(current, 'OldPass#123')
     await type(next, 'NewPass#4567')
     await type(confirm, 'Different#1')
-    await click(byText('button', /Update password/))
+    await click(byText('button', /Update password/i))
     expect(changeUserPassword).not.toHaveBeenCalled()
-    expect(text()).toContain('The new passwords do not match.')
+    expect(text()).toContain('New password and confirmation do not match.')
 
     vi.mocked(changeUserPassword).mockResolvedValue({ ok: true })
     await type(confirm, 'NewPass#4567')
-    await click(byText('button', /Update password/))
+    await click(byText('button', /Update password/i))
     expect(changeUserPassword).toHaveBeenCalledWith('customer@example.test', 'OldPass#123', 'NewPass#4567')
-    expect(text()).toContain('Password changed.')
+    expect(text()).toContain('Account password has been successfully updated.')
     expect([...document.querySelectorAll<HTMLInputElement>('input[type="password"]')].every((i) => i.value === '')).toBe(true)
 
     vi.mocked(changeUserPassword).mockResolvedValue({ ok: false, error: 'Incorrect username or password.' })
@@ -398,7 +415,7 @@ describe('Settings', () => {
     await type(fields[0], 'Wrong#123')
     await type(fields[1], 'NewPass#4567')
     await type(fields[2], 'NewPass#4567')
-    await click(byText('button', /Update password/))
+    await click(byText('button', /Update password/i))
     expect(text()).toContain('Incorrect username or password.')
   })
 })
@@ -455,7 +472,7 @@ describe('mobile drawer accessibility', () => {
     setMobile(true)
     await render('/dashboard/app')
     await click(document.querySelector('.cx-topbar__menu'))
-    await click(byText('.cx-nav__item', /API keys/))
+    await click(byText('.cx-nav__item', /API Keys/))
     expect(document.getElementById('cx-sidebar')!.hasAttribute('inert')).toBe(true)
     expect(document.activeElement).toBe(document.getElementById('cx-main'))
   })

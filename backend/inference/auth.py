@@ -11,7 +11,7 @@ import secrets
 import logging
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Tuple, Dict, Any
+from typing import Callable, Optional, Tuple, Dict, Any
 from dotenv import dotenv_values  # public VITE_COGNITO_* keys from frontend/.env only
 import sys as _sys
 _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # backend/
@@ -24,6 +24,7 @@ from fastapi import Header, HTTPException, Depends, status
 
 from inference.supabase_config import BACKEND_DIR, load_backend_env
 from inference.supabase_api_keys import (
+    API_KEY_SCOPES,
     SupabaseAPIKeyError,
     SupabaseAPIKeyRecord,
     SupabaseAPIKeyRepository,
@@ -236,10 +237,40 @@ def verify_customer_api_key(
     repo: SupabaseAPIKeyRepository = Depends(get_api_key_repository),
 ) -> SupabaseAPIKeyRecord:
     """
-    FastAPI dependency validating the customer's Inferxe API key against Supabase.
+    FastAPI dependency for inference routes: a valid Inferxe API key carrying the 'inference' scope.
     Reads 'Authorization: Bearer <INFERXE_API_KEY>'.
-    Rejects missing, malformed, inactive, expired, or revoked keys with HTTP 401.
+    Rejects missing, malformed, inactive, expired, or revoked keys with HTTP 401, and keys without the
+    'inference' scope with HTTP 403. Keys created before migration 016 count as inference-only.
     """
+    return _require_scope(_authenticate_api_key(authorization, repo), "inference")
+
+
+def require_api_key_scope(scope: str) -> Callable[..., SupabaseAPIKeyRecord]:
+    """Dependency factory for scoped routes, e.g. Depends(require_api_key_scope('volumes:read'))."""
+    if scope not in API_KEY_SCOPES:
+        raise ValueError(f"Unknown API key scope: {scope}")
+
+    def dependency(
+        authorization: Optional[str] = Header(None, alias="Authorization"),
+        repo: SupabaseAPIKeyRepository = Depends(get_api_key_repository),
+    ) -> SupabaseAPIKeyRecord:
+        return _require_scope(_authenticate_api_key(authorization, repo), scope)
+
+    return dependency
+
+
+def _require_scope(record: SupabaseAPIKeyRecord, scope: str) -> SupabaseAPIKeyRecord:
+    if not record.has_scope(scope):
+        logger.warning("API key prefix=%s lacks scope %s.", record.key_prefix, scope)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"This API key is not permitted for '{scope}'.",
+        )
+    return record
+
+
+def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepository) -> SupabaseAPIKeyRecord:
+    """Verify an Inferxe API key (format, hash lookup, status, revocation, expiry, active profile)."""
     if not authorization:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
