@@ -190,6 +190,16 @@ export interface GpuOffering {
   region: string
   available_quantity: number
   is_available: boolean
+  supports_notebooks?: boolean
+  capabilities?: { notebooks?: boolean }
+}
+
+/** True when the offering is in stock and explicitly advertises notebook deployment support. */
+export function isNotebookCapableOffering(offering: GpuOffering): boolean {
+  if (!offering.is_available || offering.available_quantity <= 0) return false
+  if (typeof offering.supports_notebooks === 'boolean') return offering.supports_notebooks
+  if (typeof offering.capabilities?.notebooks === 'boolean') return offering.capabilities.notebooks
+  return false
 }
 
 export interface GpuDeployment {
@@ -226,7 +236,10 @@ export interface CreateGpuDeploymentPayload {
 
 export async function fetchGpuOfferings(signal?: AbortSignal): Promise<GpuOffering[]> {
   const body = await customerRequest<{ offerings?: GpuOffering[] }>('/api/v1/gpu/offerings', { signal })
-  return Array.isArray(body.offerings) ? body.offerings : []
+  if (!body || !Array.isArray(body.offerings)) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+  return body.offerings
 }
 
 export async function fetchGpuDeployments(signal?: AbortSignal): Promise<GpuDeployment[]> {

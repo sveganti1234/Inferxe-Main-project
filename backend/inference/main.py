@@ -29,6 +29,12 @@ load_backend_env()
 
 from inference.supabase_ssh_keys import close_shared_ssh_keys_http_client
 from inference.supabase_notebooks import close_shared_notebooks_http_client
+from inference.deployment_reconciler import (
+    build_default_reconciler,
+    get_reconciler_interval_seconds,
+    is_reconciler_enabled,
+    run_reconciliation_loop,
+)
 from inference.database import (
     LEGACY_SQL_CONFIGURED,
     init_db,
@@ -106,9 +112,31 @@ async def lifespan(app: FastAPI):
         queue_seconds,
     )
 
+    reconciler_stop = asyncio.Event()
+    reconciler_task = None
+    app.state.deployment_reconciler = None
+    if supabase_configured and is_reconciler_enabled():
+        reconciler = build_default_reconciler()
+        app.state.deployment_reconciler = reconciler
+        reconciler_task = asyncio.create_task(
+            run_reconciliation_loop(
+                reconciler,
+                get_reconciler_interval_seconds(),
+                reconciler_stop,
+            )
+        )
+
     try:
         yield
     finally:
+        reconciler_stop.set()
+        if reconciler_task is not None:
+            reconciler_task.cancel()
+            try:
+                await reconciler_task
+            except asyncio.CancelledError:
+                pass
+        app.state.deployment_reconciler = None
         app.state.inference_slots = None  # do not leave a semaphore bound to a finished loop
         close_shared_ssh_keys_http_client()
         close_shared_notebooks_http_client()

@@ -70,10 +70,13 @@ class ProviderRegistry:
         return [self._providers[p] for p in self._enabled if p in self._providers]
 
     async def list_offerings(self) -> List[GpuOffering]:
-        """Normalized catalogue across all enabled providers."""
+        """Normalized catalogue across all enabled providers with resolved notebook capability flags."""
         offerings: List[GpuOffering] = []
         for provider in self.enabled_providers():
-            offerings.extend(await provider.list_offerings())
+            provider_supports_notebooks = not provider.unsupported_features(notebook=True)
+            for offer in await provider.list_offerings():
+                offer_supports_notebooks = provider_supports_notebooks and (offer.supports_notebooks is not False)
+                offerings.append(offer.model_copy(update={"supports_notebooks": offer_supports_notebooks}))
         return offerings
 
     async def select_offering(
@@ -85,26 +88,48 @@ class ProviderRegistry:
         container: Optional[ContainerConfig] = None,
     ) -> Tuple[BaseGpuProvider, GpuOffering]:
         """Pick the provider for a GPU: the one requested, else the cheapest enabled provider that has it available.
-        Notebook workloads and custom containers only consider providers that can run them."""
+        Notebook workloads and custom containers only consider providers and offerings that can run them."""
         candidates = self.enabled_providers()
-        if notebook or container is not None:
-            candidates = [p for p in candidates if not p.unsupported_features(notebook=notebook, container=container)]
         if provider_id:
             clean = provider_id.strip().lower()
             candidates = [p for p in candidates if p.provider_id == clean]
             if not candidates:
                 raise ProviderError(f"GPU Provider '{provider_id}' is not enabled", provider_id=provider_id, status_code=400)
+            if notebook or container is not None:
+                missing = candidates[0].unsupported_features(notebook=notebook, container=container)
+                if missing:
+                    raise ProviderError(
+                        f"{candidates[0].display_name} does not support {', '.join(missing)}",
+                        provider_id=candidates[0].provider_id,
+                        status_code=400,
+                    )
+        elif notebook or container is not None:
+            candidates = [p for p in candidates if not p.unsupported_features(notebook=notebook, container=container)]
 
         best: Optional[Tuple[BaseGpuProvider, GpuOffering]] = None
+        unsupported_match = False
         for provider in candidates:
+            provider_supports_notebooks = not provider.unsupported_features(notebook=True)
             for offer in await provider.list_offerings():
                 if offer.gpu_id != gpu_id or not offer.is_available or offer.available_quantity <= 0:
                     continue
                 if region and offer.region != region:
                     continue
-                if best is None or offer.hourly_price_inr < best[1].hourly_price_inr:
-                    best = (provider, offer)
+                if notebook and (not provider_supports_notebooks or offer.supports_notebooks is False):
+                    unsupported_match = True
+                    continue
+                resolved = offer.model_copy(
+                    update={"supports_notebooks": provider_supports_notebooks and (offer.supports_notebooks is not False)}
+                )
+                if best is None or resolved.hourly_price_inr < best[1].hourly_price_inr:
+                    best = (provider, resolved)
         if best is None:
+            if provider_id and unsupported_match:
+                raise ProviderError(
+                    f"GPU '{gpu_id}' on provider '{provider_id}' does not support notebook workloads",
+                    provider_id=provider_id,
+                    status_code=400,
+                )
             raise ProviderCapacityUnavailableError(f"No enabled provider currently offers GPU '{gpu_id}'")
         return best
 

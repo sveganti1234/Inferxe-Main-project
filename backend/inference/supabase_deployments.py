@@ -12,7 +12,7 @@ import json
 import logging
 import urllib.parse
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from inference.supabase_config import SupabaseConfigurationError, SupabaseSettings, get_supabase_settings
 from inference.supabase_ssh_keys import _default_pooled_http_transport, _extract_sanitized_supabase_error
@@ -126,6 +126,36 @@ class SupabaseDeploymentRepository:
             "user_id": f"eq.{_clean_user_id(user_id)}",
         }, payload=fields, prefer="return=representation"))
         return rows[0] if rows else None
+
+    def update_if_status(
+        self,
+        user_id: str,
+        deployment_id: str,
+        expected_statuses: Iterable[str],
+        fields: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Atomically update a deployment only if its current status matches one of `expected_statuses`."""
+        statuses = ",".join(str(s).strip() for s in expected_statuses if str(s).strip())
+        if not statuses:
+            return None
+        rows = self._rows(self._request("PATCH", {
+            "select": DEPLOYMENT_COLUMNS,
+            "id": f"eq.{deployment_id}",
+            "user_id": f"eq.{_clean_user_id(user_id)}",
+            "status": f"in.({statuses})",
+        }, payload=fields, prefer="return=representation"))
+        return rows[0] if rows else None
+
+    def list_reconcilable(self, limit: int = 200) -> List[Dict[str, Any]]:
+        """System-wide query of provider-backed deployments that may need status sync or orphan cleanup."""
+        bounded = max(1, min(int(limit), 1000))
+        return self._rows(self._request("GET", {
+            "select": DEPLOYMENT_COLUMNS,
+            "provider_id": "not.is.null",
+            "status": "in.(provisioning,running,stopped,failed)",
+            "order": "created_at.asc",
+            "limit": str(bounded),
+        }))
 
 
 def get_deployment_repository() -> SupabaseDeploymentRepository:
