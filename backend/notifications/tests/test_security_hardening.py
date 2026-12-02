@@ -261,3 +261,25 @@ def test_find_deployment_uses_exact_match_then_fallback():
     assert "UPPER(id) = UPPER(%s)" in miss_then_ci.sql[1]
     none = Cur([None, None])
     assert service._find_deployment(none, "nope") is None
+
+
+from backend.notifications.auth import assert_profile_active as _real_assert_profile_active  # captured before the autouse no-op
+
+
+@pytest.mark.parametrize("client_state", ["missing", "raises"])
+def test_profile_status_check_fails_closed_without_dsn(monkeypatch, client_state):
+    """No DSN and the Supabase lookup unavailable: a suspended customer must get 503, never pass."""
+    from backend.database import supabase_client
+    from backend.notifications import db
+
+    class _Broken:
+        def table(self, _name):
+            raise RuntimeError("supabase down")
+
+    monkeypatch.setattr(db, "_resolve_notifications_dsn", lambda: "")
+    monkeypatch.setattr(supabase_client, "get_supabase_client", lambda: None if client_state == "missing" else _Broken())
+    auth._ACTIVE_PROFILE_CACHE.clear()
+    user = AuthenticatedUser(user_id="cust-1", email="c@example.com", roles=[], claims={"token_use": "id"})
+    with pytest.raises(HTTPException) as exc:
+        _real_assert_profile_active(user)
+    assert exc.value.status_code == 503

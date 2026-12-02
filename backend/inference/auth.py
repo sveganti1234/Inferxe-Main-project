@@ -139,7 +139,9 @@ def assert_profile_active(user_id: str) -> None:
     Reject protected operations for customers whose Supabase profile is suspended or inactive.
 
     - Profile exists with status != 'active'  -> HTTP 403.
-    - No profile row                          -> allowed (profile is created at sign-in sync).
+    - No profile row                          -> HTTP 403: the account never completed the console sign-in sync
+                                                 (which checks the verified email and the account state); its
+                                                 SSH key, API key and deployment rows would reference a missing profile.
     - Profile store unreachable               -> HTTP 503 (fail closed).
     Skipped in test mode. Never logs tokens or personal data.
     """
@@ -163,13 +165,9 @@ def assert_profile_active(user_id: str) -> None:
             raise RuntimeError(f"profile lookup returned HTTP {response.status_code}")
         rows = response.json() or []
     except Exception as lookup_err:
-        from inference.supabase_config import is_local_mock_supabase_enabled
+        from inference.supabase_config import is_admin_dev_fallback_enabled, is_local_mock_supabase_enabled
 
-        if (
-            is_local_mock_supabase_enabled()
-            or is_test_mode_enabled()
-            or os.getenv("ADMIN_DEV_FALLBACK", "").strip().lower() in ("1", "true", "yes")
-        ):
+        if is_local_mock_supabase_enabled() or is_test_mode_enabled() or is_admin_dev_fallback_enabled():
             logger.warning("Profile status lookup fallback in dev mode: %s", lookup_err)
             _ACTIVE_PROFILE_CACHE[user_id] = now + _ACTIVE_PROFILE_TTL_SECONDS
             return
@@ -177,6 +175,11 @@ def assert_profile_active(user_id: str) -> None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Account status could not be verified. Please try again shortly.",
+        )
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Finish signing in to the Inferxe console before using this feature.",
         )
     if rows:
         profile_status = str(rows[0].get("status") or "").strip().lower()
@@ -447,7 +450,8 @@ def verify_cognito_jwt(token: str) -> Dict[str, Any]:
             algorithms=["RS256"],
             issuer=issuer,
             audience=client_id,
-            options={"verify_exp": True, "verify_iss": True, "verify_aud": True},
+            options={"verify_exp": True, "verify_iss": True, "verify_aud": True,
+                     "require": ["exp", "iat", "iss", "aud", "sub", "token_use"]},  # a token without exp never expires
         )
 
         # Enforce that token_use must be 'id'

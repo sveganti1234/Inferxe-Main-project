@@ -1,4 +1,5 @@
 import './support/networkGuard.mjs'  // test isolation guard: must stay the first import (tests/testSafety.test.mjs checks)
+import { sessionTokenFromSetCookie } from './support/adminSessionCookie.mjs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -83,7 +84,7 @@ function call(mw, method, url, { body, token } = {}) {
     setHeader(n, v) { this.headers[n.toLowerCase()] = v }, getHeader(n) { return this.headers[n.toLowerCase()] },
     writeHead(c, h = {}) { this.statusCode = c; Object.assign(this.headers, h) }, end(chunk = '') { this.body += chunk },
   }
-  return Promise.resolve(mw(req, res, () => { res.statusCode = 404 })).then(() => ({ status: res.statusCode, json: JSON.parse(res.body || '{}') }))
+  return Promise.resolve(mw(req, res, () => { res.statusCode = 404 })).then(() => ({ status: res.statusCode, json: JSON.parse(res.body || '{}'), sessionToken: sessionTokenFromSetCookie(res.headers['set-cookie']) }))
 }
 
 /** Stub Supabase REST for the profiles table: rows keyed by user_id; records every request. */
@@ -370,8 +371,9 @@ test('13. a database-backed admin still signs in through the admin endpoint', { 
     password_hash: hashPassword(password, { memory: 1024, passes: 2, parallelism: 1 }), created_at: '2026-01-01T00:00:00.000Z', last_login: null }],
   admin_sessions: [], audit_logs: [] }
   const mw = createAdminAuthMiddleware({ supabaseClient: mockAdminStore(tables), sessionSecret: SECRET })
-  const { status, json } = await call(mw, 'POST', '/api/admin/login', { body: { email: 'ops@example.test', password } })
+  const { status, json, sessionToken } = await call(mw, 'POST', '/api/admin/login', { body: { email: 'ops@example.test', password } })
   assert.equal(status, 200, JSON.stringify(json))
   assert.equal(json.isAdmin, true)
-  assert.ok(json.token)
+  assert.equal(json.token, undefined)
+  assert.ok(sessionToken)
 })

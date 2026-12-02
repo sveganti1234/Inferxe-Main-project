@@ -15,21 +15,12 @@ import {
   signOutCurrentUser,
   verifyAdminSessionWithDetails,
 } from '../lib/authStore'
+import { ADMIN_COOKIE_SESSION } from '../lib/sessionAuth'
 
 const SESSION_KEY = 'inferxe_auth_session'
-const b64url = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')
-
-function adminJwt(role: 'admin' | 'superadmin' = 'admin') {
-  const exp = Math.floor(Date.now() / 1000) + 3600
-  return [
-    b64url({ alg: 'HS256', typ: 'JWT' }),
-    b64url({ sub: 'adm-1', email: 'admin@inferxe.com', role, sid: 'sid-1', exp }),
-    'sig',
-  ].join('.')
-}
-
+// Admin sessions are cookie-only: the stored record holds the non-secret marker, never the token.
 function storeAdminSession(role: 'admin' | 'superadmin' = 'admin') {
-  const token = adminJwt(role)
+  const token = ADMIN_COOKIE_SESSION
   const exp = Math.floor(Date.now() / 1000) + 3600
   localStorage.setItem(
     SESSION_KEY,
@@ -169,7 +160,7 @@ describe('admin sign-out', () => {
       expect.objectContaining({
         method: 'POST',
         credentials: 'include',
-        headers: expect.objectContaining({ Authorization: `Bearer ${token}` }),
+        headers: expect.objectContaining({ 'X-Inferxe-Admin': '1' }),
       }),
     )
     expect(localStorage.getItem(SESSION_KEY)).toBeNull()

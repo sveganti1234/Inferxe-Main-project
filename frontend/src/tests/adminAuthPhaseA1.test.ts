@@ -12,6 +12,7 @@ import {
   verifyAdminSessionServer,
   verifyAdminSessionWithDetails,
 } from '../lib/authStore'
+import { ADMIN_COOKIE_SESSION } from '../lib/sessionAuth'
 import {
   DEFAULT_ADMIN_ACCOUNTS,
   getAdminAccounts,
@@ -124,8 +125,15 @@ describe('Phase A1 Frontend Admin Authentication Hardening', () => {
       }),
     }) as unknown as typeof fetch
 
-    const verified = await verifyAdminSessionWithDetails(signedJwt)
+    // A record saved by an older build still holding the JWT is converted to the cookie marker when read.
+    expect(getSession()?.token).toBe(ADMIN_COOKIE_SESSION)
+    expect(localStorage.getItem('inferxe_auth_session')).not.toContain(signedJwt)
+    const verified = await verifyAdminSessionWithDetails(ADMIN_COOKIE_SESSION)
     expect(verified.valid).toBe(true)
+    const [, verifyInit] = vi.mocked(globalThis.fetch).mock.calls[0]
+    expect(verifyInit).toMatchObject({ credentials: 'include', headers: { 'X-Inferxe-Admin': '1' } })
+    expect((verifyInit as RequestInit).headers).not.toHaveProperty('Authorization')
+    expect((verifyInit as RequestInit).body).toBe('{}')
     expect(verified.user?.role).toBe('admin')
     expect(getSession()?.user.role).toBe('admin')
 
@@ -135,7 +143,7 @@ describe('Phase A1 Frontend Admin Authentication Hardening', () => {
       json: async () => ({ ok: false, valid: false }),
     }) as unknown as typeof fetch
 
-    expect(await verifyAdminSessionServer(signedJwt)).toBe(false)
+    expect(await verifyAdminSessionServer(ADMIN_COOKIE_SESSION)).toBe(false)
   })
 
   it('calls /api/admin/logout on admin sign-out and clears local session', async () => {
@@ -167,10 +175,11 @@ describe('Phase A1 Frontend Admin Authentication Hardening', () => {
         method: 'POST',
         credentials: 'include',
         headers: expect.objectContaining({
-          Authorization: `Bearer ${signedJwt}`,
+          'X-Inferxe-Admin': '1',
         }),
       }),
     )
+    expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty('Authorization')
     expect(getSession()).toBeNull()
   })
 
@@ -390,7 +399,7 @@ describe('Phase A1 Frontend Admin Authentication Hardening', () => {
       expect.objectContaining({
         method: 'PATCH',
         headers: expect.objectContaining({
-          Authorization: `Bearer ${superadminJwt}`,
+          'X-Inferxe-Admin': '1',
         }),
       }),
     )
@@ -444,7 +453,7 @@ describe('Phase A1 Frontend Admin Authentication Hardening', () => {
       expect.objectContaining({
         method: 'DELETE',
         headers: expect.objectContaining({
-          Authorization: `Bearer ${superadminJwt}`,
+          'X-Inferxe-Admin': '1',
         }),
       }),
     )

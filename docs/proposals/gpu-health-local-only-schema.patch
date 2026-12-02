@@ -1,0 +1,120 @@
+diff --git a/backend/gpu_health/service.py b/backend/gpu_health/service.py
+index 76149dd..87ee549 100644
+--- a/backend/gpu_health/service.py
++++ b/backend/gpu_health/service.py
+@@ -5,6 +5,7 @@ Coordinates between the pure domain GpuHealthEngine, persistence layers
+ (SQLAlchemy/PostgreSQL/Supabase), and Inferexe cloud provider adapters.
+ """
+ 
++import asyncio
+ import logging
+ from typing import List, Optional, Dict, Any
+ from datetime import datetime, timezone
+@@ -26,6 +27,8 @@ logger = logging.getLogger("inferxe.gpu_health.service")
+ class GpuHealthService:
+     """Service facade handling health check execution, caching, persistence, and provider bridging."""
+ 
++    _local_table_ready = False
++
+     def __init__(
+         self,
+         engine: Optional[GpuHealthEngine] = None,
+@@ -39,13 +42,16 @@ class GpuHealthService:
+         if self._db_session_factory:
+             return self._db_session_factory()
+         try:
+-            from inference.database import SessionLocal, engine
+-            # Ensure table exists if running on local SQLite/development database
+-            from .models import GpuHealthRecord, Base
+-            try:
+-                Base.metadata.create_all(bind=engine, tables=[GpuHealthRecord.__table__], checkfirst=True)
+-            except Exception:
+-                pass
++            from inference.database import SessionLocal, engine, is_local_database
++            # Create the table only in a local database, once per process. Shared databases (Supabase) get it from
++            # database/migrations; create_all there added ORM-shaped tables and duplicate indexes (migration 014).
++            if is_local_database(engine) and not GpuHealthService._local_table_ready:
++                from .models import GpuHealthRecord, Base
++                try:
++                    Base.metadata.create_all(bind=engine, tables=[GpuHealthRecord.__table__], checkfirst=True)
++                    GpuHealthService._local_table_ready = True
++                except Exception as exc:
++                    logger.warning("Could not create the local gpu_health_history table: %s", type(exc).__name__)
+             return SessionLocal()
+         except Exception:
+             return None
+@@ -99,6 +105,10 @@ class GpuHealthService:
+ 
+     async def persist_health_report(self, report: HealthReport) -> Optional[str]:
+         """Save a health check report to the database history."""
++        # Blocking database I/O (a Supabase round trip) runs off the event loop so other requests keep flowing.
++        return await asyncio.to_thread(self._persist_health_report_sync, report)
++
++    def _persist_health_report_sync(self, report: HealthReport) -> Optional[str]:
+         db = self._get_db()
+         if not db:
+             logger.debug("Database not configured or unreachable; skipping persistence.")
+@@ -143,6 +153,9 @@ class GpuHealthService:
+         Query past health audit records for a specific GPU or across the entire fleet.
+         Returns matching records and total count.
+         """
++        return await asyncio.to_thread(self._get_health_history_sync, gpu_id, status, limit, offset)
++
++    def _get_health_history_sync(self, gpu_id, status, limit, offset) -> Dict[str, Any]:
+         db = self._get_db()
+         if not db:
+             return {"total": 0, "history": []}
+diff --git a/b/backend/gpu_health/tests/test_service_persistence.py b/backend/gpu_health/tests/test_service_persistence.py
+new file mode 100644
+index 0000000..194ce58
+--- /dev/null
++++ b/backend/gpu_health/tests/test_service_persistence.py
+@@ -0,0 +1,48 @@
++"""GpuHealthService persists reports and reads them back; it never creates tables in a non-local database."""
++import asyncio
++from datetime import datetime, timezone
++from unittest.mock import patch
++
++from sqlalchemy import create_engine
++from sqlalchemy.orm import sessionmaker
++from sqlalchemy.pool import StaticPool
++
++from gpu_health.core.types import AvailabilityStatus, GpuDeviceInfo, HealthReport, HealthStatus
++from gpu_health.models import Base, GpuHealthRecord
++from gpu_health.service import GpuHealthService
++
++
++def _report(gpu_id="gpu-test-0", status=HealthStatus.HEALTHY):
++    return HealthReport.model_construct(
++        gpu_id=gpu_id, device_info=GpuDeviceInfo.model_construct(vendor="test", model="test-model"),
++        overall_status=status, health_score=97.5, availability_status=AvailabilityStatus.AVAILABLE,
++        is_deployment_ready=True, individual_checks=[], recommendations=["none"],
++        execution_duration_ms=12.0, timestamp=datetime.now(timezone.utc))
++
++
++def _service():
++    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
++    Base.metadata.create_all(engine, tables=[GpuHealthRecord.__table__])
++    return GpuHealthService(db_session_factory=sessionmaker(bind=engine))
++
++
++def test_persisted_report_is_returned_by_history_with_filters():
++    svc = _service()
++    assert asyncio.run(svc.persist_health_report(_report("gpu-a")))
++    assert asyncio.run(svc.persist_health_report(_report("gpu-b", HealthStatus.WARNING)))
++    everything = asyncio.run(svc.get_health_history())
++    assert everything["total"] == 2
++    only_a = asyncio.run(svc.get_health_history(gpu_id="gpu-a"))
++    assert only_a["total"] == 1 and only_a["history"][0]["health_score"] == 97.5
++    warnings = asyncio.run(svc.get_health_history(status="WARNING"))
++    assert [r["gpu_id"] for r in warnings["history"]] == ["gpu-b"]
++
++
++def test_no_table_creation_against_a_non_local_database():
++    import inference.database as database
++    remote = create_engine("postgresql+psycopg2://u:secret@db.example.supabase.co:5432/postgres")  # never connects
++    GpuHealthService._local_table_ready = False
++    with patch.object(database, "engine", remote), patch.object(Base.metadata, "create_all") as create_all:
++        db = GpuHealthService()._get_db()
++        db.close()
++    create_all.assert_not_called()

@@ -5,6 +5,7 @@ Coordinates between the pure domain GpuHealthEngine, persistence layers
 (SQLAlchemy/PostgreSQL/Supabase), and Inferexe cloud provider adapters.
 """
 
+import asyncio
 import logging
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
@@ -26,6 +27,8 @@ logger = logging.getLogger("inferxe.gpu_health.service")
 class GpuHealthService:
     """Service facade handling health check execution, caching, persistence, and provider bridging."""
 
+    _local_table_ready = False
+
     def __init__(
         self,
         engine: Optional[GpuHealthEngine] = None,
@@ -39,13 +42,16 @@ class GpuHealthService:
         if self._db_session_factory:
             return self._db_session_factory()
         try:
-            from inference.database import SessionLocal, engine
-            # Ensure table exists if running on local SQLite/development database
-            from .models import GpuHealthRecord, Base
-            try:
-                Base.metadata.create_all(bind=engine, tables=[GpuHealthRecord.__table__], checkfirst=True)
-            except Exception:
-                pass
+            from inference.database import SessionLocal, engine, is_local_database
+            # Create the table only in a local database, once per process. Shared databases (Supabase) get it from
+            # database/migrations; create_all there added ORM-shaped tables and duplicate indexes (migration 014).
+            if is_local_database(engine) and not GpuHealthService._local_table_ready:
+                from .models import GpuHealthRecord, Base
+                try:
+                    Base.metadata.create_all(bind=engine, tables=[GpuHealthRecord.__table__], checkfirst=True)
+                    GpuHealthService._local_table_ready = True
+                except Exception as exc:
+                    logger.warning("Could not create the local gpu_health_history table: %s", type(exc).__name__)
             return SessionLocal()
         except Exception:
             return None
@@ -99,6 +105,10 @@ class GpuHealthService:
 
     async def persist_health_report(self, report: HealthReport) -> Optional[str]:
         """Save a health check report to the database history."""
+        # Blocking database I/O (a Supabase round trip) runs off the event loop so other requests keep flowing.
+        return await asyncio.to_thread(self._persist_health_report_sync, report)
+
+    def _persist_health_report_sync(self, report: HealthReport) -> Optional[str]:
         db = self._get_db()
         if not db:
             logger.debug("Database not configured or unreachable; skipping persistence.")
@@ -143,6 +153,9 @@ class GpuHealthService:
         Query past health audit records for a specific GPU or across the entire fleet.
         Returns matching records and total count.
         """
+        return await asyncio.to_thread(self._get_health_history_sync, gpu_id, status, limit, offset)
+
+    def _get_health_history_sync(self, gpu_id, status, limit, offset) -> Dict[str, Any]:
         db = self._get_db()
         if not db:
             return {"total": 0, "history": []}

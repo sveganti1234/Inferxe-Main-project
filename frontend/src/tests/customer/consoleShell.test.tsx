@@ -141,6 +141,10 @@ async function renderConsole(path: string, handlers: Record<string, () => Respon
     )
   })
   await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+  // Lazy-loaded pages show "Loading…" until their chunk arrives; a fixed wait made this race on slow loads.
+  for (let i = 0; i < 100 && (host.textContent ?? '').endsWith('Loading…'); i++) {
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  }
   return {
     host,
     text: () => host.textContent ?? '',

@@ -17,7 +17,7 @@ const EXP = () => Math.floor(Date.now() / 1000) + 3600
 function storeSession(role: 'customer' | 'admin' | 'superadmin') {
   const token = role === 'customer'
     ? [b64url({ alg: 'RS256' }), b64url({ sub: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', token_use: 'id',
-      iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_cYw1QjgbQ', aud: '334trhnhmim8v42gq4bgk7umst', exp: EXP() }), 'sig'].join('.')
+      iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_TestPool01', aud: 'testappclient0000000000000', exp: EXP() }), 'sig'].join('.')
     : [b64url({ alg: 'HS256' }), b64url({ sub: 'adm-1', role, sid: 's1', sv: 1, exp: EXP() }), 'sig'].join('.')
   localStorage.setItem('inferxe_auth_session', JSON.stringify({
     token, expiresAt: EXP() * 1000,

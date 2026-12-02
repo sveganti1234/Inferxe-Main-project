@@ -259,12 +259,137 @@ def test_email_fallback_cannot_impersonate_another_user(env, monkeypatch):
         return {"response": "ok"}
 
     monkeypatch.setattr(main, "chat_endpoint", capture)
-    # New Cognito account whose (unverified) email equals Alice's profile email.
+    # New Cognito account whose (unverified) email equals Alice's profile email: it has no profile of its own, so the
+    # signed-in assistant refuses it (chat no longer creates profiles), and it never reaches Alice's identity.
     token = cognito_token("sub-mallory-new", email="alice@example.test", email_verified=False)
     res = env["client"].post("/api/chat", json={"message": QUERY, "user_role": "customer", "current_path": "/dashboard"},
                              headers=bearer(token))
+    assert res.status_code == 403, res.text
+    assert seen == {}
+    assert not [p for p in env["db"].tables["profiles"] if p["user_id"] == "sub-mallory-new"]
+
+
+# ── Chat cannot create or elevate customer accounts ────────────────────────────────────────────
+
+def _capture_chat(monkeypatch):
+    seen = {}
+
+    async def capture(payload, retrieval_organization_id=None):
+        seen.update(user_id=payload.user_id, role=payload.user_role, org=payload.organization_id)
+        return {"response": "ok"}
+
+    monkeypatch.setattr(main, "chat_endpoint", capture)
+    return seen
+
+
+def test_guest_chats_as_guest_and_cannot_claim_a_signed_in_role(env, monkeypatch):
+    seen = _capture_chat(monkeypatch)
+    res = env["client"].post("/api/chat", json={"message": QUERY})
     assert res.status_code == 200, res.text
-    assert seen["user_id"] == "sub-mallory-new" and seen["org"] is None and seen["retrieval"] is None
+    assert seen == {"user_id": None, "role": "guest", "org": None}
+    for role in ("customer", "admin"):
+        seen.clear()
+        res = env["client"].post("/api/chat", json={"message": QUERY, "user_role": role})
+        assert res.status_code == 401 and seen == {}, (role, res.text)
+    res = env["client"].post("/api/chat", json={"message": QUERY, "user_id": ALICE})
+    assert res.status_code == 401 and seen == {}
+
+
+@pytest.mark.parametrize("claims", [{}, {"email_verified": False}, {"email_verified": True}])
+def test_signed_in_user_without_a_profile_is_refused_and_no_profile_is_created(env, monkeypatch, claims):
+    seen = _capture_chat(monkeypatch)
+    before = len(env["db"].tables["profiles"])
+    res = env["client"].post("/api/chat", json={"message": QUERY}, headers=bearer(cognito_token("sub-new-signup", **claims)))
+    assert res.status_code == 403, res.text
+    assert seen == {}
+    assert len(env["db"].tables["profiles"]) == before  # signup happens only through the sign-in sync
+
+
+@pytest.mark.parametrize("account_status", ["suspended", "inactive", "pending"])
+def test_non_active_customer_is_refused(env, monkeypatch, account_status):
+    seen = _capture_chat(monkeypatch)
+    env["db"].tables["profiles"].append({"user_id": "sub-dave", "email": "dave@example.test", "role": "customer",
+                                         "organization_id": ORG_A, "status": account_status})
+    res = env["client"].post("/api/chat", json={"message": QUERY}, headers=bearer(cognito_token("sub-dave")))
+    assert res.status_code == 403, res.text
+    assert seen == {}
+
+
+def test_active_customer_keeps_working(env, monkeypatch):
+    seen = _capture_chat(monkeypatch)
+    env["db"].tables["profiles"].append({"user_id": "sub-erin", "email": "erin@example.test", "role": "customer",
+                                         "organization_id": ORG_A, "status": "active"})
+    res = env["client"].post("/api/chat", json={"message": QUERY, "current_path": "/dashboard"},
+                             headers=bearer(cognito_token("sub-erin")))
+    assert res.status_code == 200, res.text
+    assert seen == {"user_id": "sub-erin", "role": "customer", "org": ORG_A}
+
+
+def test_profile_role_cannot_grant_admin_treatment_to_a_customer_token(env, monkeypatch):
+    seen = _capture_chat(monkeypatch)
+    env["db"].tables["profiles"].append({"user_id": "sub-frank", "email": "frank@example.test", "role": "admin",
+                                         "organization_id": None, "status": "active"})
+    res = env["client"].post("/api/chat", json={"message": QUERY}, headers=bearer(cognito_token("sub-frank")))
+    assert res.status_code == 200, res.text
+    assert seen["role"] == "customer"
+
+
+class _FakeDBConnection:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def cursor(self):
+        return object()
+
+    def commit(self):
+        pass
+
+
+@pytest.mark.parametrize("admin_row_active", [True, False])
+def test_admin_profile_comes_only_from_an_active_admin_users_row(env, monkeypatch, admin_row_active):
+    """An admin session without a profile gets one only through NotificationService._ensure_admin_profile (an active
+    admin_users row); otherwise the signed-in assistant refuses it. Chat itself never inserts a profile."""
+    from backend.notifications.service import NotificationService
+    seen = _capture_chat(monkeypatch)
+    ensured = []
+
+    def fake_ensure(cur, user_id):
+        ensured.append(user_id)
+        if admin_row_active:
+            env["db"].tables["profiles"].append({"user_id": user_id, "email": "ops@example.test", "role": "admin",
+                                                 "organization_id": None, "status": "active"})
+        return admin_row_active
+
+    monkeypatch.setattr(main, "DBConnection", _FakeDBConnection)
+    monkeypatch.setattr(NotificationService, "_ensure_admin_profile", staticmethod(fake_ensure))
+    with db_backed_admins() as admins:
+        admin_id = admins.add_admin("adm-ops", "ops@example.test")
+        res = env["client"].post("/api/chat", json={"message": QUERY, "current_path": "/dashboard"},
+                                 headers=bearer(admins.issue(admin_id)))
+    assert ensured == [admin_id]
+    if admin_row_active:
+        assert res.status_code == 200, res.text
+        assert seen["role"] == "admin" and seen["user_id"] == admin_id
+    else:
+        assert res.status_code == 403, res.text
+        assert seen == {}
+        assert not [p for p in env["db"].tables["profiles"] if p["user_id"] == admin_id]
+
+
+def test_failed_status_verification_denies_access(env, monkeypatch):
+    """The real account-status check (not the conftest no-op): a lookup failure answers 503, never a pass."""
+    seen = _capture_chat(monkeypatch)
+
+    def failing_status_check(user):
+        raise main.HTTPException(status_code=503, detail="Account status could not be verified. Please try again shortly.")
+
+    monkeypatch.setattr(auth, "assert_profile_active", failing_status_check)
+    res = env["client"].post("/api/chat", json={"message": QUERY}, headers=bearer(cognito_token(ALICE)))
+    assert res.status_code == 503, res.text
+    assert seen == {}
 
 
 # ── Uploads ────────────────────────────────────────────────────────────────────────────────────

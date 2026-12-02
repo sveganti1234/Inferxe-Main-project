@@ -1440,6 +1440,27 @@ def recommend_placement(
     return {"success": True, "decision_id": decision_id, **result}
 
 
+@router.get(
+    "/recommend/decisions",
+    summary="Routing Decision History",
+    description="The authenticated customer's most recent routing decisions (from POST /recommend), newest first.",
+)
+def routing_decision_history(
+    limit: int = 50,
+    api_key: SupabaseAPIKeyRecord = Depends(verify_customer_api_key),
+    telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
+):
+    if limit < 1 or limit > 200:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="limit must be between 1 and 200.")
+    try:
+        decisions = telemetry_repo.list_user_routing_decisions(api_key.user_id, limit=limit)
+    except SupabaseTelemetryServiceUnavailableError:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Routing history is unavailable.")
+    except SupabaseTelemetryError:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Upstream database rejected the request.")
+    return {"success": True, "count": len(decisions), "decisions": decisions}
+
+
 @router.post(
     "/pricing/estimate",
     summary="Estimate Infrastructure Cost",

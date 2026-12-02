@@ -30,9 +30,9 @@ export default function ProfilePage() {
   const sessionUser = session?.user
 
   // Profile Credentials State
-  const initialName = workspace?.profile?.full_name || sessionUser?.fullName || 'Vegantisahith'
+  const initialName = workspace?.profile?.full_name || sessionUser?.fullName || ''
   const initialOrg = (sessionUser as any)?.organization || 'Customer Workspace'
-  const profileEmail = workspace?.profile?.email || sessionUser?.email || 'vegantisahith@gmail.com'
+  const profileEmail = workspace?.profile?.email || sessionUser?.email || ''
 
   const [profileName, setProfileName] = useState(initialName)
   const [profileOrg, setProfileOrg] = useState(initialOrg)
@@ -102,11 +102,7 @@ export default function ProfilePage() {
     setProfileNotice(null)
     try {
       if (profileName.trim()) {
-        try {
-          await updateDisplayName(profileName.trim())
-        } catch {
-          // Fall back gracefully if offline or mock
-        }
+        await updateDisplayName(profileName.trim()) // a failed save must not be reported as saved
       }
       const activeSession = getSession()
       if (activeSession?.user) {

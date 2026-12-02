@@ -7,8 +7,7 @@
  *   2. Python FastAPI Notifications, Wallet & RAG Service (127.0.0.1:8002)
  *   3. Node.js Admin, Customer, SSO & Supabase Auth/Workspace APIs (in-process)
  *
- * Exposes everything on 0.0.0.0:$PORT with CORS support so Vercel and local
- * frontends can connect through one public HTTPS URL.
+ * Exposes everything on 0.0.0.0:$PORT. CORS uses an explicit origin allowlist (corsPolicy.mjs).
  */
 
 import fs from 'node:fs'
@@ -25,6 +24,9 @@ import { createAdminAuthMiddleware } from '../auth/adminAuth.js'
 import { createSSOAuthMiddleware } from '../auth/ssoAuth.js'
 import { createMockSupabaseMiddleware } from '../dev/mockSupabaseRest.js'
 import { isPortAccepting } from './workerProbe.mjs'
+import { applyCorsHeaders } from './corsPolicy.mjs'
+import { createMemoryStore, createRateLimiter, getClientIp, storeFromEnv } from './rateLimit.mjs'
+import { getSupabaseAdminClient } from '../lib/supabase.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(__dirname, '../..')
@@ -37,46 +39,6 @@ const PORT = parseInt(process.env.PORT || '10000', 10)
 const HOST = process.env.HOST || '0.0.0.0'
 const INFERENCE_PORT = parseInt(process.env.INFERENCE_PORT || '8001', 10)
 const NOTIFICATIONS_PORT = parseInt(process.env.NOTIFICATIONS_PORT || '8002', 10)
-
-const VERCEL_ORIGIN_RE = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i
-const LOCAL_ORIGIN_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i
-
-function getConfiguredOrigins() {
-  const origins = new Set()
-  for (const key of ['FRONTEND_URL', 'CORS_ALLOWED_ORIGINS']) {
-    const raw = process.env[key] || ''
-    for (const part of raw.split(',')) {
-      const cleaned = part.trim().replace(/\/$/, '')
-      if (cleaned) origins.add(cleaned)
-    }
-  }
-  return origins
-}
-
-function isOriginAllowed(origin) {
-  if (!origin) return false
-  const cleaned = origin.trim().replace(/\/$/, '')
-  if (getConfiguredOrigins().has(cleaned)) return true
-  if (LOCAL_ORIGIN_RE.test(cleaned)) return true
-  if (process.env.ALLOW_VERCEL_PREVIEW_ORIGINS !== 'false' && VERCEL_ORIGIN_RE.test(cleaned)) {
-    return true
-  }
-  return false
-}
-
-function applyCorsHeaders(req, res) {
-  const origin = req.headers.origin
-  if (origin && isOriginAllowed(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin)
-    res.setHeader('Vary', 'Origin')
-    res.setHeader('Access-Control-Allow-Credentials', 'true')
-  }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Requested-With, Accept, x-api-key, x-inferxe-key',
-  )
-}
 
 function discoverPython() {
   const isWin = process.platform === 'win32'
@@ -151,7 +113,7 @@ function startPythonWorker(name, python, spec) {
   const env = {
     ...process.env,
     PYTHONPATH: [ROOT_DIR, BACKEND_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
-    INFERENCE_DEMO_MODE: process.env.INFERENCE_DEMO_MODE || 'true',
+    INFERENCE_DEMO_MODE: process.env.INFERENCE_DEMO_MODE || 'false', // production gateway: never simulate unless explicitly enabled
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
   }
@@ -278,8 +240,44 @@ const supabaseApiMiddleware = createSupabaseApiMiddleware()
 const mockSupabaseMiddleware =
   process.env.MOCK_SUPABASE_ENABLED === 'true' ? createMockSupabaseMiddleware() : (_req, _res, next) => next()
 
+function rateLimitStore() {
+  try {
+    return storeFromEnv(process.env, getSupabaseAdminClient)
+  } catch (err) {
+    console.warn('[rate-limit] RATE_LIMIT_STORE=supabase but no Supabase client; using in-process counters:', err?.message || 'error')
+    return createMemoryStore()
+  }
+}
+const rateLimiter = createRateLimiter({ store: rateLimitStore() })
+
+function routeApi(req, res, pathname) {
+  if (isInferenceRoute(pathname)) {
+    return proxyRequest(req, res, INFERENCE_PORT)
+  }
+
+  if (isNotificationsRoute(pathname)) {
+    return proxyRequest(req, res, NOTIFICATIONS_PORT)
+  }
+
+  mockSupabaseMiddleware(req, res, () => {
+    ssoMiddleware(req, res, () => {
+      customerMiddleware(req, res, () => {
+        adminMiddleware(req, res, () => {
+          supabaseApiMiddleware(req, res, () => {
+            res.statusCode = 404
+            res.setHeader('Content-Type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ ok: false, error: 'Not found' }))
+          })
+        })
+      })
+    })
+  })
+}
+
 const server = http.createServer((req, res) => {
   const pathname = (req.url || '/').split('?')[0].split('#')[0]
+  // Trusted client address (rateLimit.mjs) for in-process handlers: behind Render the socket is always the proxy.
+  req.inferxeClientIp = getClientIp(req)
 
   // Notebooks are opened as pages, never fetched cross-origin: no CORS headers, and OPTIONS goes to JupyterLab.
   if (isNotebookRoute(pathname)) {
@@ -334,27 +332,17 @@ const server = http.createServer((req, res) => {
     return
   }
 
-  if (isInferenceRoute(pathname)) {
-    return proxyRequest(req, res, INFERENCE_PORT)
-  }
-
-  if (isNotificationsRoute(pathname)) {
-    return proxyRequest(req, res, NOTIFICATIONS_PORT)
-  }
-
-  mockSupabaseMiddleware(req, res, () => {
-    ssoMiddleware(req, res, () => {
-      customerMiddleware(req, res, () => {
-        adminMiddleware(req, res, () => {
-          supabaseApiMiddleware(req, res, () => {
-            res.statusCode = 404
-            res.setHeader('Content-Type', 'application/json; charset=utf-8')
-            res.end(JSON.stringify({ ok: false, error: 'Not found' }))
-          })
-        })
-      })
-    })
-  })
+  rateLimiter.enforce(req, res, pathname).then(
+    (limited) => {
+      if (!limited) routeApi(req, res, pathname)
+    },
+    (err) => {
+      // The stores never reject (the shared one falls back to in-process counters), so this is a defect: log it
+      // and serve the request rather than turning a limiter bug into an outage.
+      console.error('[rate-limit] Limiter error; request not limited:', err?.message || 'error')
+      routeApi(req, res, pathname)
+    },
+  )
 })
 
 // WebSocket upgrades (JupyterLab kernels and terminals) are passed through to the inference service byte for

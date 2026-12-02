@@ -1,4 +1,5 @@
 import { getSession, ensureFreshSession, isJwtExpired, refreshCustomerSession, decodeJwt } from './authStore'
+import { sessionAuthHeaders } from './sessionAuth'
 import { NOTIFICATIONS_API_BASE } from './apiConfig'
 
 export type ActivityStatus = 'Online' | 'Active' | 'Inactive'
@@ -83,7 +84,7 @@ export async function fetchCustomerSummary(accountType?: 'all' | 'real' | 'test'
     Accept: 'application/json',
   }
   if (token) {
-    headers['Authorization'] = `Bearer ${token}`
+    Object.assign(headers, sessionAuthHeaders(token))
   }
 
   const query = accountType ? `?accountType=${accountType}` : ''
@@ -141,7 +142,7 @@ export async function fetchCustomers(params: {
     Accept: 'application/json',
   }
   if (token) {
-    headers['Authorization'] = `Bearer ${token}`
+    Object.assign(headers, sessionAuthHeaders(token))
   }
 
   const res = await fetch(`/api/admin/customers?${query.toString()}`, { headers })
@@ -161,7 +162,7 @@ export async function fetchCustomerDetails(customerId: string): Promise<Customer
     Accept: 'application/json',
   }
   if (token) {
-    headers['Authorization'] = `Bearer ${token}`
+    Object.assign(headers, sessionAuthHeaders(token))
   }
 
   const res = await fetch(`/api/admin/customers/${encodeURIComponent(customerId)}`, { headers })
@@ -183,7 +184,7 @@ export async function createDatabaseBackup(): Promise<DatabaseBackupResult> {
     Accept: 'application/json',
   }
   if (token) {
-    headers['Authorization'] = `Bearer ${token}`
+    Object.assign(headers, sessionAuthHeaders(token))
   }
 
   const res = await fetch('/api/admin/customers/backup', {
@@ -208,7 +209,7 @@ export async function exportCustomersCsv(accountType?: 'all' | 'real' | 'test'):
     Accept: 'text/csv',
   }
   if (token) {
-    headers['Authorization'] = `Bearer ${token}`
+    Object.assign(headers, sessionAuthHeaders(token))
   }
 
   const query = accountType ? `?accountType=${accountType}` : ''
@@ -243,7 +244,7 @@ export async function syncCognitoCustomers(): Promise<{
     Accept: 'application/json',
   }
   if (token) {
-    headers['Authorization'] = `Bearer ${token}`
+    Object.assign(headers, sessionAuthHeaders(token))
   }
 
   const res = await fetch('/api/admin/customers/sync', {
@@ -271,7 +272,7 @@ export async function restoreDatabaseBackup(
     Accept: 'application/json',
   }
   if (token) {
-    headers['Authorization'] = `Bearer ${token}`
+    Object.assign(headers, sessionAuthHeaders(token))
   }
 
   const res = await fetch('/api/admin/customers/restore', {
@@ -308,7 +309,7 @@ export async function recordCustomerActivity(data: {
       'Content-Type': 'application/json',
     }
     if (session?.token) {
-      headers['Authorization'] = `Bearer ${session.token}`
+      Object.assign(headers, sessionAuthHeaders(session.token))
     }
 
     const res = await fetch('/api/customer/activity', {
@@ -419,7 +420,7 @@ export async function sendCustomerHeartbeat(data?: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.token}`,
+        ...sessionAuthHeaders(session.token),
       },
       body: JSON.stringify(payload),
     })
@@ -432,7 +433,7 @@ export async function sendCustomerHeartbeat(data?: {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${refreshed.token}`,
+            ...sessionAuthHeaders(refreshed.token),
           },
           body: JSON.stringify(payload),
         })
@@ -461,7 +462,7 @@ export async function sendCustomerLogout(data?: {
       'Content-Type': 'application/json',
     }
     if (session?.token) {
-      headers['Authorization'] = `Bearer ${session.token}`
+      Object.assign(headers, sessionAuthHeaders(session.token))
     }
 
     let cognitoSub = data?.cognito_sub || (session?.user?.id?.startsWith('usr_') ? undefined : session?.user?.id)
@@ -545,7 +546,7 @@ async function adminJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (!token) throw new Error('Administrator sign-in is required.')
   const res = await fetch(url, {
     ...init,
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...init.headers },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...sessionAuthHeaders(token), ...init.headers },
   })
   const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
   if (!res.ok || !body) {

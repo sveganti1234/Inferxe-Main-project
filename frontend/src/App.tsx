@@ -89,7 +89,8 @@ function PageFallback() {
 export default function App() {
   const location = useLocation()
   const isDashboard = location.pathname.startsWith('/dashboard')
-  const isAuth = location.pathname === '/login' || location.pathname === '/signup' || location.pathname === '/forgot-password'
+  // /login/callback: Cognito hosted-UI return URL (Login finishes the sign-in from ?code=); an alias of /login
+  const isAuth = location.pathname === '/login' || location.pathname === '/login/callback' || location.pathname === '/signup' || location.pathname === '/forgot-password'
 
   if (isDashboard) {
     return (
@@ -253,6 +254,7 @@ export default function App() {
         <Suspense fallback={<PageFallback />}>
           <Routes location={location}>
             <Route path="/login" element={<Login />} />
+            <Route path="/login/callback" element={<Login />} />
             <Route path="/signup" element={<Login initialMode="signup" />} />
             <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
           </Routes>
@@ -300,6 +302,7 @@ export default function App() {
               <Route path="/developers" element={<Developers />} />
               <Route path="/roadmap" element={<Roadmap />} />
               <Route path="/login" element={<Login />} />
+              <Route path="/login/callback" element={<Login />} />
               <Route path="/signup" element={<Login initialMode="signup" />} />
               <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
               <Route path="*" element={<NotFound />} />

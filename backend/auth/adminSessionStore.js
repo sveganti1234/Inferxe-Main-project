@@ -1,6 +1,6 @@
 // @ts-nocheck
 import crypto from 'node:crypto'
-import { getSupabaseAdminClient } from '../lib/supabase.js'
+import { getSupabaseAdminClient, isNonLocalEnvironment } from '../lib/supabase.js'
 
 const ADMIN_SAFE_COLUMNS = 'id, email, role, is_active, session_version, created_at, updated_at, last_login'
 const ADMIN_SAFE_COLUMNS_LEGACY = 'id, email, is_active, session_version, created_at, updated_at, last_login'
@@ -184,7 +184,7 @@ let devAdminPasswordHash = null
 export function isAdminDevFallbackEnabled() {
   return (
     String(process.env.ADMIN_DEV_FALLBACK || '').trim().toLowerCase() === 'true' &&
-    process.env.NODE_ENV !== 'production' &&
+    !isNonLocalEnvironment() &&  // any production/staging marker, not only NODE_ENV
     Boolean(String(process.env.ADMIN_PASSWORD || '').trim())
   )
 }

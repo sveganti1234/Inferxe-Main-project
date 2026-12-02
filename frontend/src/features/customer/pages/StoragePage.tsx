@@ -27,11 +27,13 @@ import {
 import { usePageMeta } from '../../../lib/hooks'
 import { CustomerApiError } from '../data/http'
 import {
+  DIRECT_UPLOAD_MAX_BYTES,
   createStorageFolder,
   deleteStorageItem,
   fetchStorageFiles,
   getStorageFileDownloadUrl,
   uploadStorageFile,
+  uploadStorageFileViaSignedUrl,
 } from '../data/serviceClients'
 import type { StorageUsage, WorkspaceFile } from '../data/types'
 import { getSection } from '../navigation'
@@ -248,27 +250,32 @@ export default function StoragePage() {
     }
 
     setUploading(true)
-    setUploadProgressText('Reading file into memory...')
 
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => {
-          const result = reader.result as string
-          const base64 = result.split(',')[1] || ''
-          resolve(base64)
-        }
-        reader.onerror = () => reject(new Error('Failed to read file contents.'))
-        reader.readAsDataURL(selectedFile)
-      })
+      if (selectedFile.size > DIRECT_UPLOAD_MAX_BYTES) {
+        setUploadProgressText('Uploading to secure workspace storage...')
+        await uploadStorageFileViaSignedUrl(currentFolder, selectedFile)
+      } else {
+        setUploadProgressText('Reading file into memory...')
+        const base64Data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => {
+            const result = reader.result as string
+            const base64 = result.split(',')[1] || ''
+            resolve(base64)
+          }
+          reader.onerror = () => reject(new Error('Failed to read file contents.'))
+          reader.readAsDataURL(selectedFile)
+        })
 
-      setUploadProgressText('Uploading to secure workspace storage...')
-      await uploadStorageFile(
-        currentFolder,
-        selectedFile.name,
-        base64Data,
-        selectedFile.type || 'application/octet-stream'
-      )
+        setUploadProgressText('Uploading to secure workspace storage...')
+        await uploadStorageFile(
+          currentFolder,
+          selectedFile.name,
+          base64Data,
+          selectedFile.type || 'application/octet-stream'
+        )
+      }
 
       setUploadOpen(false)
       setSelectedFile(null)

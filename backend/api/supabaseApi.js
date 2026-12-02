@@ -368,7 +368,7 @@ async function verifyAdminRequest(req, requiredPermission) {
     verification = await verifyAdminSession(token, secret, {
       allowedRoles: ['admin', 'superadmin'],
       requiredPermission,
-      ipAddress: req.socket?.remoteAddress || 'unknown',
+      ipAddress: req.inferxeClientIp || req.socket?.remoteAddress || 'unknown',
       userAgent: req.headers['user-agent'] || '',
       path: req.url || '',
       method: req.method || 'GET',
@@ -495,6 +495,40 @@ async function calculateCustomerStorageUsage(supabase, userId) {
     total_files: totalFiles,
     quota_percent: quotaPercent,
   }
+}
+
+/**
+ * Bytes this customer stores across the customer buckets, as recorded by Supabase Storage itself (migration 016,
+ * public.customer_storage_used_bytes): never a client-reported size, and objects uploaded through a signed URL count
+ * whether or not they were registered. Fails closed (503) when the measurement is unavailable.
+ */
+async function trustedStorageUsedBytes(supabase, userId) {
+  let result
+  try {
+    result = await supabase.rpc('customer_storage_used_bytes', { p_user_id: userId })
+  } catch {
+    result = { error: true }
+  }
+  const used = Number(result?.data)
+  if (result?.error || result?.data === null || result?.data === undefined || !Number.isSafeInteger(used) || used < 0) {
+    const error = new Error('Storage usage cannot be verified right now. Please try again later.')
+    error.statusCode = 503
+    throw error
+  }
+  return used
+}
+
+// shortcut: per-process lock, correct while Render runs one instance; before scaling out, serialize with a Postgres
+// advisory lock (pg_advisory_xact_lock on the user id) inside an RPC instead.
+const customerStorageLocks = new Map()
+/** Run one customer's quota check and write one at a time, so parallel requests cannot each pass the same check. */
+function withCustomerStorageLock(userId, task) {
+  const previous = customerStorageLocks.get(userId) || Promise.resolve()
+  const run = previous.then(task)
+  const tail = run.catch(() => {})
+  customerStorageLocks.set(userId, tail)
+  tail.then(() => { if (customerStorageLocks.get(userId) === tail) customerStorageLocks.delete(userId) })
+  return run
 }
 
 function validateStoragePath(path, userId) {
@@ -1232,13 +1266,24 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         return sendJson(res, 400, { ok: false, error: 'File size exceeds maximum upload limit of 500 MB.' })
       }
 
+      return await withCustomerStorageLock(claims.sub, async () => {
       const usage = await calculateCustomerStorageUsage(supabase, claims.sub)
-      if (usage.used_bytes + buffer.length > usage.total_bytes) {
-        return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })
-      }
-
       const fullPath = folderPath === '/' ? `/${name}` : `${folderPath}/${name}`
       const storagePath = `${claims.sub}${fullPath}`
+      // Re-uploading a file replaces it: its current size is freed, not counted twice.
+      const replaced = await supabase
+        .from('customer_workspace_files')
+        .select('size_bytes')
+        .eq('user_id', claims.sub)
+        .eq('folder_path', folderPath)
+        .eq('name', name)
+        .eq('is_folder', false)
+        .maybeSingle()
+      if (replaced.error) throw replaced.error
+      const replacedBytes = Math.max(0, Number(replaced.data?.size_bytes) || 0)
+      if (usage.used_bytes - replacedBytes + buffer.length > usage.total_bytes) {
+        return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })
+      }
 
       const storage = supabase.storage.from('workspace-files')
       const uploadRes = await storage.upload(storagePath, buffer, {
@@ -1269,13 +1314,13 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
       if (upsertRes.error) throw upsertRes.error
       return sendJson(res, 201, { ok: true, item: upsertRes.data })
+      })
     }
 
     if (path === '/api/customer/storage/register-file' && req.method === 'POST') {
       const body = await readCustomerJsonBody(req)
       const folderPath = sanitizeFolderPath(body.folder_path || '/')
       const name = sanitizeStorageFileName(body.name)
-      const sizeBytes = Number(body.size_bytes) || 0
       const mimeType = (typeof body.mime_type === 'string' && body.mime_type.trim()) || 'application/octet-stream'
       const storagePath = typeof body.storage_path === 'string' ? body.storage_path.trim() : ''
 
@@ -1287,9 +1332,27 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         return sendJson(res, 403, { ok: false, error: 'Unauthorized storage path.' })
       }
 
-      const usage = await calculateCustomerStorageUsage(supabase, claims.sub)
-      if (usage.used_bytes + sizeBytes > usage.total_bytes) {
-        return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })
+      return await withCustomerStorageLock(claims.sub, async () => {
+      // The size is what Supabase Storage recorded for the uploaded object; any client-sent size_bytes is ignored.
+      const storage = supabase.storage.from('workspace-files')
+      const info = await storage.info(storagePath)
+      if (info.error || !info.data) {
+        return sendJson(res, 404, { ok: false, error: 'The uploaded file was not found in storage.' })
+      }
+      const sizeBytes = Number(info.data.size)
+      if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
+        return sendJson(res, 503, { ok: false, error: 'Storage usage cannot be verified right now. Please try again later.' })
+      }
+      const discard = async (status, error) => {
+        await storage.remove([storagePath]).catch(() => {})
+        return sendJson(res, status, { ok: false, error })
+      }
+      if (sizeBytes > MAX_SINGLE_UPLOAD_BYTES) {
+        return discard(413, 'File size exceeds maximum upload limit of 500 MB.')
+      }
+      // Measured from storage, so it already includes this object and anything uploaded but never registered.
+      if ((await trustedStorageUsedBytes(supabase, claims.sub)) > DEFAULT_STORAGE_QUOTA_BYTES) {
+        return discard(400, 'Storage quota exceeded. Your current quota is 10 GB.')
       }
 
       const fullPath = folderPath === '/' ? `/${name}` : `${folderPath}/${name}`
@@ -1316,6 +1379,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
       if (upsertRes.error) throw upsertRes.error
       return sendJson(res, 201, { ok: true, item: upsertRes.data })
+      })
     }
 
     if (path.startsWith('/api/customer/storage/files/') && path.endsWith('/download') && req.method === 'GET') {
@@ -1376,14 +1440,17 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
       if (item.is_folder) {
         // Collect descendants
+        // Matched here, not in a PostgREST filter: a folder name can contain `_`/`%` (LIKE wildcards: deleting "a_b"
+        // also deleted "axb/") or `,` (an extra filter clause).
         const descendantsResult = await supabase
           .from('customer_workspace_files')
-          .select('id, storage_path, is_folder')
+          .select('id, path, storage_path, is_folder')
           .eq('user_id', claims.sub)
-          .or(`path.eq.${item.path},path.like.${item.path}/%`)
 
         if (descendantsResult.error) throw descendantsResult.error
-        const allItems = descendantsResult.data || []
+        const allItems = (descendantsResult.data || []).filter(
+          (i) => typeof i.path === 'string' && (i.path === item.path || i.path.startsWith(`${item.path}/`)),
+        )
         const storagePathsToDelete = allItems
           .filter((i) => !i.is_folder && i.storage_path)
           .map((i) => i.storage_path)
@@ -1434,7 +1501,15 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
     if (path === '/api/customer/storage/signed-url' && req.method === 'POST') {
       const body = await readCustomerJsonBody(req)
-      const { bucket, path: objectPath, action } = body
+      const { bucket, action } = body
+      let objectPath = body.path
+      if (action === 'upload' && bucket === 'workspace-files' && objectPath === undefined) {
+        // Workspace uploads name the file; the server places it under the caller's own prefix, exactly where
+        // /api/customer/storage/upload would, and returns that path for register-file.
+        const folderPath = sanitizeFolderPath(body.folder_path || '/')
+        const name = sanitizeStorageFileName(body.name)
+        objectPath = folderPath !== null && name ? `${claims.sub}${folderPath === '/' ? '' : folderPath}/${name}` : ''
+      }
       if (
         typeof bucket !== 'string' ||
         !STORAGE_BUCKETS.has(bucket) ||
@@ -1444,9 +1519,24 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         return sendJson(res, 400, { ok: false, error: 'Invalid or unauthorized storage request.' })
       }
 
+      if (action === 'upload') {
+        // A signed upload URL cannot carry a size limit (Storage enforces only the bucket's file_size_limit, set by
+        // migration 016), so the declared size is checked here and the quota against Storage's own usage figure.
+        const declared = Number(body.size_bytes)
+        if (!Number.isSafeInteger(declared) || declared <= 0) {
+          return sendJson(res, 400, { ok: false, error: 'size_bytes (the file size in bytes) is required for uploads.' })
+        }
+        if (declared > MAX_SINGLE_UPLOAD_BYTES) {
+          return sendJson(res, 413, { ok: false, error: 'File size exceeds maximum upload limit of 500 MB.' })
+        }
+        if ((await trustedStorageUsedBytes(supabase, claims.sub)) + declared > DEFAULT_STORAGE_QUOTA_BYTES) {
+          return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })
+        }
+      }
+
       const storage = supabase.storage.from(bucket)
       const result = action === 'upload'
-        ? await storage.createSignedUploadUrl(objectPath)
+        ? await storage.createSignedUploadUrl(objectPath, { upsert: true }) // re-uploading replaces, as direct uploads do
         : await storage.createSignedUrl(objectPath, 60)
       if (result.error) throw result.error
       return sendJson(res, 200, {

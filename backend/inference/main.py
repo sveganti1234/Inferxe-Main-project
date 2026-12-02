@@ -14,7 +14,7 @@ import asyncio
 from pathlib import Path
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
@@ -40,6 +40,7 @@ from inference.database import (
 from inference.routes import router, _close_health_http_client
 from gpu_health.routes import router as gpu_health_router
 from inference.notebook_proxy import router as notebook_proxy_router
+from inference.admin_auth import require_admin_session
 
 # Configure logging
 logging.basicConfig(
@@ -141,11 +142,11 @@ def _get_cors_origins() -> list[str]:
     return origins
 
 
-# CORS configuration
+# CORS configuration: explicit origins only (no *.vercel.app pattern: anyone can deploy there). On Render the
+# gateway replaces these headers with its own allowlist (backend/scripts/corsPolicy.mjs).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_get_cors_origins(),
-    allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -154,7 +155,7 @@ app.add_middleware(
 # Mount inference endpoints
 app.include_router(router)
 # Mount GPU Health Check Engine endpoints
-app.include_router(gpu_health_router)
+app.include_router(gpu_health_router, dependencies=[Depends(require_admin_session)])  # admin/superadmin only: checks run on the host GPU and write fleet history
 # Mount the notebook proxy (/nb/<notebook id>/... -> the notebook's JupyterLab)
 app.include_router(notebook_proxy_router)
 

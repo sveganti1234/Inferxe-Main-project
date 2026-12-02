@@ -6,6 +6,7 @@
  */
 
 import { getSession } from './authStore'
+import { sessionAuthHeaders } from './sessionAuth'
 import { NOTIFICATIONS_API_BASE } from './apiConfig'
 import { formatRelativeTime } from './adminAccountStore'
 
@@ -56,7 +57,7 @@ function getAdminAuthHeaders(): HeadersInit {
   return {
     'Content-Type': 'application/json',
     Accept: 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...sessionAuthHeaders(token),
   }
 }
 

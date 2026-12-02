@@ -7,6 +7,7 @@
  */
 
 import { getSession } from './authStore'
+import { sessionAuthHeaders } from './sessionAuth'
 
 function cleanBaseUrl(raw?: string): string {
   return (raw || '').trim().replace(/\/$/, '')
@@ -45,7 +46,7 @@ export function getAuthHeaders(): HeadersInit {
   return {
     'Content-Type': 'application/json',
     Accept: 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...sessionAuthHeaders(token),
   }
 }
 

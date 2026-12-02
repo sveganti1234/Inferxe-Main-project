@@ -5,6 +5,7 @@
  */
 
 import './support/networkGuard.mjs'  // test isolation guard: must stay the first import (tests/testSafety.test.mjs checks)
+import { sessionTokenFromSetCookie } from './support/adminSessionCookie.mjs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { Readable } from 'node:stream'
@@ -193,7 +194,7 @@ async function callMiddleware(middleware, path, { method = 'GET', token, body } 
       setHeader(k, v) { headers.set(String(k).toLowerCase(), v) },
       end(chunk = '') {
         rawBody += String(chunk || '')
-        resolve({ status: res.statusCode, data: rawBody ? JSON.parse(rawBody) : {} })
+        resolve({ status: res.statusCode, data: rawBody ? JSON.parse(rawBody) : {}, sessionToken: sessionTokenFromSetCookie(headers.get('set-cookie')) })
       },
     }
     Promise.resolve(
@@ -232,13 +233,13 @@ test('Superadmin API endpoints enforce 403 for standard admin and 200 for supera
     '/api/superadmin/telemetry',
     '/api/superadmin/keys',
   ]) {
-    const res = await callMiddleware(middleware, path, { token: devLogin.data.token })
+    const res = await callMiddleware(middleware, path, { token: devLogin.sessionToken })
     assert.equal(res.status, 403, `Expected 403 for normal admin on ${path}`)
   }
 
   // Superadmin can access superadmin endpoints
   const adminsRes = await callMiddleware(middleware, '/api/superadmin/admins', {
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
   })
   assert.equal(adminsRes.status, 200)
   assert.equal(adminsRes.data.ok, true)
@@ -266,7 +267,7 @@ test('Account creation strictly enforces role "admin", rejects unauthorized role
   // 1. Attempting to create an account with role 'superadmin' is strictly blocked (403)
   const rogueSuper = await callMiddleware(middleware, '/api/superadmin/admins', {
     method: 'POST',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { email: 'rogue.super@inferxe.com', password: 'RogueAdmin#2026!Pass', role: 'superadmin' },
   })
   assert.equal(rogueSuper.status, 403)
@@ -276,7 +277,7 @@ test('Account creation strictly enforces role "admin", rejects unauthorized role
   for (const invalidRole of ['finance', 'support', 'operations', 'developer', 'cluster_operator']) {
     const invalidRes = await callMiddleware(middleware, '/api/superadmin/admins', {
       method: 'POST',
-      token: superLogin.data.token,
+      token: superLogin.sessionToken,
       body: { email: `${invalidRole}@inferxe.com`, password: 'StrongRole#2026!Pass', role: invalidRole },
     })
     assert.equal(invalidRes.status, 403, `Expected 403 for role "${invalidRole}"`)
@@ -292,7 +293,7 @@ test('Account creation strictly enforces role "admin", rejects unauthorized role
   // 4. Valid creation with role='admin' succeeds (201)
   const validAdmin = await callMiddleware(middleware, '/api/superadmin/admins', {
     method: 'POST',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { email: 'valid.new.admin@inferxe.com', password: 'ValidAdmin#2026!Pass', role: 'admin' },
   })
   assert.equal(validAdmin.status, 201)
@@ -317,7 +318,7 @@ test('Admin account update prevents role tampering, escalation, and Super Admin 
   // 1. Attempting to elevate standard admin to superadmin via PATCH is blocked (403)
   const escalateRes = await callMiddleware(middleware, `/api/superadmin/admins/${DEV_ADMIN_ID}`, {
     method: 'PATCH',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { role: 'superadmin' },
   })
   assert.equal(escalateRes.status, 403)
@@ -326,7 +327,7 @@ test('Admin account update prevents role tampering, escalation, and Super Admin 
   // 2. Attempting to set an invalid role via PATCH is blocked (403)
   const invalidRolePatch = await callMiddleware(middleware, `/api/superadmin/admins/${DEV_ADMIN_ID}`, {
     method: 'PATCH',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { role: 'billing_admin' },
   })
   assert.equal(invalidRolePatch.status, 403)
@@ -335,7 +336,7 @@ test('Admin account update prevents role tampering, escalation, and Super Admin 
   // 3. Super Admin account is protected against modification (403)
   const modifySuperRes = await callMiddleware(middleware, `/api/superadmin/admins/${SUPERADMIN_ID}`, {
     method: 'PATCH',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { email: 'hacked.super@inferxe.com' },
   })
   assert.equal(modifySuperRes.status, 403)
@@ -344,7 +345,7 @@ test('Admin account update prevents role tampering, escalation, and Super Admin 
   // 4. Super Admin account is protected against deletion (403)
   const deleteSuperRes = await callMiddleware(middleware, `/api/superadmin/admins/${SUPERADMIN_ID}`, {
     method: 'DELETE',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
   })
   assert.equal(deleteSuperRes.status, 403)
   assert.equal(deleteSuperRes.data.code, 'SUPERADMIN_PROTECTED')
@@ -368,7 +369,7 @@ test('Standard Admin cannot self-promote, modify other accounts, or delete accou
   // Standard admin cannot POST to create admins
   const createAttempt = await callMiddleware(middleware, '/api/superadmin/admins', {
     method: 'POST',
-    token: devLogin.data.token,
+    token: devLogin.sessionToken,
     body: { email: 'another@inferxe.com', password: 'Another#2026!Pass' },
   })
   assert.equal(createAttempt.status, 403)
@@ -376,7 +377,7 @@ test('Standard Admin cannot self-promote, modify other accounts, or delete accou
   // Standard admin cannot PATCH another admin or themselves via superadmin API
   const patchAttempt = await callMiddleware(middleware, `/api/superadmin/admins/${DEV_ADMIN_ID}`, {
     method: 'PATCH',
-    token: devLogin.data.token,
+    token: devLogin.sessionToken,
     body: { role: 'superadmin' },
   })
   assert.equal(patchAttempt.status, 403)
@@ -384,7 +385,7 @@ test('Standard Admin cannot self-promote, modify other accounts, or delete accou
   // Standard admin cannot DELETE accounts
   const deleteAttempt = await callMiddleware(middleware, `/api/superadmin/admins/${DEV_ADMIN_ID}`, {
     method: 'DELETE',
-    token: devLogin.data.token,
+    token: devLogin.sessionToken,
   })
   assert.equal(deleteAttempt.status, 403)
 })
@@ -468,7 +469,7 @@ test('Session invalidation occurs on account deactivation and deletion', async (
     body: { email: DEV_ADMIN_EMAIL, password: DEV_ADMIN_PASS },
   })
   assert.equal(devLogin.status, 200)
-  const devToken = devLogin.data.token
+  const devToken = devLogin.sessionToken
 
   // 3. Verify session is initially valid (200)
   const initialVerify = await callMiddleware(middleware, '/api/admin/verify', {
@@ -481,7 +482,7 @@ test('Session invalidation occurs on account deactivation and deletion', async (
   // 4. Super Admin deactivates Dev Admin account
   const deactivateRes = await callMiddleware(middleware, `/api/superadmin/admins/${DEV_ADMIN_ID}/status`, {
     method: 'PATCH',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { is_active: false, reason: 'Security deactivation' },
   })
   assert.equal(deactivateRes.status, 200)
@@ -504,7 +505,7 @@ test('Session invalidation occurs on account deactivation and deletion', async (
   // 7. Reactivation does not revive old sessions
   const reactivateRes = await callMiddleware(middleware, `/api/superadmin/admins/${DEV_ADMIN_ID}/status`, {
     method: 'PATCH',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { is_active: true, reason: 'Reactivated after review' },
   })
   assert.equal(reactivateRes.status, 200)
@@ -522,12 +523,12 @@ test('Session invalidation occurs on account deactivation and deletion', async (
     body: { email: DEV_ADMIN_EMAIL, password: DEV_ADMIN_PASS },
   })
   assert.equal(freshLogin.status, 200)
-  const freshToken = freshLogin.data.token
+  const freshToken = freshLogin.sessionToken
 
   // 8. Super Admin deletes the admin account
   const deleteRes = await callMiddleware(middleware, `/api/superadmin/admins/${DEV_ADMIN_ID}`, {
     method: 'DELETE',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
   })
   assert.equal(deleteRes.status, 200)
   assert.equal(deleteRes.data.ok, true)
@@ -579,7 +580,7 @@ test('Permission Management: Canonical permission inspection and route enforceme
   // 3. GET /api/admin/permissions for Super Admin
   const superPermsRes = await callMiddleware(middleware, '/api/admin/permissions', {
     method: 'GET',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
   })
   assert.equal(superPermsRes.status, 200)
   assert.equal(superPermsRes.data.ok, true)
@@ -590,7 +591,7 @@ test('Permission Management: Canonical permission inspection and route enforceme
   // 4. GET /api/admin/permissions for Dev Admin
   const devPermsRes = await callMiddleware(middleware, '/api/admin/permissions', {
     method: 'GET',
-    token: devLogin.data.token,
+    token: devLogin.sessionToken,
   })
   assert.equal(devPermsRes.status, 200)
   assert.equal(devPermsRes.data.ok, true)
@@ -600,7 +601,7 @@ test('Permission Management: Canonical permission inspection and route enforceme
   // 5. Dev Admin can access permitted operational route (users:view)
   const devSummaryRes = await callMiddleware(middleware, '/api/admin/customers/summary', {
     method: 'GET',
-    token: devLogin.data.token,
+    token: devLogin.sessionToken,
   })
   // Summary route attempts to query Supabase or returns customer summary
   assert.ok(devSummaryRes.status === 200 || devSummaryRes.status === 500) // 200 or SQLite/Supabase query, not 401/403
@@ -608,7 +609,7 @@ test('Permission Management: Canonical permission inspection and route enforceme
   // 6. Dev Admin blocked from superadmin route (admin:accounts:view) with 403 PERMISSION_DENIED
   const blockedAdminRes = await callMiddleware(middleware, '/api/superadmin/admins', {
     method: 'GET',
-    token: devLogin.data.token,
+    token: devLogin.sessionToken,
   })
   assert.equal(blockedAdminRes.status, 403)
   assert.equal(blockedAdminRes.data.code, 'PERMISSION_DENIED')
@@ -643,7 +644,7 @@ test('Priority 5 - Activity Monitoring: Event tracking, KPI statistics, filterin
     headers: { 'user-agent': 'TestSuperAdminAgent/1.0' },
   })
   assert.equal(superLogin.status, 200)
-  const superToken = superLogin.data.token
+  const superToken = superLogin.sessionToken
 
   const devLogin = await callMiddleware(middleware, '/api/admin/login', {
     method: 'POST',
@@ -651,7 +652,7 @@ test('Priority 5 - Activity Monitoring: Event tracking, KPI statistics, filterin
     headers: { 'user-agent': 'TestDevAdminAgent/2.0' },
   })
   assert.equal(devLogin.status, 200)
-  const devToken = devLogin.data.token
+  const devToken = devLogin.sessionToken
 
   // 2. Unauthenticated and Dev Admin access to Activity and Sessions endpoints
   const unauthActRes = await callMiddleware(middleware, '/api/superadmin/activity', { method: 'GET' })
@@ -784,7 +785,7 @@ test('Priority 6 - Audit Logs: Access control, search, filtering, sorting, pagin
     headers: { 'user-agent': 'AuditTestSuperAgent/1.0' },
   })
   assert.equal(superLogin.status, 200)
-  const superToken = superLogin.data.token
+  const superToken = superLogin.sessionToken
 
   const devLogin = await callMiddleware(middleware, '/api/admin/login', {
     method: 'POST',
@@ -792,7 +793,7 @@ test('Priority 6 - Audit Logs: Access control, search, filtering, sorting, pagin
     headers: { 'user-agent': 'AuditTestDevAgent/2.0' },
   })
   assert.equal(devLogin.status, 200)
-  const devToken = devLogin.data.token
+  const devToken = devLogin.sessionToken
 
   // 2. Unauthenticated access receives HTTP 401
   const unauthAuditRes = await callMiddleware(middleware, '/api/superadmin/audit-logs', { method: 'GET' })
@@ -910,14 +911,14 @@ test('Priority 7 - Super Admin Dashboard Overview: Live Supabase statistics, rol
     body: { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASS },
   })
   assert.equal(superLogin.status, 200)
-  const superToken = superLogin.data.token
+  const superToken = superLogin.sessionToken
 
   const devLogin = await callMiddleware(middleware, '/api/admin/login', {
     method: 'POST',
     body: { email: DEV_ADMIN_EMAIL, password: DEV_ADMIN_PASS },
   })
   assert.equal(devLogin.status, 200)
-  const devToken = devLogin.data.token
+  const devToken = devLogin.sessionToken
 
   // 2. Unauthenticated request to /api/superadmin/dashboard/overview receives HTTP 401
   const unauthRes = await callMiddleware(middleware, '/api/superadmin/dashboard/overview', { method: 'GET' })

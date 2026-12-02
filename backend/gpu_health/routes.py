@@ -118,7 +118,7 @@ async def get_gpu_health(gpu_id: str):
         logger.error(f"Failed to generate health report for '{gpu_id}': {exc}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Internal health check error: {str(exc)}",
+            detail="Internal health check error.",
         )
 
 
@@ -140,7 +140,7 @@ async def trigger_health_check(gpu_id: str, payload: Optional[RunCheckRequest] =
         logger.error(f"Error running health check on '{gpu_id}': {exc}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to execute health check: {str(exc)}",
+            detail="Failed to execute health check.",
         )
 
 
@@ -168,7 +168,7 @@ async def check_readiness(gpu_id: str, payload: ReadinessCheckRequest):
         logger.error(f"Error checking deployment readiness for '{gpu_id}': {exc}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to check deployment readiness: {str(exc)}",
+            detail="Failed to check deployment readiness.",
         )
 
 

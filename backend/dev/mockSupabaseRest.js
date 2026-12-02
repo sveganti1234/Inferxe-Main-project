@@ -1110,7 +1110,7 @@ export function createMockSupabaseMiddleware() {
         if (eqStatus) results = results.filter((k) => (k.status || '').toLowerCase() === eqStatus.toLowerCase())
         if (eqHash) results = results.filter((k) => (k.secret_hash || '').toLowerCase() === eqHash.toLowerCase())
         if (eqRevokedAt === 'is.null') results = results.filter((k) => k.revoked_at == null || k.revoked_at === '' || k.revoked_at === 'null')
-        if (results.length === 0 && (eqUserId || !eqId)) {
+        if (results.length === 0 && (eqUserId || !eqId) && !eqHash) { // a key lookup by hash returns exact matches only
           const defaultKeys = [
             {
               id: 'key-1',

@@ -43,11 +43,11 @@ def schema():
 def _make_users(prefix, n, with_profile):
     ids = [f"{prefix}_{uuid.uuid4().hex[:8]}" for _ in range(n)]
     for uid in ids:
-        _sql("INSERT INTO users (id, email, full_name, role, status, created_at) VALUES (%s, %s, %s, 'customer', 'active', now()::text)",
+        _sql("INSERT INTO users (id, email, full_name, role, status, created_at) VALUES (%s, %s, %s, 'customer', 'active', now())",
              (uid, f"{uid}@example.test", uid))
         if with_profile:
-            _sql("INSERT INTO profiles (user_id, email, created_at, updated_at) VALUES (%s, %s, now()::text, now()::text)",
-                 (uid, f"{uid}@example.test"))
+            _sql("INSERT INTO profiles (user_id, email, full_name, created_at, updated_at) VALUES (%s, %s, %s, now(), now())",
+                 (uid, f"{uid}@example.test", uid))
     return ids
 
 
@@ -196,7 +196,15 @@ def test_money_and_deployment_succeed_without_profile_when_fk_exists():
     try:
         ghost = _make_users("noprof", 1, with_profile=False)[0]
         known = _make_users("withprof", 1, with_profile=True)[0]
-        for uid in (ghost, known):
+        money_fk = _sql("SELECT 1 FROM pg_constraint WHERE conname = 'wallet_transactions_user_id_fkey'", fetch=True)
+        if money_fk:
+            # Production's schema (migrations 000+): wallet rows reference profiles too, so a profile-less account
+            # cannot hold money at all. The API refuses it first (403 in assert_profile_active); the database
+            # refuses it here, leaving no partial wallet behind.
+            with pytest.raises(psycopg2.IntegrityError):
+                NotificationService.process_wallet_recharge(ghost, 100, idempotency_key=f"r_{ghost}")
+            assert not _sql("SELECT 1 FROM wallets WHERE user_id = %s", (ghost,), fetch=True)
+        for uid in ((known,) if money_fk else (ghost, known)):
             r = NotificationService.process_wallet_recharge(uid, 100, idempotency_key=f"r_{uid}")
             assert r["status"] == "success" and r["new_balance"] == 100.0
             d = NotificationService.process_wallet_debit(uid, 40, idempotency_key=f"d_{uid}")
@@ -204,7 +212,7 @@ def test_money_and_deployment_succeed_without_profile_when_fk_exists():
             dep = NotificationService.process_deployment_status(user_id=uid, deployment_id=f"DEP-{uid}", new_status="Provisioning")
             assert dep["status"] == "success"
         bal = dict(_sql("SELECT user_id, balance FROM wallets WHERE user_id = ANY(%s)", ([ghost, known],), fetch=True))
-        assert float(bal[ghost]) == 60.0 and float(bal[known]) == 60.0
+        assert float(bal[known]) == 60.0 and (money_fk or float(bal[ghost]) == 60.0)
         notes = dict(_sql("SELECT user_id, COUNT(*) FROM notifications WHERE user_id = ANY(%s) GROUP BY user_id",
                           ([ghost, known],), fetch=True))
         assert ghost not in notes            # skipped, not failed
@@ -214,10 +222,10 @@ def test_money_and_deployment_succeed_without_profile_when_fk_exists():
 
 
 def test_mark_read_and_delete_keep_404_403_semantics_on_real_postgres():
-    owner, other = f"own_{uuid.uuid4().hex[:6]}", f"oth_{uuid.uuid4().hex[:6]}"
-    nid = f"notif_{uuid.uuid4().hex[:12]}"
+    owner, other = _make_users("own", 2, with_profile=True)  # production's notifications rows reference profiles
+    nid = str(uuid.uuid4())  # valid for the text ids of init_db and the uuid ids of the production schema
     _sql("INSERT INTO notifications (id,user_id,title,message,notification_type,is_read,metadata,created_at) "
-         "VALUES (%s,%s,'t','m','SYSTEM',FALSE,'{}',now()::text)", (nid, owner))
+         "VALUES (%s,%s,'t','m','SYSTEM',FALSE,'{}',now())", (nid, owner))
     with pytest.raises(PermissionError):
         NotificationService.mark_as_read(nid, other)
     with pytest.raises(PermissionError):
@@ -235,7 +243,7 @@ def test_deployment_lookup_exact_and_case_insensitive_with_ownership():
     owner = f"dl_{uuid.uuid4().hex[:6]}"
     dep = f"DEP-LIVE-{uuid.uuid4().hex[:6].upper()}"
     _sql("INSERT INTO gpu_deployments (id,user_id,name,model,gpu,vram,region,hourly_rate,status,created_at,updated_at) "
-         "VALUES (%s,%s,'d','m','NVIDIA L4','24 GB','Mumbai, IN',60,'Running',now()::text,now()::text)", (dep, owner))
+         "VALUES (%s,%s,'d','m','NVIDIA L4','24 GB','Mumbai, IN',60,'Running',now(),now())", (dep, owner))
     assert NotificationService.get_gpu_metrics(owner, dep)["instance_id"] in (dep, dep.lower(), dep.upper())
     NotificationService.get_gpu_metrics(owner, dep.lower())  # different case still found (fallback)
     with pytest.raises(PermissionError):

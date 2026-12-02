@@ -628,6 +628,7 @@ export async function triggerSuperAdminGovernanceNotification({
           ? { created_admin_id: targetAdminId, created_email: targetEmail }
           : { deleted_admin_id: targetAdminId, deleted_email: targetEmail }
       ),
+      signal: AbortSignal.timeout(3000), // awaited before the admin-create/delete response: never hang it
     })
     if (res.ok) {
       return true
@@ -648,31 +649,37 @@ export async function triggerSuperAdminGovernanceNotification({
       let superadmins = []
       const saQuery = await supabaseClient
         .from('admin_users')
-        .select('id')
+        .select('id, email')
         .eq('is_active', true)
         .eq('role', 'superadmin')
       if (saQuery?.data && Array.isArray(saQuery.data) && saQuery.data.length > 0) {
-        superadmins = saQuery.data.map((r) => r.id)
+        superadmins = saQuery.data
       } else if (actorAdmin?.id) {
-        superadmins = [actorAdmin.id]
+        superadmins = [{ id: actorAdmin.id, email: actorAdmin.email }]
       }
 
-      for (const saId of superadmins) {
-        // Ensure compatibility profile exists for FK 23503
-        await supabaseClient.from('profiles').upsert(
+      // Supabase query builders are thenables without .catch(): await them and check `error` instead
+      // (calling .catch() threw a TypeError, so this fallback never stored anything).
+      let saved = 0
+      for (const { id: saId, email: saEmail } of superadmins) {
+        // notifications.user_id references profiles: add a profile only when missing, never overwrite one
+        // (same rule as the notifications service's _ensure_admin_profile).
+        const { error: profileError } = await supabaseClient.from('profiles').upsert(
           {
             user_id: saId,
-            full_name: 'Admin',
-            email: actorAdmin?.email || 'admin@inferxe.com',
+            full_name: String(saEmail || 'admin').split('@')[0],
+            email: saEmail || `admin_${String(saId).slice(0, 8)}@inferxe.com`,
             role: 'admin',
             status: 'active',
-            auth_provider: 'admin_session',
+            auth_provider: 'admin',
+            created_at: nowIso,
             updated_at: nowIso,
           },
-          { onConflict: 'user_id' }
-        ).catch(() => {})
+          { onConflict: 'user_id', ignoreDuplicates: true }
+        )
+        if (profileError) console.warn('[admin-auth] governance notification: admin profile not ensured:', profileError.code || 'error')
 
-        await supabaseClient.from('notifications').insert({
+        const { error: notifyError } = await supabaseClient.from('notifications').insert({
           user_id: saId,
           title,
           message,
@@ -684,9 +691,11 @@ export async function triggerSuperAdminGovernanceNotification({
             actor_admin_id: actorAdmin?.id,
             target_admin_id: targetAdminId,
           },
-        }).catch(() => {})
+        })
+        if (notifyError) console.warn('[admin-auth] governance notification not stored:', notifyError.code || 'error')
+        else saved += 1
       }
-      return true
+      return saved > 0
     }
   } catch {
     // Non-blocking fallback
@@ -799,7 +808,7 @@ export function createAdminAuthMiddleware(config = {}) {
       return res.end()
     }
 
-    const clientIp = req.socket?.remoteAddress || 'unknown'
+    const clientIp = req.inferxeClientIp || req.socket?.remoteAddress || 'unknown' // gateway's trusted address on Render
 
     // ─────────────────────────────────────────────────────────
     // A. SUPERADMIN API ROUTES (/api/superadmin/*)
@@ -2137,7 +2146,7 @@ export function createAdminAuthMiddleware(config = {}) {
           ok: true,
           isAdmin: true,
           role: safeUser.role,
-          token,
+          // No token here: the session travels only in the HttpOnly cookie set above, out of reach of page scripts.
           user: safeUser,
           permissions,
           expiresAt: sessionRecord.expiresAtMs,

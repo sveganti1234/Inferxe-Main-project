@@ -367,6 +367,55 @@ export async function uploadStorageFile(
   return body.item
 }
 
+/**
+ * Files above this go straight to Storage through a signed upload URL: customer API bodies are capped at 16 KB, and a
+ * base64 JSON upload of anything larger is refused. Small files keep the direct path, which needs no migration.
+ */
+export const DIRECT_UPLOAD_MAX_BYTES = 8 * 1024
+
+/**
+ * Upload through a signed URL: the server checks the declared size against the quota and builds the object path under
+ * the customer's own prefix; the file goes to Storage directly (no Inferxe credentials are sent there); then
+ * register-file records it with the size Storage measured. If the Storage upload fails, nothing is registered.
+ */
+export async function uploadStorageFileViaSignedUrl(folderPath: string, file: File): Promise<WorkspaceFile> {
+  const name = file.name.trim()
+  if (!name) throw new CustomerApiError('bad_request', 'File name is required.')
+  if (!file.size) throw new CustomerApiError('bad_request', 'File content is empty.')
+
+  const signed = await customerRequest<{ ok?: boolean; signed_url?: string; path?: string }>('/api/customer/storage/signed-url', {
+    method: 'POST',
+    body: { bucket: 'workspace-files', action: 'upload', folder_path: folderPath, name, size_bytes: file.size },
+  })
+  if (!signed?.ok || !signed.signed_url || !signed.path) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+
+  const form = new FormData() // the body Supabase Storage expects for a signed upload (as storage-js sends it)
+  form.append('cacheControl', '3600')
+  form.append('', file)
+  let stored: Response
+  try {
+    stored = await fetch(signed.signed_url, { method: 'PUT', body: form, headers: { 'x-upsert': 'true' } })
+  } catch {
+    throw new CustomerApiError('network', 'The file could not be sent to storage. Please try again.')
+  }
+  if (!stored.ok) {
+    throw stored.status === 413
+      ? new CustomerApiError('bad_request', 'File exceeds the 500 MB upload limit.', 413)
+      : new CustomerApiError(kindForStatus(stored.status), 'Upload to storage failed. Please try again.', stored.status)
+  }
+
+  const body = await customerRequest<{ ok?: boolean; item?: WorkspaceFile }>('/api/customer/storage/register-file', {
+    method: 'POST',
+    body: { folder_path: folderPath, name, storage_path: signed.path, mime_type: file.type || 'application/octet-stream' },
+  })
+  if (!body?.ok || !body.item) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+  return body.item
+}
+
 export async function getStorageFileDownloadUrl(
   fileId: string,
 ): Promise<{ download_url: string; name: string; size_bytes?: number }> {
