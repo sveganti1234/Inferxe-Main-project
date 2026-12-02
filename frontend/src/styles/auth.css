@@ -1823,13 +1823,14 @@
   outline: none;
 }
 
-/* Glowing glass panel that condenses out of the particle splash, then hands over to the form's card. */
+/* Glass sheet that grows out of the pressed button on its way to the centre, then hands over to the card. */
 .auth-modal__sheet {
   position: absolute;
   inset: -14px;
   z-index: 0;
   border-radius: 24px;
   pointer-events: none;
+  transform-origin: center; /* AuthModal moves it from the pressed button to the centre */
   background:
     radial-gradient(120% 70% at 100% 50%, rgba(87, 230, 160, 0.14), transparent 60%),
     linear-gradient(165deg, #203b30 0%, #172b21 50%, #101b16 100%);
@@ -1841,6 +1842,19 @@
     0 0 0 1px rgba(87, 230, 160, 0.08),
     0 0 70px -12px rgba(87, 230, 160, 0.45),
     0 40px 80px -30px rgba(0, 0, 0, 0.85);
+}
+
+/* Bright mint leading edge on the side that travels toward the centre. */
+.auth-modal__sheet::before {
+  content: '';
+  position: absolute;
+  top: 12%;
+  bottom: 12%;
+  left: -1px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, transparent, #72e5aa 30%, #b9f5d6 50%, #72e5aa 70%, transparent);
+  box-shadow: 0 0 18px 2px rgba(87, 230, 160, 0.6);
 }
 
 .auth-modal__content {
@@ -2063,14 +2077,4 @@
   .auth-tilt > .auth-card::after {
     display: none;
   }
-}
-
-/* Canvas for the liquid-particle splash (drawn by liquidSplash.ts), between the dimmed page and the popup. */
-.auth-modal__splash {
-  position: fixed;
-  inset: 0;
-  z-index: 100499;
-  width: 100vw;
-  height: 100vh;
-  pointer-events: none;
 }
