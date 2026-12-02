@@ -23,6 +23,7 @@ const Contact = lazy(() => import('./pages/Contact'))
 const Legal = lazy(() => import('./pages/Legal'))
 const Developers = lazy(() => import('./pages/Developers'))
 const Roadmap = lazy(() => import('./pages/Roadmap'))
+const Docs = lazy(() => import('./pages/Docs'))
 const NotFound = lazy(() => import('./pages/NotFound'))
 
 // Dashboard pages — statically imported for instantaneous 0ms tab switching without suspension or skeleton flicker
@@ -323,6 +324,8 @@ export default function App() {
               <Route path="/terms" element={<Legal kind="terms" />} />
               <Route path="/developers" element={<Developers />} />
               <Route path="/roadmap" element={<Roadmap />} />
+              <Route path="/docs" element={<Docs />} />
+              <Route path="/docs/:slug" element={<Docs />} />
               <Route path="/login" element={<Login />} />
               <Route path="/signup" element={<Login initialMode="signup" />} />
               <Route path="/forgot-password" element={<Login initialMode="forgot" />} />

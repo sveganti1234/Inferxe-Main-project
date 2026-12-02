@@ -2,7 +2,9 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { stagger, useAnimate, usePresence, useReducedMotion } from 'framer-motion'
 import { X } from 'lucide-react'
-import { LiquidSplash } from './liquidSplash'
+
+// Smooth in-out, so the panel keeps growing the whole way to the centre instead of arriving full-size early.
+const EASE = [0.45, 0, 0.2, 1] as const
 
 // Where the visitor pressed the Sign in / Sign up button: the panel grows out of that spot.
 type Point = { x: number; y: number; w: number; h: number }
@@ -34,22 +36,31 @@ const REVEAL = '.auth-header, .auth-form > *, .otp-card-container > *, .auth-foo
 
 /**
  * Popup frame for sign-in / sign-up / password reset, shown over the public page the visitor was on.
- * Open: the page darkens and blurs, an emerald liquid-particle splash bursts from the button that was pressed,
- * flows in curved streams to the centre and dissolves into the panel's edges as the panel appears; then the form
- * fades in, staggered. Close: the panel dissolves back into particles that stream to the button and scatter.
- * Rendered inside <AnimatePresence>. Escape, the close button and a click on the backdrop all call onClose.
- * `contentKey` changes when the visitor switches between sign-in, sign-up and reset, which re-plays the form reveal.
+ * Open: the page darkens and blurs, a glass sheet grows out of the button that was pressed while moving to the centre,
+ * then the form fades in, staggered. Close plays it in reverse (rendered inside <AnimatePresence>).
+ * Escape, the close button and a click on the backdrop all call onClose. `contentKey` changes when the visitor
+ * switches between sign-in, sign-up and reset, which re-plays the form reveal inside the same popup.
  */
 export function AuthModal({ onClose, contentKey, children }: { onClose: () => void; contentKey: string; children: ReactNode }) {
   const [scope, animate] = useAnimate<HTMLDivElement>()
   const [isPresent, safeToRemove] = usePresence()
   const reduceMotion = useReducedMotion()
   const panelRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const splash = useRef<LiquidSplash | null>(null)
   const opened = useRef(false)
   const origin = useRef<Point | null>(null)
 
+  // Transform that puts the sheet (scaled down to about the button's size) over the origin point.
+  const collapsedAt = (o: Point) => {
+    const sheetEl = scope.current?.querySelector<HTMLElement>('.auth-modal__sheet')
+    if (!sheetEl) return { x: 0, y: 0, scaleX: 0.1, scaleY: 0.1 }
+    const s = centreOf(sheetEl)
+    return {
+      x: o.x - s.x,
+      y: o.y - s.y,
+      scaleX: Math.min(1, Math.max(o.w, 90) / s.w),
+      scaleY: Math.min(1, Math.max(o.h, 36) / s.h),
+    }
+  }
   const presentRef = useRef(isPresent)
   presentRef.current = isPresent
 
@@ -59,24 +70,12 @@ export function AuthModal({ onClose, contentKey, children }: { onClose: () => vo
   }
 
   const formItems = () => Array.from(scope.current?.querySelectorAll<HTMLElement>(REVEAL) ?? [])
-  const sheetRect = () => {
-    const r = scope.current?.querySelector('.auth-modal__sheet')?.getBoundingClientRect()
-    return r
-      ? { left: r.left, top: r.top, width: r.width, height: r.height }
-      : { left: innerWidth / 2 - 220, top: innerHeight / 2 - 260, width: 440, height: 520 }
-  }
-  const getSplash = () => {
-    if (!splash.current && canvasRef.current) splash.current = new LiquidSplash(canvasRef.current)
-    return splash.current
-  }
-  useEffect(() => () => splash.current?.stop(), [])
 
   // Open and close sequences.
   useEffect(() => {
     const backdrop = '.auth-modal__backdrop'
     const sheet = '.auth-modal__sheet'
     const content = '.auth-modal__content'
-    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
     if (isPresent) {
       if (reduceMotion) {
@@ -84,44 +83,41 @@ export function AuthModal({ onClose, contentKey, children }: { onClose: () => vo
         return
       }
       origin.current = openingOrigin()
+      const from = collapsedAt(origin.current)
       const items = formItems()
       const run = async () => {
-        animate(backdrop, { opacity: [0, 1] }, { duration: 0.25, ease: 'easeOut' })
-        const flow = getSplash()?.play('open', origin.current!, sheetRect()) ?? Promise.resolve()
-        // As the streams arrive and slow down, the panel condenses out of them at the centre.
-        await wait(720)
-        // Closed while opening: stop here, so this sequence cannot interrupt the closing one.
-        if (!presentRef.current) return
-        await animate(sheet, { opacity: [0, 1], scale: [0.965, 1] }, { duration: 0.5, ease: [0.22, 1, 0.36, 1] })
-        if (!presentRef.current) return
+        await Promise.all([
+          animate(backdrop, { opacity: [0, 1] }, { duration: 0.25, ease: 'easeOut' }),
+          animate(
+            sheet,
+            { opacity: [0.6, 1], x: [from.x, 0], y: [from.y, 0], scaleX: [from.scaleX, 1], scaleY: [from.scaleY, 1] },
+            { duration: 1, ease: EASE, delay: 0.08 },
+          ),
+        ])
         animate(content, { opacity: [0, 1] }, { duration: 0.3, ease: 'easeOut' })
         if (items.length) animate(items, { opacity: [0, 1], y: [10, 0] }, { duration: 0.3, ease: 'easeOut', delay: stagger(0.04) })
-        // The glowing sheet hands over to the form's own card: a last emerald border illumination.
-        await Promise.all([flow, animate(sheet, { opacity: 0 }, { duration: 0.5, ease: 'easeOut', delay: 0.15 })])
+        // The glass sheet hands over to the form's own card.
+        await animate(sheet, { opacity: 0 }, { duration: 0.35, ease: 'easeOut' })
         opened.current = true
       }
       void run()
       return
     }
 
-    // Closing: the panel dissolves into particles that stream back to the button and scatter.
+    // Closing: reverse.
     const run = async () => {
       if (reduceMotion) {
         await animate(`${backdrop}, ${content}`, { opacity: 0 }, { duration: 0.15 })
         safeToRemove?.()
         return
       }
-      splash.current?.stop() // a still-running opening splash
+      const to = collapsedAt(origin.current ?? openingOrigin())
       await Promise.all([
         animate(content, { opacity: 0, y: 6 }, { duration: 0.2, ease: 'easeIn' }),
         animate(sheet, { opacity: 1 }, { duration: 0.18 }),
       ])
-      const flow = getSplash()?.play('close', origin.current ?? openingOrigin(), sheetRect()) ?? Promise.resolve()
-      await Promise.all([
-        flow,
-        animate(sheet, { opacity: 0, scale: 0.97 }, { duration: 0.45, ease: 'easeIn', delay: 0.05 }),
-        animate(backdrop, { opacity: 0 }, { duration: 0.35, ease: 'easeIn', delay: 0.75 }),
-      ])
+      await animate(sheet, { ...to, opacity: 0.6 }, { duration: 0.75, ease: EASE })
+      await animate(backdrop, { opacity: 0 }, { duration: 0.25, ease: 'easeIn' })
       safeToRemove?.()
     }
     void run()
@@ -158,7 +154,6 @@ export function AuthModal({ onClose, contentKey, children }: { onClose: () => vo
   return createPortal(
     <div ref={scope} className="auth-modal-root">
       <div className="auth-modal__backdrop" style={{ opacity: 0 }} onMouseDown={requestClose} aria-hidden="true" />
-      <canvas ref={canvasRef} className="auth-modal__splash" aria-hidden="true" />
       <div
         className="auth-modal"
         onMouseDown={(e) => {

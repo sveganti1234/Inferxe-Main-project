@@ -46,6 +46,7 @@ export const NAV: NavItem[] = [
   },
   { label: 'Solutions', to: '/solutions' },
   { label: 'Pricing', to: '/pricing' },
+  { label: 'Docs', to: '/docs' },
   { label: 'Security', to: '/security' },
   {
     label: 'Company',
@@ -93,6 +94,7 @@ export const PAGE_INDEX = [
   { to: '/gpus', title: 'GPU catalogue', kw: 'nvidia l4 l40s h100 h200 b200 gb200 vram calculator' },
   { to: '/solutions', title: 'Solutions', kw: 'developers enterprises researchers use cases' },
   { to: '/pricing', title: 'Pricing', kw: 'cost estimator rates fee inr gpu hour' },
+  { to: '/docs', title: 'Docs', kw: 'documentation docs quick start guide api reference inference api keys ssh faq' },
   { to: '/security', title: 'Security & trust', kw: 'security privacy risk reliability monitoring' },
   { to: '/company', title: 'Company', kw: 'about automatrix moat market stack' },
   { to: '/contact', title: 'Contact & early access', kw: 'request access email partnership provider' },
