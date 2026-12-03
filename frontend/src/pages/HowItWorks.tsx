@@ -1,26 +1,26 @@
 import { CtaBand } from '../components/CtaBand'
-import { PageHero } from '../components/PageHero'
-import { RoutingDiagram } from '../components/visuals/RoutingDiagram'
+import { Lifecycle, StageStory, TraceCard } from '../components/platform/HowParts'
+import { PfAmbient, PfHero } from '../components/platform/PfHero'
 import { LinkButton } from '../components/ui/Button'
-import { Glass } from '../components/ui/Glass'
 import { Reveal } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
-import { PipelineSteps } from '../components/widgets/PipelineSteps'
 import { Simulator } from '../components/widgets/Simulator'
-import { LIFECYCLE } from '../data/content'
 import { usePageMeta } from '../lib/hooks'
+import '../styles/platform.css'
+import '../styles/product.css'
 
 export default function HowItWorks() {
-  usePageMeta('How it works', 'From workload to running GPU: describe, filter by compatibility, score and select, provision through an adapter, then run, observe and learn.')
+  usePageMeta(
+    'How it works',
+    'How Inferxe picks a GPU: describe the workload, filter out GPUs that cannot hold it, then rank the rest by cost or speed. Provisioning through provider adapters is coming next.',
+  )
   return (
-    <>
-      <PageHero
-        crumb="How it works"
-        eyebrow="How it works"
-        title={['From workload', 'to running GPU.']}
-        lead="Compatibility is deterministic, routing is scored, and providers sit behind adapters. Five stages turn a few requirements into a provisioned, observable inference endpoint."
-        image="/images/nodes.webp"
-        focus="center 40%"
+    <div className="pf-page">
+      <PfAmbient />
+      <PfHero
+        pill="How it works"
+        lines={['From your model', 'to the right GPU,', 'in five steps.']}
+        lead="You describe the model and what matters to you. Inferxe works out the memory it needs, drops every GPU that cannot hold it or breaks your rules, and ranks what is left. The first three steps work today. Provisioning through provider adapters comes next."
         actions={
           <>
             <LinkButton href="#simulator" size="lg" arrow>
@@ -31,40 +31,34 @@ export default function HowItWorks() {
             </LinkButton>
           </>
         }
-        aside={
-          <Glass className="pad" variant="deep">
-            <RoutingDiagram />
-          </Glass>
-        }
+        visual={<TraceCard />}
       />
 
       <section className="section">
         <div className="container">
           <SectionHead
-            center
-            eyebrow="Five stages"
-            title="Describe. Filter. Score. Provision. Learn."
-            lead="Each stage has one job — and a defined contract with the next."
+            eyebrow="Five steps"
+            title={
+              <>
+                Describe. Filter. Score. <span className="grad-text">Provision. Learn.</span>
+              </>
+            }
+            lead="Each step has one job and hands a clear result to the next. Scroll through them; each one shows whether it runs today or is still to come."
           />
-          <Reveal>
-            <Glass className="pad-l">
-              <PipelineSteps />
-            </Glass>
-          </Reveal>
+          <StageStory />
         </div>
       </section>
 
       <section className="section" id="simulator">
         <div className="container">
           <SectionHead
-            center
-            eyebrow="Interactive"
+            eyebrow="Try it"
             title={
               <>
                 Watch a placement <span className="grad-text">decision trace</span>.
               </>
             }
-            lead="Pick a workload and run it through the pipeline. Try “Too large” to see how a request that cannot fit is rejected cleanly — with no orphaned resources."
+            lead="Pick a workload and run it through the steps. Try “Too large” to see a request that cannot fit get turned down cleanly. Steps after the decision show the planned flow; no GPU is provisioned."
           />
           <Reveal>
             <Simulator />
@@ -75,37 +69,25 @@ export default function HowItWorks() {
       <section className="section">
         <div className="container">
           <SectionHead
-            center
-            eyebrow="Deployment lifecycle"
-            title="Explicit states. No orphaned GPUs."
-            lead="Every deployment is always in a known state, so retries never duplicate provisioning and failures never leave a resource running unseen."
+            eyebrow="Deployment lifecycle · coming with GPU deployments"
+            title={
+              <>
+                Explicit states. <span className="grad-text">No orphaned GPUs.</span>
+              </>
+            }
+            lead="When deployments go live, each one will always be in a known state, so a retry never provisions twice and a failure never leaves a GPU running unseen."
           />
           <Reveal>
-            <Glass className="pad-l">
-              <ol className="life">
-                {LIFECYCLE.map((s, i) => (
-                  <li key={s} style={{ ['--i' as string]: i }}>
-                    <span className={`life__state ${s === 'Running' ? 'is-run' : ''}`}>
-                      {s}
-                    </span>
-                    {i < LIFECYCLE.length - 1 && <span className="life__link" aria-hidden />}
-                  </li>
-                ))}
-              </ol>
-              <div className="life__fail">
-                <span className="chip chip--amber">
-                  Failed → cleanup → Terminated
-                </span>
-                <span className="dim">Provider errors, timeouts and partial deployments transition to a failed state, release resources and return a controlled error.</span>
-              </div>
-              <p className="dim life__cap">Simplified state machine, for illustration.</p>
-            </Glass>
+            <Lifecycle />
           </Reveal>
+          <p className="dim hw-life__cap">Simplified state machine, for illustration.</p>
         </div>
       </section>
 
-      <CtaBand />
-    </>
+      <CtaBand
+        title="See which GPU fits your model."
+        lead="Describe your model and what matters to you. Inferxe checks the fit and ranks the GPUs that can run it, with the reasons shown."
+      />
+    </div>
   )
 }
-

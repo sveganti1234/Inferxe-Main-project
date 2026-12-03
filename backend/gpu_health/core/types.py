@@ -64,7 +64,11 @@ class GpuDeviceInfo(BaseModel):
     total_vram_bytes: int = Field(..., description="Total installed physical VRAM in bytes")
     driver_version: Optional[str] = Field(default=None, description="Kernel or system driver version")
     runtime_version: Optional[str] = Field(default=None, description="Compute runtime version, e.g. 'CUDA 12.4', 'ROCm 6.0'")
+    compute_capability: Optional[str] = Field(default=None, description="Hardware compute capability version, e.g. '8.9', '9.0'")
     pci_bus_id: Optional[str] = Field(default=None, description="PCIe bus identifier, e.g. '0000:01:00.0'")
+    provider_id: Optional[str] = Field(default=None, description="Optional marketplace provider identifier, e.g. 'provider-yotta'")
+    listing_id: Optional[str] = Field(default=None, description="Optional database or marketplace listing ID bound to this GPU")
+    hardware_uuid: Optional[str] = Field(default=None, description="Unique physical GPU UUID reported by driver/hardware")
     capabilities: List[MetricCapability] = Field(
         default_factory=list,
         description="Declared monitoring capabilities available for this device"
@@ -128,6 +132,7 @@ class HealthReport(BaseModel):
     health_score: Optional[float] = Field(default=None, description="Normalized health score 0.0-100.0 (None if insufficient metrics)")
     availability_status: AvailabilityStatus = Field(default=AvailabilityStatus.AVAILABLE, description="Workload allocation state")
     is_deployment_ready: bool = Field(default=True, description="Generic readiness flag (healthy and not busy/failing)")
+    source: str = Field(default="hardware", description="Telemetry origin: 'hardware' or 'mock'")
     individual_checks: List[CheckResult] = Field(default_factory=list, description="Detailed outcomes of every executed check")
     supported_metrics: List[str] = Field(default_factory=list, description="Names of metrics supported and inspected")
     unsupported_metrics: List[str] = Field(default_factory=list, description="Names of metrics unsupported by hardware/driver")
@@ -135,6 +140,8 @@ class HealthReport(BaseModel):
     recommendations: List[str] = Field(default_factory=list, description="Actionable maintenance or scheduling recommendations")
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     execution_duration_ms: float = Field(default=0.0, description="Total execution duration of the health check cycle in ms")
+    persisted: Optional[bool] = Field(default=None, description="True if persisted to DB, False if persistence failed, None if not requested")
+    persistence_error: Optional[str] = Field(default=None, description="Sanitized error message if DB persistence failed")
 
 
 class DeploymentRequirement(BaseModel):
@@ -143,6 +150,7 @@ class DeploymentRequirement(BaseModel):
 
     required_vram_bytes: int = Field(..., description="Minimum free VRAM required in bytes")
     required_runtime: Optional[str] = Field(default=None, description="Expected compute runtime, e.g. 'cuda', 'rocm'")
+    min_compute_capability: Optional[str] = Field(default=None, description="Minimum hardware compute capability, e.g. '8.0'")
     min_health_score: float = Field(default=75.0, description="Minimum allowable health score to accept deployment")
     max_acceptable_temp_celsius: float = Field(default=82.0, description="Max current core temperature acceptable before starting")
     allow_shared: bool = Field(default=False, description="Whether to allow sharing with existing processes")
@@ -154,6 +162,8 @@ class ReadinessResult(BaseModel):
 
     gpu_id: str = Field(..., description="Target GPU identifier")
     is_ready: bool = Field(..., description="True if the GPU is fully capable and ready to accept the workload")
+    is_mock: bool = Field(default=False, description="True when evaluated against mock telemetry rather than live hardware")
+    source: str = Field(default="hardware", description="Telemetry origin: 'hardware' or 'mock'")
     overall_status: HealthStatus = Field(..., description="Current physical health status of the GPU")
     availability_status: AvailabilityStatus = Field(..., description="Current availability state")
     reasons: List[str] = Field(default_factory=list, description="Explanations supporting the readiness determination")

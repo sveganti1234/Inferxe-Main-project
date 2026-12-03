@@ -39,9 +39,9 @@ export const NAV: NavItem[] = [
   {
     label: 'Product',
     items: [
-      { to: '/platform', title: 'Platform', desc: 'The unified GPU control plane', icon: Layers },
-      { to: '/how-it-works', title: 'How it works', desc: 'From workload to running GPU', icon: Workflow },
-      { to: '/gpus', title: 'GPU catalogue', desc: 'L4 to GB200, mapped to workloads', icon: Cpu },
+      { to: '/platform', title: 'Platform', desc: 'Check GPU fit, compare options, call models', icon: Layers },
+      { to: '/how-it-works', title: 'How it works', desc: 'Five steps from request to running GPU', icon: Workflow },
+      { to: '/gpus', title: 'GPU catalogue', desc: 'GPU specs, fit calculator and rates', icon: Cpu },
     ],
   },
   { label: 'Solutions', to: '/solutions' },
@@ -89,7 +89,7 @@ export const FOOTER_COLS = [
 
 export const PAGE_INDEX = [
   { to: '/', title: 'Home', kw: 'overview inferxe one api many gpu providers' },
-  { to: '/platform', title: 'Platform', kw: 'control plane routing compatibility adapter vllm console' },
+  { to: '/platform', title: 'Platform', kw: 'marketplace gpu fit recommendation compare providers deploy model api notebooks cost adapter vllm' },
   { to: '/how-it-works', title: 'How it works', kw: 'workflow architecture lifecycle simulator pipeline' },
   { to: '/gpus', title: 'GPU catalogue', kw: 'nvidia l4 l40s h100 h200 b200 gb200 vram calculator' },
   { to: '/solutions', title: 'Solutions', kw: 'developers enterprises researchers use cases' },

@@ -43,6 +43,10 @@ class TestGpuHealthApiRoutes(unittest.TestCase):
         self.assertGreaterEqual(data["total_gpus"], 4)
         self.assertIn("healthy_count", data)
         self.assertIn("items", data)
+        first = data["items"][0]
+        self.assertEqual(first["source"], "mock")
+        self.assertIn("metrics", first)
+        self.assertIn("temperature_celsius", first["metrics"])
 
     def test_get_specific_gpu_health(self):
         """GET /api/v1/gpu/health/{gpu_id} returns detailed HealthReport."""

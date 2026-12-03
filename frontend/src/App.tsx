@@ -1,6 +1,7 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
-import { Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
+import { getSession, getPortalRole } from './lib/authStore'
 import { AuthModal } from './components/auth/AuthModal'
 import { Footer } from './components/layout/Footer'
 import { Navbar } from './components/layout/Navbar'
@@ -60,6 +61,14 @@ const Login = lazy(loadLogin)
 import { AdminGuard } from './components/auth/AdminGuard'
 import { SuperadminGuard } from './components/auth/SuperadminGuard'
 import { CustomerGuard } from './components/auth/CustomerGuard'
+
+function AdminOnlyGpuHealthRoute() {
+  const session = getSession()
+  if (getPortalRole(session?.user?.role) === 'superadmin') {
+    return <Navigate to="/dashboard/super-admin" replace />
+  }
+  return <GpuHealthDashboard />
+}
 
 /** Scroll to top on route change, or to the #hash target when present. */
 function ScrollManager({ at }: { at?: Location }) {
@@ -185,15 +194,7 @@ export default function App() {
 
               <Route path="/dashboard" element={<DashboardOverview />} />
               <Route path="/dashboard/notifications" element={<AdminNotificationsPage />} />
-              <Route path="/dashboard/gpu-health" element={<GpuHealthDashboard />} />
-              <Route
-                path="/dashboard/superadmin/gpu-health"
-                element={
-                  <SuperadminGuard>
-                    <GpuHealthDashboard />
-                  </SuperadminGuard>
-                }
-              />
+              <Route path="/dashboard/gpu-health" element={<AdminOnlyGpuHealthRoute />} />
               <Route path="/dashboard/customers" element={<CustomerManagement />} />
               <Route path="/dashboard/users" element={<UsersList />} />
               <Route path="/dashboard/users/add" element={<AddUser />} />

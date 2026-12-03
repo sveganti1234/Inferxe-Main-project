@@ -5,7 +5,18 @@ let adminClient
 let cachedSignature = ''
 
 const NON_LOCAL_ENVIRONMENTS = new Set(['production', 'prod', 'staging'])
-export const LOCAL_MOCK_SUPABASE_URL = `http://127.0.0.1:${process.env.ADMIN_AUTH_PORT || '5174'}`
+/** Loopback PostgREST mock base URL; port is read at call time so Vite can retarget it. */
+export function getLocalMockSupabaseUrl() {
+  const port = (
+    process.env.LOCAL_MOCK_SUPABASE_PORT ||
+    process.env.ADMIN_AUTH_PORT ||
+    '5174'
+  ).toString().trim() || '5174'
+  return `http://127.0.0.1:${port}`
+}
+
+/** @deprecated Prefer getLocalMockSupabaseUrl() so port env changes apply after import. */
+export const LOCAL_MOCK_SUPABASE_URL = getLocalMockSupabaseUrl()
 
 /**
  * The in-memory Supabase REST mock (backend/dev/mockSupabaseRest.js) is for local development only:
@@ -27,7 +38,7 @@ export function getSupabaseAdminClient() {
   // Fail closed: without real credentials there is no client, unless the local mock is explicitly
   // enabled, in which case unset values point at it (it does not check keys, so none is embedded).
   const useMock = isLocalMockSupabaseEnabled()
-  const url = (useMock ? LOCAL_MOCK_SUPABASE_URL : (process.env.SUPABASE_URL || '')).trim()
+  const url = (useMock ? getLocalMockSupabaseUrl() : (process.env.SUPABASE_URL || '')).trim()
   const serviceRoleKey = (
     useMock
       ? 'local-mock-service-key'

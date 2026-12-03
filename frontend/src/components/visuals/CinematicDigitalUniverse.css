@@ -1,0 +1,405 @@
+/* ───────────────────────────────────────────────────────────
+   CinematicDigitalUniverse — Floating Emerald Energy Sphere
+   Full-bleed continuous environment for the Solutions hero.
+   Palette: #030906, #07130D, #063D29, #0B8F5B, #4DE0A0, #8BF5C0
+   ─────────────────────────────────────────────────────────── */
+
+.solutions-hero {
+  position: relative;
+  overflow: hidden;
+  background-color: #030906;
+  padding: calc(var(--nav-h) + clamp(44px, 4vw, 56px)) 0 clamp(64px, 8vw, 110px);
+  isolation: isolate;
+  border-bottom: 1px solid rgba(77, 224, 160, 0.14);
+}
+
+/* Copy sits at the top of the grid row; centring it against the taller sphere stage added extra top space. */
+.solutions-hero .page-hero__copy {
+  align-self: start;
+  gap: 24px;
+}
+.solutions-hero .eyebrow {
+  margin-bottom: 6px; /* 24 + 6 = 30px eyebrow → heading */
+}
+.solutions-hero .page-hero__actions {
+  margin-top: 2px; /* 24 + 2 = 26px description → CTAs */
+}
+
+/* Solid emerald accent for the second headline line; Inter for the small labels. */
+.solutions-hero__title .grad-text {
+  background: none;
+  color: #4de0a0;
+  -webkit-text-fill-color: currentColor; /* a global dashboard .grad-text rule sets it transparent */
+}
+.solutions-hero .crumbs,
+.solutions-hero .eyebrow {
+  font-family: var(--font-body);
+}
+
+.solutions-hero__inner {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+  gap: clamp(28px, 5vw, 68px);
+  align-items: center;
+}
+
+/* Open right-side spatial stage so the large floating emerald sphere fills the visual composition */
+.solutions-hero__stage {
+  min-height: clamp(320px, 37vw, 460px);
+  pointer-events: none;
+}
+
+/* Solutions hero typography: Space Grotesk 600 headline, Inter 400 body */
+.solutions-hero__title {
+  font-family: 'Space Grotesk', var(--font-display);
+  font-weight: 600;
+  /* ~68px from 1280px up; scales below that so "Intelligence meets" stays on one line in the two-column grid. */
+  font-size: clamp(2.375rem, 5.1vw, 4.25rem);
+  line-height: 1.08;
+  letter-spacing: -0.037em;
+  max-width: none;
+  color: #ffffff;
+}
+
+.solutions-hero__lead {
+  font-family: var(--font-body);
+  font-weight: 400;
+  font-size: 1.125rem;
+  line-height: 1.6;
+  color: rgba(222, 240, 230, 0.78);
+  max-width: 50ch;
+}
+
+/* ── Universe backdrop container ────────────────────────── */
+.cdu {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(66% 74% at 72% 49%, rgba(6, 61, 41, 0.44) 0%, rgba(7, 19, 13, 0.72) 48%, #030906 88%),
+    linear-gradient(135deg, #030906 0%, #07130d 54%, #030906 100%);
+  --cdu-mx: 72%;
+  --cdu-my: 49%;
+  --cdu-pointer: 0;
+}
+
+/* Subtle emerald atmospheric fog */
+.cdu__fog {
+  position: absolute;
+  inset: -12%;
+  background:
+    radial-gradient(48% 54% at 72% 49%, rgba(40, 190, 120, 0.16) 0%, rgba(11, 143, 91, 0.08) 44%, transparent 74%),
+    radial-gradient(36% 42% at 86% 24%, rgba(77, 224, 160, 0.1) 0%, transparent 72%),
+    radial-gradient(40% 38% at 54% 76%, rgba(6, 61, 41, 0.24) 0%, transparent 72%);
+  filter: blur(30px);
+  transform-origin: 72% 49%;
+  animation: cdu-fog-drift 16s ease-in-out infinite;
+}
+
+/* Soft volumetric light rays radiating subtly from the energy sphere */
+.cdu__rays {
+  position: absolute;
+  left: 72%;
+  top: 49%;
+  width: clamp(540px, 66vw, 980px);
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: conic-gradient(
+    from 18deg at 50% 50%,
+    transparent 0deg,
+    rgba(77, 224, 160, 0.065) 14deg,
+    transparent 34deg,
+    transparent 68deg,
+    rgba(11, 143, 91, 0.075) 84deg,
+    transparent 106deg,
+    transparent 150deg,
+    rgba(139, 245, 192, 0.05) 166deg,
+    transparent 190deg,
+    transparent 240deg,
+    rgba(77, 224, 160, 0.06) 258deg,
+    transparent 282deg,
+    transparent 360deg
+  );
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0.85) 18%, rgba(0, 0, 0, 0.35) 52%, transparent 74%);
+  mask-image: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0.85) 18%, rgba(0, 0, 0, 0.35) 52%, transparent 74%);
+  filter: blur(18px);
+  animation: cdu-rays-rotate 44s linear infinite;
+}
+
+/* Atmospheric sphere halo & outward waves aligned directly behind the Canvas 3D sphere */
+.cdu__core {
+  position: absolute;
+  left: 72%;
+  top: 49%;
+  width: clamp(340px, 40vw, 590px);
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%);
+}
+
+.cdu__core-bloom {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(139, 245, 192, 0.24) 0%,
+    rgba(77, 224, 160, 0.16) 26%,
+    rgba(11, 143, 91, 0.1) 48%,
+    rgba(6, 61, 41, 0.04) 66%,
+    rgba(3, 9, 6, 0) 78%
+  );
+  filter: blur(18px);
+  animation: cdu-core-breathe 6.8s ease-in-out infinite;
+}
+
+.cdu__core-heart {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48%;
+  height: 48%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 44% 42%,
+    rgba(139, 245, 192, 0.28) 0%,
+    rgba(77, 224, 160, 0.15) 38%,
+    rgba(6, 61, 41, 0.06) 68%,
+    transparent 82%
+  );
+  filter: blur(14px);
+  animation: cdu-core-pulse 5.6s ease-in-out infinite;
+}
+
+/* Soft curved energy waves expanding outward from the sphere */
+.cdu__wave {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 58%;
+  height: 58%;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0.76);
+  border: 1px solid rgba(77, 224, 160, 0.14);
+  background: radial-gradient(
+    circle at 50% 50%,
+    transparent 58%,
+    rgba(77, 224, 160, 0.12) 72%,
+    rgba(139, 245, 192, 0.04) 79%,
+    transparent 86%
+  );
+  opacity: 0;
+  animation: cdu-wave-expand 8.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.cdu__wave--delayed {
+  animation-delay: -4.1s;
+  animation-duration: 9.4s;
+}
+
+/* Gentle cursor-responsive volumetric illumination strictly inside the right visual region */
+.cdu__cursor-light {
+  position: absolute;
+  inset: 0;
+  opacity: var(--cdu-pointer);
+  transition: opacity 420ms ease;
+  background: radial-gradient(
+    360px circle at var(--cdu-mx) var(--cdu-my),
+    rgba(77, 224, 160, 0.11) 0%,
+    rgba(11, 143, 91, 0.045) 42%,
+    transparent 74%
+  );
+}
+
+/* 3D Emerald Energy Sphere, Orbital Rings & Particle Canvas */
+.cdu__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Continuous seamless dark scrim protecting left-side headline & CTA readability */
+.cdu__scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(
+      90deg,
+      rgba(3, 9, 6, 0.94) 0%,
+      rgba(3, 9, 6, 0.8) 34%,
+      rgba(3, 9, 6, 0.22) 58%,
+      rgba(3, 9, 6, 0.06) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(3, 9, 6, 0.62) 0%,
+      rgba(3, 9, 6, 0) 22%,
+      rgba(3, 9, 6, 0) 78%,
+      rgba(3, 9, 6, 0.92) 100%
+    );
+}
+
+/* ── Animations ─────────────────────────────────────────── */
+@keyframes cdu-fog-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.88;
+  }
+  50% {
+    transform: translate3d(-1.4%, 1.1%, 0) scale(1.04);
+    opacity: 1;
+  }
+}
+
+@keyframes cdu-rays-rotate {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+@keyframes cdu-core-breathe {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.8;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes cdu-core-pulse {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(0.94);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.08);
+    opacity: 1;
+  }
+}
+
+@keyframes cdu-wave-expand {
+  0% {
+    transform: translate(-50%, -50%) scale(0.72);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.4;
+  }
+  85%,
+  100% {
+    transform: translate(-50%, -50%) scale(1.88);
+    opacity: 0;
+  }
+}
+
+/* ── Tablet (<= 920px) ──────────────────────────────────── */
+@media (max-width: 920px) {
+  .solutions-hero__inner {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+
+  .solutions-hero__title {
+    font-size: clamp(2.375rem, 7vw, 3.75rem);
+  }
+
+  .solutions-hero__stage {
+    min-height: 290px;
+  }
+
+  .cdu__core,
+  .cdu__rays {
+    left: 52%;
+    top: 72%;
+  }
+
+  .cdu__core {
+    width: clamp(300px, 56vw, 440px);
+  }
+
+  .cdu__scrim {
+    background:
+      linear-gradient(
+        180deg,
+        rgba(3, 9, 6, 0.92) 0%,
+        rgba(3, 9, 6, 0.74) 45%,
+        rgba(3, 9, 6, 0.14) 74%,
+        rgba(3, 9, 6, 0.88) 100%
+      );
+  }
+}
+
+/* ── Mobile (<= 640px) ──────────────────────────────────── */
+@media (max-width: 640px) {
+  .solutions-hero {
+    padding: calc(var(--nav-h) + 36px) 0 40px;
+  }
+
+  .solutions-hero .page-hero__copy {
+    gap: 16px;
+  }
+
+  .solutions-hero__title {
+    font-size: clamp(2.375rem, 10.5vw, 2.75rem);
+    line-height: 1.08;
+    letter-spacing: -0.03em;
+  }
+
+  .solutions-hero__lead {
+    font-size: 1rem;
+    line-height: 1.6;
+  }
+
+  .solutions-hero__stage {
+    min-height: 240px;
+  }
+
+  .cdu__core,
+  .cdu__rays {
+    left: 50%;
+    top: 75%;
+  }
+
+  .cdu__core {
+    width: 280px;
+  }
+
+  .cdu__cursor-light,
+  .cdu__wave--delayed {
+    display: none;
+  }
+}
+
+/* ── Reduced Motion ─────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .cdu__fog,
+  .cdu__rays,
+  .cdu__core-bloom,
+  .cdu__core-heart,
+  .cdu__wave {
+    animation: none !important;
+  }
+
+  .cdu__wave {
+    opacity: 0 !important;
+  }
+
+  .cdu__cursor-light {
+    display: none;
+  }
+}

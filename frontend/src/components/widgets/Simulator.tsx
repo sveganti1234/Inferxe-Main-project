@@ -49,10 +49,12 @@ export function Simulator() {
       `workload profile validated · ${model.name} · ${preset.w.quant.toUpperCase()} · ${preset.w.context / 1024}K ctx × ${preset.w.concurrency}`,
       `memory need ${fmtGB(r.memory.need)} · ${compat} of ${r.candidates.length} configurations pass hard constraints`,
       `ranking by price · latency · throughput · availability  (mode: ${preset.w.priority})`,
-      ok ? `selected ${r.pick!.label} · ${r.pick!.rate == null ? 'price on request' : inr(r.pick!.rate) + '/hr'} · ${Math.round(r.pick!.headroom * 100)}% VRAM headroom` : `no eligible placement — ${r.note}`,
-      ok ? `provider adapter: create(gpu="${r.pick!.label}") → instance requested, state=provisioning` : 'skipped — nothing to provision, state stays clean',
-      ok ? 'docker + vLLM configured → model loading → endpoint ready, state=running' : 'skipped',
-      ok ? 'ttft · tokens/sec · ₹/hr recorded — feeds the next routing decision' : 'controlled error returned to the caller (HTTP 409/400), no orphaned resources',
+      ok
+        ? `selected ${r.pick!.label} · ${r.pick!.rate == null ? 'price on request' : inr(r.pick!.rate) + '/hr'} · ${Math.round(r.pick!.headroom * 100)}% VRAM headroom`
+        : `no eligible placement — ${r.note}`,
+      ok ? `planned · provider adapter would request ${r.pick!.label}, state=provisioning` : 'skipped — nothing to provision, state stays clean',
+      ok ? 'planned · vLLM would load the model and expose an endpoint, state=running' : 'skipped',
+      ok ? 'later · measured latency and cost would feed the next routing decision' : 'controlled error returned to the caller, no orphaned resources',
     ]
   }, [r, model, preset, ok])
 
@@ -107,7 +109,9 @@ export function Simulator() {
             </Button>
           )}
         </div>
-        <p className="sim__note">Simulated with the same compatibility and scoring maths as the placement console. No GPU is provisioned.</p>
+        <p className="sim__note">
+          Simulated with the same compatibility and scoring maths as the placement console. Steps after the decision show the planned flow. No GPU is provisioned.
+        </p>
       </div>
 
       <div className="code sim__term">
@@ -147,19 +151,17 @@ export function Simulator() {
           <motion.div className={`sim__result ${ok ? '' : 'sim__result--bad'}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
             {ok ? (
               <>
-                Deployment ready on <b>{r.pick!.label}</b>
+                Would place on <b>{r.pick!.label}</b>
                 {r.pick!.rate != null && (
                   <>
                     {' '}
-                    at <b>{inr(r.pick!.rate)}/hr</b> (list rate)
+                    at <b>{inr(r.pick!.rate)}/hr</b> (planning rate)
                   </>
                 )}
-                .
+                . GPU deployments are coming next.
               </>
             ) : (
-              <>
-                Request rejected cleanly — try a lower precision, shorter context or fewer concurrent requests.
-              </>
+              <>Request rejected cleanly — try a lower precision, shorter context or fewer concurrent requests.</>
             )}
           </motion.div>
         )}

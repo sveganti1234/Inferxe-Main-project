@@ -10,7 +10,8 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 
-type TabId = 'overview' | 'gpus' | 'deployments' | 'billing'
+export type ConsolePreviewTab = 'overview' | 'gpus' | 'deployments' | 'billing'
+type TabId = ConsolePreviewTab
 
 const SIDEBAR_GROUPS: { group: string; items: { id: TabId | string; label: string; icon: typeof LayoutDashboard; clickable?: boolean }[] }[] = [
   {
@@ -60,8 +61,19 @@ const LEDGER = [
   { desc: 'qwen-chat-prod · L4 (12h)', date: '2 days ago', amount: '-₹720', pos: false },
 ]
 
-export function ConsolePreview() {
-  const [tab, setTab] = useState<TabId>('overview')
+export function ConsolePreview({
+  tab: controlledTab,
+  onTabChange,
+}: {
+  tab?: TabId
+  onTabChange?: (tab: TabId) => void
+} = {}) {
+  const [internalTab, setInternalTab] = useState<TabId>('overview')
+  const tab = controlledTab ?? internalTab
+  const setTab = (next: TabId) => {
+    onTabChange?.(next)
+    if (controlledTab === undefined) setInternalTab(next)
+  }
 
   return (
     <div className="console cx-prev glass glass--deep">

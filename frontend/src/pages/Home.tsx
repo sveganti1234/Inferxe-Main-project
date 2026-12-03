@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowRight, BellRing, Gauge, ShieldCheck, Wallet, Activity } from 'lucide-react'
+import { ArrowRight, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { CtaBand } from '../components/CtaBand'
 import { Odometer } from '../components/ui/Odometer'
@@ -9,10 +9,9 @@ import { LinkButton } from '../components/ui/Button'
 import { Glass, Plate } from '../components/ui/Glass'
 import { Reveal, Stagger, StaggerItem } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
-import { Tilt } from '../components/ui/Tilt'
 import PixelCard from '../components/ui/PixelCard'
 import VariableProximity from '../components/ui/VariableProximity'
-import { ConsolePreview } from '../components/widgets/ConsolePreview'
+import { OfferingsPanel } from '../components/widgets/OfferingsPanel'
 import { RackStack } from '../components/widgets/RackStack'
 import { StickyPillars } from '../components/widgets/StickyPillars'
 import { UseCaseSwitcher } from '../components/widgets/UseCaseSwitcher'
@@ -245,61 +244,6 @@ function NvidiaFit() {
   )
 }
 
-function ConsoleSection() {
-  const feats = [
-    { icon: Wallet, t: 'Cost views', d: 'Estimated and recorded spend per deployment, before and after you run.' },
-    { icon: Activity, t: 'Monitoring', d: 'TTFT, latency, tokens/sec and health from Prometheus and Grafana.' },
-    { icon: BellRing, t: 'Audit events', d: 'Every provisioning and lifecycle action recorded for traceability.' },
-    { icon: Gauge, t: 'Rate limits & quotas', d: 'Protect GPU spend and the platform from abuse or accidental spikes.' },
-  ]
-  return (
-    <section className="section console-sec">
-      <div className="container">
-        <div className="split split--wide-right">
-          <div>
-            <SectionHead
-              eyebrow="Console + ops"
-              title={
-                <>
-                  Operate GPU compute from <span className="grad-text">one console</span>.
-                </>
-              }
-              lead="A web console and an OpenAPI-first developer API share the same control plane — so everything you can click, you can automate."
-            />
-            <Stagger className="console-feats">
-              {feats.map((f) => (
-                <StaggerItem key={f.t}>
-                  <div className="console-feat">
-                    <span className="icon-tile icon-tile--sm">
-                      <f.icon />
-                    </span>
-                    <div>
-                      <h3 className="h3">{f.t}</h3>
-                      <p>{f.d}</p>
-                    </div>
-                  </div>
-                </StaggerItem>
-              ))}
-            </Stagger>
-            <Reveal delay={0.2}>
-              <div className="mt-3">
-                <Link to="/platform" className="link-arrow">
-                  See the platform <ArrowRight aria-hidden />
-                </Link>
-              </div>
-            </Reveal>
-          </div>
-          <Reveal x={40} y={10}>
-            <Tilt max={4}>
-              <ConsolePreview />
-            </Tilt>
-          </Reveal>
-        </div>
-      </div>
-    </section>
-  )
-}
-
 function Stats() {
   const items = [
     { to: 4, suf: '', label: 'NVIDIA GPU classes benchmarked first', sub: 'L4 · L40S · H100 · H200' },
@@ -448,7 +392,7 @@ export default function Home() {
       <Architecture />
       <StickyPillars />
       <NvidiaFit />
-      <ConsoleSection />
+      <OfferingsPanel />
       <Stats />
       <India />
       <PricingTeaser />

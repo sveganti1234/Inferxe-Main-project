@@ -51,21 +51,30 @@ class DeploymentReadinessChecker:
                 )
 
         # 3. VRAM Capacity Check
-        # Derive available free VRAM from metrics in checks or device total
+        # Derive available free VRAM strictly from captured memory telemetry (never fabricate total VRAM as free).
         free_vram: Optional[int] = None
+        used_vram: Optional[int] = None
         current_temp: Optional[float] = None
 
         for check in report.individual_checks:
-            if "vram_free_bytes" in check.metrics:
+            if check.metrics.get("vram_free_bytes") is not None:
                 free_vram = check.metrics["vram_free_bytes"]
-            if "temperature_celsius" in check.metrics:
+            if check.metrics.get("vram_used_bytes") is not None:
+                used_vram = check.metrics["vram_used_bytes"]
+            if check.metrics.get("temperature_celsius") is not None:
                 current_temp = check.metrics["temperature_celsius"]
 
-        if free_vram is None:
-            # Fallback if no workload was running: total vram
-            free_vram = report.device_info.total_vram_bytes
+        if free_vram is None and used_vram is not None and report.device_info.total_vram_bytes > 0:
+            free_vram = max(report.device_info.total_vram_bytes - used_vram, 0)
 
-        if free_vram < requirement.required_vram_bytes:
+        if free_vram is None:
+            if requirement.required_vram_bytes > 0:
+                missing_requirements.append("vram_capacity")
+                req_gb = requirement.required_vram_bytes / (1024 ** 3)
+                reasons.append(
+                    f"Free VRAM telemetry is unavailable; cannot verify minimum {req_gb:.1f} GB VRAM requirement."
+                )
+        elif free_vram < requirement.required_vram_bytes:
             missing_requirements.append("vram_capacity")
             req_gb = requirement.required_vram_bytes / (1024 ** 3)
             avail_gb = free_vram / (1024 ** 3)
@@ -83,26 +92,78 @@ class DeploymentReadinessChecker:
 
         # 5. Runtime Environment Check
         if requirement.required_runtime:
-            req_rt = requirement.required_runtime.lower()
-            device_rt = (report.device_info.runtime_version or "").lower()
-            if req_rt not in device_rt and req_rt not in (report.device_info.vendor or "").lower():
+            import re
+            req_rt = requirement.required_runtime.strip().lower()
+            device_rt = (report.device_info.runtime_version or "").strip().lower()
+            vendor = (report.device_info.vendor or "").strip().lower()
+
+            def _parse_ver(text: str):
+                m = re.search(r"([0-9]+(?:\.[0-9]+)*)", text)
+                if not m:
+                    return None
+                return tuple(int(p) for p in m.group(1).split("."))
+
+            matched = False
+            if req_rt in device_rt or req_rt in vendor:
+                matched = True
+            elif req_rt.startswith("cuda") and "cuda" in device_rt:
+                req_ver = _parse_ver(req_rt)
+                dev_ver = _parse_ver(device_rt)
+                if req_ver is None:
+                    matched = True
+                elif dev_ver is not None:
+                    matched = dev_ver >= req_ver
+
+            if not matched:
                 missing_requirements.append("runtime_compatibility")
                 reasons.append(
                     f"Required runtime '{requirement.required_runtime}' not matched by device runtime '{report.device_info.runtime_version}'."
                 )
 
-        # 6. Conclusion
+        # 6. Compute Capability Check
+        if requirement.min_compute_capability:
+            import re as _re
+            def _parse_cc(val: Optional[str]):
+                if not val:
+                    return None
+                m = _re.search(r"([0-9]+(?:\.[0-9]+)*)", str(val))
+                if not m:
+                    return None
+                return tuple(int(p) for p in m.group(1).split("."))
+
+            req_cc = _parse_cc(requirement.min_compute_capability)
+            dev_cc = _parse_cc(report.device_info.compute_capability)
+            if req_cc is not None:
+                if dev_cc is None:
+                    missing_requirements.append("compute_capability")
+                    reasons.append(
+                        f"Minimum compute capability '{requirement.min_compute_capability}' required, "
+                        f"but device '{gpu_id}' does not report compute capability."
+                    )
+                elif dev_cc < req_cc:
+                    missing_requirements.append("compute_capability")
+                    reasons.append(
+                        f"Compute capability {report.device_info.compute_capability} is below minimum required {requirement.min_compute_capability}."
+                    )
+
+        # 7. Conclusion
         is_ready = len(missing_requirements) == 0
+        is_mock = (report.source or "").lower() == "mock"
 
         if is_ready:
+            ready_prefix = "[Mock Readiness] " if is_mock else ""
+            vram_note = f"{free_vram / (1024 ** 3):.1f} GB free VRAM available" if free_vram is not None else "0.0 GB required"
             reasons.append(
-                f"GPU {gpu_id} is healthy and satisfies all resource requirements "
-                f"({free_vram / (1024 ** 3):.1f} GB free VRAM available)."
+                f"{ready_prefix}GPU {gpu_id} is healthy and satisfies all resource requirements ({vram_note})."
             )
+        elif is_mock:
+            reasons = [r if r.startswith("[Mock Readiness]") else f"[Mock Readiness] {r}" for r in reasons]
 
         return ReadinessResult(
             gpu_id=gpu_id,
             is_ready=is_ready,
+            is_mock=is_mock,
+            source=report.source,
             overall_status=report.overall_status,
             availability_status=report.availability_status,
             reasons=reasons,
