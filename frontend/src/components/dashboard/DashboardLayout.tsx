@@ -37,7 +37,6 @@ import {
 import { LogoMark } from '../Logo'
 import { Ambient } from '../layout/Ambient'
 import { getSession, getPortalRole, getAuthenticatedPortalRole, performSignOut, type AuthSession, type PortalRole } from '../../lib/authStore'
-import { fetchWalletBalance } from '../../lib/walletService'
 import { getAdminAccounts, syncAdminAccountsFromBackend } from '../../lib/adminAccountStore'
 import { getAllRoles } from '../../lib/adminRoleStore'
 import { DashboardLayoutContext } from './DashboardLayoutContext'
@@ -256,11 +255,7 @@ export function DashboardLayout({
       const raw = localStorage.getItem('inferxe_demo_notifications_v3')
       if (raw) return JSON.parse(raw)
     } catch {}
-    return [
-      { id: 'n1', title: 'Deployment qwen-chat-staging is healthy', detail: 'Serving tokens at 118 tok/s with 0.42s P95 TTFT.', type: 'Deployment', time: '12 mins ago', read: false },
-      { id: 'n2', title: 'Monthly spending alert threshold reached', detail: 'Estimated spend has reached 48% of your monthly cap.', type: 'Billing', time: '2 hours ago', read: false },
-      { id: 'n3', title: 'Yotta NM1 sovereign cluster capacity added', detail: 'New NVIDIA H100 nodes provisioned in Mumbai region.', type: 'Marketplace', time: 'Yesterday', read: true },
-    ]
+    return [] // no invented telemetry: every admin used to see two unread made-up alerts
   })
 
   useEffect(() => {
@@ -542,78 +537,6 @@ export function DashboardLayout({
       window.removeEventListener('inferxe_auth_change', handleAuth)
     }
   }, [])
-
-  const [dashWalletBalance, setDashWalletBalance] = useState<number>(() => {
-    try {
-      const sub = currentSession?.user?.id || ''
-      const key = sub ? `inferxe_demo_wallet_balance_v1_${sub}` : 'inferxe_demo_wallet_balance_v1'
-      const val = localStorage.getItem(key)
-      return val ? JSON.parse(val) : 0
-    } catch {
-      return 0
-    }
-  })
-
-  const [dashWalletLoading, setDashWalletLoading] = useState<boolean>(true)
-
-  const syncDashWalletBalance = async () => {
-    const session = getSession()
-    if (!session?.token) {
-      setDashWalletLoading(false)
-      return
-    }
-    try {
-      const res = await fetchWalletBalance()
-      if (res.ok && res.balance) {
-        setDashWalletBalance(res.balance.balance)
-        try {
-          const sub = session.user?.id || ''
-          const key = sub ? `inferxe_demo_wallet_balance_v1_${sub}` : 'inferxe_demo_wallet_balance_v1'
-          localStorage.setItem(key, JSON.stringify(res.balance.balance))
-        } catch {}
-      }
-    } catch {
-      /* keep existing localStorage balance */
-    } finally {
-      setDashWalletLoading(false)
-    }
-  }
-
-  const [hideBalance, setHideBalance] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('inferxe_hide_balance') === 'true'
-    } catch {
-      return false
-    }
-  })
-
-  void dashWalletBalance;
-  void dashWalletLoading;
-  void hideBalance;
-
-  useEffect(() => {
-    syncDashWalletBalance()
-
-    const handleSync = () => {
-      try {
-        const sub = currentSession?.user?.id || ''
-        const key = sub ? `inferxe_demo_wallet_balance_v1_${sub}` : 'inferxe_demo_wallet_balance_v1'
-        const val = localStorage.getItem(key)
-        if (val) setDashWalletBalance(JSON.parse(val))
-        setHideBalance(localStorage.getItem('inferxe_hide_balance') === 'true')
-      } catch {}
-    }
-    window.addEventListener('storage', handleSync)
-    window.addEventListener('inferxe_balance_visibility', handleSync)
-    window.addEventListener('inferxe_auth_change', handleSync)
-    window.addEventListener('inferxe_wallet_change', handleSync)
-    return () => {
-      window.removeEventListener('storage', handleSync)
-      window.removeEventListener('inferxe_balance_visibility', handleSync)
-      window.removeEventListener('inferxe_auth_change', handleSync)
-      window.removeEventListener('inferxe_wallet_change', handleSync)
-    }
-  }, [currentSession?.user?.id])
 
   const defaultCustomerUser = {
     id: 'usr_demo_customer',

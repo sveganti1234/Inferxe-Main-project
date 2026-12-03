@@ -1,4 +1,6 @@
 import { updatePassword, signOut, fetchAuthSession } from 'aws-amplify/auth'
+import { ADMIN_COOKIE_SESSION, sessionAuthHeaders } from './sessionAuth'
+import { cognitoConfigOrNull } from './cognitoConfig'
 
 export type PortalRole = 'customer' | 'admin' | 'superadmin'
 export type UserRole = 'customer' | 'provider' | 'admin' | 'superadmin' | 'super_admin' | 'developer' | 'viewer'
@@ -56,22 +58,16 @@ export function isJwtExpired(token: string, skewSeconds = 30): boolean {
 
 /* ── AWS Cognito app client (sign-in, sign-up and refresh go through Amplify, SRP) ──
    Used here only for client-side token plausibility checks. */
-const COGNITO_REGION = (import.meta.env.VITE_COGNITO_REGION as string | undefined) || 'ap-south-1'
-const COGNITO_CLIENT_ID =
-  (import.meta.env.VITE_COGNITO_CLIENT_ID as string | undefined) || '334trhnhmim8v42gq4bgk7umst'
+// From VITE_COGNITO_* only (lib/cognitoConfig.ts; no production default). Unconfigured, no token is plausible.
+const COGNITO_CONFIG = cognitoConfigOrNull(import.meta.env as Record<string, string | undefined>)
+const COGNITO_CLIENT_ID = COGNITO_CONFIG?.userPoolClientId ?? ''
 
 
 /* ── Client-side session plausibility checks ──
    These checks only screen out legacy fake sessions (e.g. `ix-customer-*`) and tokens that
    were obviously not issued for this app. They do NOT verify signatures: every backend
    service remains the authority on whether a token is genuine. */
-const COGNITO_USER_POOL_ID =
-  (import.meta.env.VITE_COGNITO_USER_POOL_ID as string | undefined) ||
-  (import.meta.env.VITE_COGNITO_AUTHORITY as string | undefined)?.split('/').pop() ||
-  'ap-south-1_cYw1QjgbQ'
-// A Cognito user pool id is prefixed with its region (e.g. "ap-south-1_abc123").
-const COGNITO_POOL_REGION = COGNITO_USER_POOL_ID.split('_')[0] || COGNITO_REGION
-const COGNITO_ISSUER = `https://cognito-idp.${COGNITO_POOL_REGION}.amazonaws.com/${COGNITO_USER_POOL_ID}`
+const COGNITO_ISSUER = COGNITO_CONFIG?.issuer ?? ''
 
 /** Tokens minted by the removed client-side fallbacks. Never a real credential. */
 export function isLegacyFakeToken(token: string | null | undefined): boolean {
@@ -84,7 +80,7 @@ export function isLegacyFakeToken(token: string | null | undefined): boolean {
  * (issuer, audience, token_use and subject). Expiry is checked separately by callers.
  */
 export function isPlausibleCognitoIdToken(token: string | null | undefined): boolean {
-  if (!token || isLegacyFakeToken(token)) return false
+  if (!token || isLegacyFakeToken(token) || !COGNITO_CONFIG) return false
   const claims = decodeJwt(token)
   if (!claims) return false
   return (
@@ -98,6 +94,7 @@ export function isPlausibleCognitoIdToken(token: string | null | undefined): boo
 
 /** True when the token decodes to an administrator session token issued by the admin auth server. */
 function isPlausibleAdminSessionToken(token: string | null | undefined): boolean {
+  if (token === ADMIN_COOKIE_SESSION) return true
   if (!token || isLegacyFakeToken(token)) return false
   const claims = decodeJwt(token)
   return Boolean(claims && (claims.role === 'admin' || claims.role === 'superadmin') && typeof claims.exp === 'number')
@@ -247,11 +244,22 @@ function readStoredSession(): AuthSession | null {
     removeSessionRecord()
     return null
   }
+  if (isAdminPortalRole(stored.user.role) && stored.token !== ADMIN_COOKIE_SESSION) {
+    // Admin record from before the cookie-only login: drop the readable token. The HttpOnly cookie set at that
+    // login carries the same session, so the administrator stays signed in.
+    stored = { ...stored, token: ADMIN_COOKIE_SESSION }
+    try {
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(stored))
+    } catch {
+      // storage unavailable: the in-memory record is already token-free
+    }
+  }
   return stored
 }
 
 function isSessionExpired(session: AuthSession, skewSeconds = 0): boolean {
   if (session.expiresAt && Date.now() > session.expiresAt - skewSeconds * 1000) return true
+  if (session.token === ADMIN_COOKIE_SESSION) return !session.expiresAt // the cookie session's expiry is expiresAt
   return isJwtExpired(session.token, skewSeconds)
 }
 
@@ -408,7 +416,7 @@ export async function signOutCurrentUser(): Promise<void> {
       await fetch(`${ADMIN_API_BASE}/logout`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${stored.token}` },
+        headers: { 'Content-Type': 'application/json', ...sessionAuthHeaders(stored.token) },
         body: '{}',
       })
     } catch {
@@ -506,12 +514,12 @@ export async function loginAdminBackend(
     const data = await res.json().catch(() => ({}))
 
     if (data.isAdmin === true) {
-      if (res.ok && data.ok && data.token && data.user) {
+      if (res.ok && data.ok && data.user) {
         const permissions = Array.isArray(data.permissions)
           ? data.permissions
           : (Array.isArray(data.user?.permissions) ? data.user.permissions : undefined)
         const session: AuthSession = {
-          token: data.token,
+          token: ADMIN_COOKIE_SESSION, // the session itself is only in the HttpOnly cookie set by this response
           user: {
             ...data.user,
             permissions,
@@ -619,9 +627,9 @@ export async function verifyAdminSessionWithDetails(token: string, force = false
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          ...sessionAuthHeaders(token),
         },
-        body: JSON.stringify({ token }),
+        body: token === ADMIN_COOKIE_SESSION ? '{}' : JSON.stringify({ token }),
       })
 
       if (!res.ok) {
@@ -1015,7 +1023,7 @@ function getSuperadminAuthHeaders(): HeadersInit {
   return {
     'Content-Type': 'application/json',
     Accept: 'application/json',
-    ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
+    ...sessionAuthHeaders(session?.token),
   }
 }
 

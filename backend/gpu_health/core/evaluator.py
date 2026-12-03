@@ -83,10 +83,24 @@ class HealthEvaluator:
                     f"Operating temperature elevated ({metrics.temperature_celsius:.1f}°C). Monitor thermal trend."
                 )
 
-        if metrics.vram_usage_pct is not None:
-            if metrics.vram_usage_pct >= self.thresholds.critical_vram_pct:
+        effective_vram_pct = metrics.vram_usage_pct
+        if (
+            effective_vram_pct is None
+            and metrics.vram_used_bytes is not None
+            and device_info.total_vram_bytes > 0
+        ):
+            effective_vram_pct = round(
+                (metrics.vram_used_bytes / device_info.total_vram_bytes) * 100.0,
+                2,
+            )
+
+        if effective_vram_pct is not None:
+            if effective_vram_pct >= self.thresholds.critical_vram_pct:
                 has_warning = True
-                recommendations.append(f"VRAM nearly exhausted ({metrics.vram_usage_pct:.1f}% used). Consider memory eviction.")
+                recommendations.append(f"VRAM nearly exhausted ({effective_vram_pct:.1f}% used). Consider memory eviction.")
+            elif effective_vram_pct >= self.thresholds.warning_vram_pct:
+                has_warning = True
+                recommendations.append(f"VRAM utilization elevated ({effective_vram_pct:.1f}% used >= {self.thresholds.warning_vram_pct:.0f}%).")
 
         if metrics.ecc_uncorrectable_errors is not None and metrics.ecc_uncorrectable_errors > 0:
             has_critical_failure = True
@@ -124,7 +138,7 @@ class HealthEvaluator:
         availability = AvailabilityStatus.AVAILABLE
         if overall_status in (HealthStatus.CRITICAL, HealthStatus.UNAVAILABLE):
             availability = AvailabilityStatus.OFFLINE
-        elif metrics.vram_usage_pct is not None and metrics.vram_usage_pct >= self.thresholds.critical_vram_pct:
+        elif effective_vram_pct is not None and effective_vram_pct >= self.thresholds.critical_vram_pct:
             availability = AvailabilityStatus.BUSY
         elif metrics.gpu_utilization_pct is not None and metrics.gpu_utilization_pct >= self.thresholds.warning_utilization_pct:
             availability = AvailabilityStatus.BUSY
@@ -140,6 +154,14 @@ class HealthEvaluator:
             and (health_score is None or health_score >= self.thresholds.min_acceptable_score)
         )
 
+        source = (
+            "mock"
+            if "mock" in (device_info.vendor or "").lower()
+            or device_info.gpu_id.startswith("mock-")
+            or device_info.gpu_id.startswith("sample-gpu-")
+            else "hardware"
+        )
+
         return HealthReport(
             gpu_id=device_info.gpu_id,
             device_info=device_info,
@@ -147,6 +169,7 @@ class HealthEvaluator:
             health_score=health_score,
             availability_status=availability,
             is_deployment_ready=is_ready,
+            source=source,
             individual_checks=check_results,
             supported_metrics=supported_metrics,
             unsupported_metrics=unsupported_metrics,
@@ -170,27 +193,29 @@ class HealthEvaluator:
         if not supported_metrics:
             return None
 
-        if overall_status == HealthStatus.CRITICAL:
-            return 10.0
-
         score = 100.0
 
-        # Deduct for failed supported checks
+        # Deduct proportionally for failed and warning supported checks
         for res in check_results:
             if res.status == CheckResultStatus.FAILED:
-                score -= 30.0
+                penalty = 35.0 if res.check_name in ("accessibility", "driver", "thermal", "error") else 30.0
+                score -= penalty
             elif res.status == CheckResultStatus.WARNING:
                 score -= 10.0
 
-        # Thermal impact: temperature scaling
+        # Thermal impact: critical penalty or proportional warning scaling
         if metrics.temperature_celsius is not None:
-            if metrics.temperature_celsius > self.thresholds.warning_temp_celsius:
+            if metrics.temperature_celsius >= self.thresholds.critical_temp_celsius:
+                score -= 25.0
+            elif metrics.temperature_celsius > self.thresholds.warning_temp_celsius:
                 over = metrics.temperature_celsius - self.thresholds.warning_temp_celsius
                 span = max(self.thresholds.critical_temp_celsius - self.thresholds.warning_temp_celsius, 1.0)
                 deduction = min((over / span) * 20.0, 20.0)
                 score -= deduction
 
-        # Correctable ECC error penalty
+        # Uncorrectable & correctable ECC penalties
+        if metrics.ecc_uncorrectable_errors is not None and metrics.ecc_uncorrectable_errors > 0:
+            score -= 25.0
         if metrics.ecc_correctable_errors is not None and metrics.ecc_correctable_errors > 0:
             score -= min(metrics.ecc_correctable_errors * 2.0, 15.0)
 

@@ -214,3 +214,12 @@ test('9. Scenario 8: Expired sessions (> 120s) must not remain Online or keep cu
   // Cleanup
   removeSession({ session_id: expiredSession })
 })
+
+test('in-memory session registry keeps at most 20 sessions per customer (session_id is client-chosen)', () => {
+  const key = `cap-test-${Date.now()}@example.com`
+  for (let i = 0; i <= 20; i++) registerCustomerSession(key, `s${i}`, { email: key })
+  // Drop s1..s20 everywhere and s0 from SQLite only: if s0 is still online, it survived in memory past the cap.
+  for (let i = 1; i <= 20; i++) removeCustomerSession(key, `s${i}`)
+  removeSession({ session_id: 's0' })
+  assert.equal(hasOtherActiveSessions(key, null), false)
+})

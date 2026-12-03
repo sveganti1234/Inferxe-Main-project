@@ -40,6 +40,12 @@ test('fallback never enables in production or without an explicit ADMIN_PASSWORD
     () => assert.equal(store.isAdminDevFallbackEnabled(), false))
   await withEnv({ ADMIN_DEV_FALLBACK: 'true', ADMIN_PASSWORD: undefined, NODE_ENV: 'development' },
     () => assert.equal(store.isAdminDevFallbackEnabled(), false))
+  // A host without NODE_ENV=production is still production when INFERXE_ENV or APP_ENV says so.
+  for (const marker of [{ INFERXE_ENV: 'production' }, { APP_ENV: 'staging' }, { INFERXE_ENV: 'Prod' }]) {
+    await withEnv({ ADMIN_DEV_FALLBACK: 'true', ADMIN_PASSWORD: 'Some-Strong-Pass-123', NODE_ENV: undefined,
+      INFERXE_ENV: undefined, APP_ENV: undefined, ...marker },
+    () => assert.equal(store.isAdminDevFallbackEnabled(), false, JSON.stringify(marker)))
+  }
 })
 
 test('opt-in dev fallback still rejects session ids it never issued', () => withEnv(

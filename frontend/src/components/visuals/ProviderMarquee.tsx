@@ -193,30 +193,15 @@ export const PROVIDERS: ProviderItem[] = [
   },
 ]
 
-const ROW_1 = PROVIDERS.slice(0, 8)
-const ROW_2 = PROVIDERS.slice(8)
-
-/** Two logo rows at the bottom of the hero: row 1 scrolls left, row 2 scrolls right. */
 export const ProviderMarquee: FC = () => {
   return (
     <div className="strip strip--hero" aria-label="GPU and model providers">
+      {/* One row with every provider, scrolling continuously (the track is doubled for a seamless loop). */}
       <div className="marquee">
         {[0, 1].map((n) => (
           <div className="marquee__track" key={n} aria-hidden={n === 1}>
-            {ROW_1.map((p, i) => (
-              <div className="strip__provider" key={`r1-${n}-${p.id}-${i}`}>
-                <span className="strip__logo">{p.renderLogo()}</span>
-                <span className="strip__name">{p.name}</span>
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-      <div className="marquee marquee--reverse">
-        {[0, 1].map((n) => (
-          <div className="marquee__track" key={n} aria-hidden={n === 1}>
-            {ROW_2.map((p, i) => (
-              <div className="strip__provider" key={`r2-${n}-${p.id}-${i}`}>
+            {PROVIDERS.map((p, i) => (
+              <div className="strip__provider" key={`${n}-${p.id}-${i}`}>
                 <span className="strip__logo">{p.renderLogo()}</span>
                 <span className="strip__name">{p.name}</span>
               </div>

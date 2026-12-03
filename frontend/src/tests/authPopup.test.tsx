@@ -53,40 +53,38 @@ afterEach(() => {
 })
 
 describe('auth popup', () => {
-  it('opens the popup from the single navbar Sign in button, reaches sign-up, and closes back', async () => {
+  it('opens the popup from the single navbar Get started button, reaches sign-in, and closes back', async () => {
     await renderApp('/pricing')
-    // The navbar has only Sign in; sign-up is reached from inside the popup.
+    // The navbar has one entry point, Get started; sign-in is reached from inside the popup.
     expect(host.querySelector('a.nav__signin')).toBeNull()
-    const signIn = () => host.querySelector<HTMLAnchorElement>('a.nav__cta')
-    expect(await waitFor(() => !!signIn())).toBe(true)
+    const cta = () => host.querySelector<HTMLAnchorElement>('a.nav__cta')
+    expect(await waitFor(() => !!cta())).toBe(true)
+    expect(cta()!.textContent).toContain('Get started')
 
-    await act(async () => { signIn()!.click() })
-    expect(await waitFor(() => modal()?.textContent?.includes('Sign in to Inferxe') ?? false)).toBe(true)
+    await act(async () => { cta()!.click() })
+    expect(await waitFor(() => modal()?.textContent?.includes('Create your account') ?? false)).toBe(true)
     // The public page stays rendered underneath (navbar + main), not replaced by the full auth screen.
     expect(host.querySelector('#main')).not.toBeNull()
     expect(host.querySelector('.auth-page--split')).toBeNull()
 
-    // Switching to sign-up stays inside the popup.
-    const signUp = modal()!.querySelector<HTMLAnchorElement>('a[href="/signup"]')!
-    await act(async () => { signUp.click() })
-    expect(await waitFor(() => modal()?.textContent?.includes('Create your account') ?? false)).toBe(true)
+    // Switching to sign-in stays inside the popup.
+    expect(await waitFor(() => !!modal()?.querySelector('a[href="/login"]'))).toBe(true)
+    await act(async () => { modal()!.querySelector<HTMLAnchorElement>('a[href="/login"]')!.click() })
+    expect(await waitFor(() => modal()?.textContent?.includes('Sign in to Inferxe') ?? false)).toBe(true)
 
     await act(async () => { document.querySelector<HTMLButtonElement>('.auth-modal__close')!.click() })
     expect(await waitFor(() => !modal())).toBe(true)
     expect(host.querySelector('#main')).not.toBeNull()
   })
 
-  it('shows the registration form on Sign up even when an older sign-up is still unverified', async () => {
+  it('shows the registration form on Get started even when an older sign-up is still unverified', async () => {
     localStorage.setItem('inferxe_pending_signup_verification', JSON.stringify({
       username: 'cust_old', email: 'old@example.test', createdAt: Date.now(),
     }))
     await renderApp('/pricing')
-    const signIn = () => host.querySelector<HTMLAnchorElement>('a.nav__cta')
-    expect(await waitFor(() => !!signIn())).toBe(true)
-    await act(async () => { signIn()!.click() })
-    expect(await waitFor(() => !!modal()?.querySelector('a[href="/signup"]'))).toBe(true)
-    const signUp = modal()!.querySelector<HTMLAnchorElement>('a[href="/signup"]')!
-    await act(async () => { signUp.click() })
+    const cta = () => host.querySelector<HTMLAnchorElement>('a.nav__cta')
+    expect(await waitFor(() => !!cta())).toBe(true)
+    await act(async () => { cta()!.click() })
     expect(await waitFor(() => modal()?.textContent?.includes('Create your account') ?? false)).toBe(true)
     expect(modal()!.textContent).not.toContain('Verify your email')
   })
