@@ -9,6 +9,7 @@
  * - Token values are never logged or included in error messages.
  */
 import { ensureFreshSession } from '../../../lib/authStore'
+import { sessionAuthHeaders } from '../../../lib/sessionAuth'
 import { INFERENCE_API_BASE, NOTIFICATIONS_API_BASE } from '../../../lib/apiConfig'
 
 export type CustomerApiErrorKind =
@@ -120,7 +121,7 @@ export async function customerRequest<T>(path: string, options: CustomerRequestO
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    Authorization: `Bearer ${token}`,
+    ...sessionAuthHeaders(token),
   }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
 

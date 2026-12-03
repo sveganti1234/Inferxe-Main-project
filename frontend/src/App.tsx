@@ -1,6 +1,7 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
-import { Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
+import { getSession, getPortalRole } from './lib/authStore'
 import { AuthModal } from './components/auth/AuthModal'
 import { Footer } from './components/layout/Footer'
 import { Navbar } from './components/layout/Navbar'
@@ -61,6 +62,14 @@ import { AdminGuard } from './components/auth/AdminGuard'
 import { SuperadminGuard } from './components/auth/SuperadminGuard'
 import { CustomerGuard } from './components/auth/CustomerGuard'
 
+function AdminOnlyGpuHealthRoute() {
+  const session = getSession()
+  if (getPortalRole(session?.user?.role) === 'superadmin') {
+    return <Navigate to="/dashboard/super-admin" replace />
+  }
+  return <GpuHealthDashboard />
+}
+
 /** Scroll to top on route change, or to the #hash target when present. */
 function ScrollManager({ at }: { at?: Location }) {
   const current = useLocation()
@@ -95,7 +104,8 @@ export default function App() {
   const location = useLocation()
   const navigate = useNavigate()
   const isDashboard = location.pathname.startsWith('/dashboard')
-  const isAuth = location.pathname === '/login' || location.pathname === '/signup' || location.pathname === '/forgot-password'
+  // /login/callback: Cognito hosted-UI return URL (Login finishes the sign-in from ?code=); an alias of /login
+  const isAuth = location.pathname === '/login' || location.pathname === '/login/callback' || location.pathname === '/signup' || location.pathname === '/forgot-password'
 
   // Sign-in, sign-up and reset open as a popup over the public page the visitor came from.
   // A direct visit, a refresh, or a redirect from a protected dashboard page has no such page, so it gets the full screen.
@@ -184,15 +194,7 @@ export default function App() {
 
               <Route path="/dashboard" element={<DashboardOverview />} />
               <Route path="/dashboard/notifications" element={<AdminNotificationsPage />} />
-              <Route path="/dashboard/gpu-health" element={<GpuHealthDashboard />} />
-              <Route
-                path="/dashboard/superadmin/gpu-health"
-                element={
-                  <SuperadminGuard>
-                    <GpuHealthDashboard />
-                  </SuperadminGuard>
-                }
-              />
+              <Route path="/dashboard/gpu-health" element={<AdminOnlyGpuHealthRoute />} />
               <Route path="/dashboard/customers" element={<CustomerManagement />} />
               <Route path="/dashboard/users" element={<UsersList />} />
               <Route path="/dashboard/users/add" element={<AddUser />} />
@@ -276,6 +278,7 @@ export default function App() {
         <Suspense fallback={<PageFallback />}>
           <Routes location={location}>
             <Route path="/login" element={<Login />} />
+            <Route path="/login/callback" element={<Login />} />
             <Route path="/signup" element={<Login initialMode="signup" />} />
             <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
           </Routes>
@@ -327,6 +330,7 @@ export default function App() {
               <Route path="/docs" element={<Docs />} />
               <Route path="/docs/:slug" element={<Docs />} />
               <Route path="/login" element={<Login />} />
+              <Route path="/login/callback" element={<Login />} />
               <Route path="/signup" element={<Login initialMode="signup" />} />
               <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
               <Route path="*" element={<NotFound />} />

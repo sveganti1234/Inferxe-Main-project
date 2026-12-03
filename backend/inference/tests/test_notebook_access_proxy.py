@@ -201,12 +201,24 @@ class TestTokenRotation(AccessTestCase):
         self.client.delete(f"/api/v1/notebooks/{self.nb_id}", headers=self.alice)
         self.assertEqual(self.client.post(f"/api/v1/notebooks/{self.nb_id}/token", headers=self.alice).status_code, 409)
 
-    def test_rotation_ends_existing_proxy_sessions(self):
+    def test_rotation_ends_existing_proxy_sessions_and_unused_tickets(self):
         cookie = self.open_session()
+        unused_ticket_url = self.ticket_url().json()["url"]
         self.client.post(f"/api/v1/notebooks/{self.nb_id}/token", headers=self.alice)
         resp = self.client.get(f"/nb/{self.nb_id}/lab", cookies={SESSION_COOKIE: cookie}, follow_redirects=False)
         self.assertEqual(resp.status_code, 303)
         self.assertTrue(resp.headers["location"].endswith("/_inferxe/enter"))
+        stale_ticket_resp = self.login(ticket=unused_ticket_url.split("#ticket=", 1)[1])
+        self.assertEqual(stale_ticket_resp.status_code, 401)
+
+    def test_rotation_rejects_notebook_whose_deployment_was_terminated(self):
+        self.make_ready()
+        self.deployments.rows[self.deployment_id]["status"] = "cancelled"
+        resp = self.client.post(f"/api/v1/notebooks/{self.nb_id}/token", headers=self.alice)
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(self.notebooks.rows[self.nb_id].status, "terminated")
+        # Old token no longer authorizes a notebook whose state synced to terminated.
+        self.assertEqual(self.login(token=self.token).status_code, 401)
 
 
 class TestAccessEndpoint(AccessTestCase):
@@ -305,7 +317,12 @@ class TestHttpProxy(AccessTestCase):
         cookie = self.open_session()
         resp = self.client.get(
             f"/nb/{self.nb_id}/api/contents?type=directory",
-            cookies={SESSION_COOKIE: cookie, "_xsrf": "abc"},
+            cookies={
+                SESSION_COOKIE: cookie,
+                "_xsrf": "abc",
+                "ix_admin_session": "secret-admin",
+                "other_cookie": "leak-me",
+            },
             headers={"Authorization": "Bearer customer-cognito-jwt", "Origin": TEST_PROXY_BASE_URL},
         )
         self.assertEqual(resp.status_code, 200, resp.text)
@@ -314,8 +331,19 @@ class TestHttpProxy(AccessTestCase):
         self.assertEqual(str(sent.url), f"{UPSTREAM}/nb/{self.nb_id}/api/contents?type=directory")
         self.assertEqual(sent.headers["authorization"], f"token {self.internal}")
         self.assertNotIn(SESSION_COOKIE, sent.headers.get("cookie", ""))
-        self.assertIn("_xsrf=abc", sent.headers["cookie"])
+        self.assertNotIn("ix_admin_session", sent.headers.get("cookie", ""))
+        self.assertNotIn("other_cookie", sent.headers.get("cookie", ""))
+        self.assertEqual(sent.headers["cookie"], "_xsrf=abc")
         self.assertEqual(sent.headers["origin"], UPSTREAM)  # JupyterLab compares Origin with its own Host
+
+    def test_strips_all_cookies_when_xsrf_absent(self):
+        cookie = self.open_session()
+        resp = self.client.get(
+            f"/nb/{self.nb_id}/api/contents",
+            cookies={SESSION_COOKIE: cookie, "ix_admin_session": "secret-admin"},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertNotIn("cookie", self.upstream_requests[-1].headers)
 
     def test_forwards_request_bodies_and_rewrites_provider_redirects(self):
         cookie = self.open_session()
@@ -356,6 +384,14 @@ class TestHttpProxy(AccessTestCase):
         cookie = self.open_session()
         self.deployments.rows[self.deployment_id]["ssh_host"] = "10.0.0.5"
         self.assertEqual(self.get("lab", cookie=cookie).status_code, 503)
+        self.assertEqual(self.upstream_requests, [])
+
+    def test_hostname_resolving_to_private_ip_is_never_proxied(self):
+        cookie = self.open_session()
+        self.deployments.rows[self.deployment_id]["ssh_host"] = "internal.attacker.example"
+        with patch("inference.notebook_service.socket.getaddrinfo",
+                   return_value=[(None, None, None, None, ("169.254.169.254", 40000))]):
+            self.assertEqual(self.get("lab", cookie=cookie).status_code, 503)
         self.assertEqual(self.upstream_requests, [])
 
 

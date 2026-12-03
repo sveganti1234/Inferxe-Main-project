@@ -25,7 +25,7 @@ vi.mock('../../lib/authStore', async (importOriginal) => ({
 const b64url = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')
 const COGNITO_TOKEN = [
   b64url({ alg: 'RS256' }),
-  b64url({ sub: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', token_use: 'id', iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_cYw1QjgbQ', aud: '334trhnhmim8v42gq4bgk7umst', exp: Math.floor(Date.now() / 1000) + 3600 }),
+  b64url({ sub: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', token_use: 'id', iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_TestPool01', aud: 'testappclient0000000000000', exp: Math.floor(Date.now() / 1000) + 3600 }),
   'sig',
 ].join('.')
 const SESSION = { token: COGNITO_TOKEN, expiresAt: Date.now() + 3_600_000, user: { id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', fullName: 'Ada', email: 'ada@example.test', username: 'ada', role: 'customer' } }

@@ -1,4 +1,5 @@
 import { getSession } from './authStore'
+import { sessionAuthHeaders } from './sessionAuth'
 import type { UserFormData, UserRecord, UserRecordStatus, UserRole } from '../types/dashboard'
 
 export const AVAILABLE_MODELS = [
@@ -79,7 +80,7 @@ async function adminRequest(path: string, init: RequestInit = {}): Promise<JsonO
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.token}`,
+      ...sessionAuthHeaders(session.token),
       ...init.headers,
     },
   })

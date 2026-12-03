@@ -32,6 +32,7 @@ const ACTIVITY_ACTIVE_THRESHOLD_MS =
 
 // In-memory active multi-session registry: Map<customerSubOrEmail, Map<sessionId, lastSeenTimestampMs>>
 const activeCustomerSessions = new Map()
+const MAX_SESSIONS_PER_CUSTOMER = 20
 
 export function registerCustomerSession(customerKey, sessionId, extra = {}) {
   if (!customerKey || !sessionId) return
@@ -39,7 +40,12 @@ export function registerCustomerSession(customerKey, sessionId, extra = {}) {
   if (!activeCustomerSessions.has(cleanKey)) {
     activeCustomerSessions.set(cleanKey, new Map())
   }
-  activeCustomerSessions.get(cleanKey).set(String(sessionId).trim(), Date.now())
+  const sessions = activeCustomerSessions.get(cleanKey)
+  const id = String(sessionId).trim()
+  sessions.delete(id) // re-insert so Map order is least-recently-seen first
+  sessions.set(id, Date.now())
+  // session_id is client-chosen: cap per customer so a heartbeat loop with fresh ids cannot grow the map forever
+  if (sessions.size > MAX_SESSIONS_PER_CUSTOMER) sessions.delete(sessions.keys().next().value)
 
   // Persist to SQLite for restart survival
   try {
@@ -127,6 +133,9 @@ export function cleanExpiredSessions(olderThanMs = 24 * 60 * 60 * 1000) {
     cleanExpiredSessionsDb(olderThanMs)
   } catch {}
 }
+
+// Expired sessions were only ever removed by a test, so the registry and the SQLite rows grew for the process lifetime.
+setInterval(() => cleanExpiredSessions(), 60 * 60 * 1000).unref()
 
 function getSupabaseConfig() {
   const useMock = isLocalMockSupabaseEnabled()

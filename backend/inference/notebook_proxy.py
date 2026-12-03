@@ -59,6 +59,8 @@ router = APIRouter(include_in_schema=False)
 
 HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
                         "transfer-encoding", "upgrade", "host", "content-length"})
+# Authentication uses the injected internal JUPYTER_TOKEN, so only JupyterLab's CSRF cookie is forwarded upstream.
+ALLOWED_UPSTREAM_COOKIES = frozenset({"_xsrf"})
 MAX_LOGIN_BODY = 8 * 1024
 MAX_PROXY_BODY = 256 * 1024 * 1024  # JupyterLab uploads large files in chunks well below this
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -170,9 +172,13 @@ def _forward_headers(request: Request, upstream: str, internal_token: str, publi
         if lower in HOP_BY_HOP or lower == "authorization":
             continue
         if lower == "cookie":
-            kept = [c for c in value.split(";") if c.split("=", 1)[0].strip() != SESSION_COOKIE]
+            kept = [
+                c.strip()
+                for c in value.split(";")
+                if "=" in c and c.split("=", 1)[0].strip() in ALLOWED_UPSTREAM_COOKIES
+            ]
             if kept:
-                headers.append(("cookie", ";".join(kept).strip()))
+                headers.append(("cookie", "; ".join(kept)))
             continue
         if lower in ("origin", "referer") and public_origin and value.startswith(public_origin):
             value = upstream + value[len(public_origin):]  # JupyterLab compares these with its own Host

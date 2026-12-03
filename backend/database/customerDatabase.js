@@ -46,10 +46,12 @@ export function getDatabase() {
     }
     dbInstance = new DatabaseSync(currentPath)
     dbInstance.currentPath = currentPath
-    // Enable Write-Ahead Logging (WAL) for high concurrency and resilience
-    dbInstance.exec('PRAGMA journal_mode = WAL;')
-    dbInstance.exec('PRAGMA synchronous = NORMAL;')
+    // busy_timeout first: switching to WAL takes a lock, and without a timeout a second process opening the file at
+    // the same moment failed at once with "database is locked" (reproduced: 5 of 80 parallel opens; 0 with this order).
     dbInstance.exec('PRAGMA busy_timeout = 5000;')
+    // Enable Write-Ahead Logging (WAL) for high concurrency and resilience
+    enableWal(dbInstance)
+    dbInstance.exec('PRAGMA synchronous = NORMAL;')
     dbInstance.exec('PRAGMA foreign_keys = ON;')
     try {
       const check = dbInstance.prepare('PRAGMA quick_check;').get()
@@ -57,9 +59,42 @@ export function getDatabase() {
         dbInstance.exec('REINDEX;')
       }
     } catch {}
-    runMigrations(dbInstance)
+    withWriteLock(dbInstance, () => runMigrations(dbInstance))
   }
   return dbInstance
+}
+
+// Migrations and seeds check-then-insert. When several processes open a fresh file at once (parallel tests, the
+// dev servers), two could both see an empty table and both insert (UNIQUE failure), or fail upgrading a read to a
+// write ("database is locked"). BEGIN IMMEDIATE takes the write lock first, so the others wait (busy_timeout)
+// and then find the work done. Reproduced: 1 of 160 and 1 of 320 parallel first opens failed before this.
+// Switching to WAL needs an exclusive lock, and SQLite answers SQLITE_BUSY at once instead of waiting through
+// busy_timeout when another process holds the file (seen as intermittent 'database is locked' on parallel opens).
+// Retry briefly; once any process has switched, the mode is persistent and the statement succeeds immediately.
+function enableWal(db, attempts = 50) {
+  for (let i = 1; ; i += 1) {
+    try {
+      db.exec('PRAGMA journal_mode = WAL;')
+      return
+    } catch (err) {
+      if (i >= attempts || !/database is locked|SQLITE_BUSY/i.test(String(err?.message || err?.errstr))) throw err
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 + Math.floor(Math.random() * 30)) // sync sleep
+    }
+  }
+}
+
+function withWriteLock(db, fn) {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = fn()
+    db.exec('COMMIT')
+    return result
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {}
+    throw err
+  }
 }
 
 /**
@@ -1304,8 +1339,7 @@ export function seedInitialCustomersIfEmpty() {
 }
 
 // Auto-initialize schema, migrations and initial seed upon load
-getDatabase()
-seedInitialCustomersIfEmpty()
+withWriteLock(getDatabase(), seedInitialCustomersIfEmpty)
 
 /**
  * ────────────────────────────────────────────────────────────────

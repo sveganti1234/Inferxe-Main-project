@@ -760,6 +760,28 @@ class SupabaseTelemetryRepository:
         self._request_json("POST", "routing_decisions", payload=payload, prefer="return=minimal")
         return decision_id
 
+    def list_user_routing_decisions(self, user_id: str, *, limit: int = 50) -> List[Dict[str, Any]]:
+        """Routing decisions owned strictly by `user_id` (from the authenticated API key), newest first."""
+        clean_user_id = user_id.strip() if isinstance(user_id, str) else ""
+        if not clean_user_id:
+            raise SupabaseTelemetryValidationError("Authenticated user identity is required.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 200:
+            raise SupabaseTelemetryValidationError("limit must be an integer between 1 and 200.")
+        data = self._request_json(
+            "GET",
+            "routing_decisions",
+            query_params={
+                "select": "id,user_id,organization_id,api_key_id,mode,selected_offer_id,workload,candidates,created_at",
+                "user_id": f"eq.{clean_user_id}",
+                "order": "created_at.desc",
+                "limit": str(limit),
+            },
+        )
+        if not isinstance(data, list):
+            raise SupabaseTelemetryServiceUnavailableError("Unexpected response querying routing decisions.")
+        # The query already filters on the owner; re-checking keeps a wrong upstream answer from leaking rows.
+        return [row for row in data if isinstance(row, dict) and row.get("user_id") == clean_user_id]
+
 
 def get_telemetry_repository() -> SupabaseTelemetryRepository:
     """FastAPI dependency returning a configured Supabase telemetry repository."""

@@ -1,4 +1,5 @@
 import './support/networkGuard.mjs'  // test isolation guard: must stay the first import (tests/testSafety.test.mjs checks)
+import { sessionTokenFromSetCookie } from './support/adminSessionCookie.mjs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { Readable } from 'node:stream'
@@ -201,7 +202,7 @@ function call(mw, method, url, { body, token } = {}) {
     setHeader(n, v) { this.headers[n.toLowerCase()] = v }, getHeader(n) { return this.headers[n.toLowerCase()] },
     writeHead(c, h = {}) { this.statusCode = c; Object.assign(this.headers, h) }, end(chunk = '') { this.body += chunk },
   }
-  return mw(req, res, () => {}).then(() => ({ status: res.statusCode, json: JSON.parse(res.body || '{}') }))
+  return mw(req, res, () => {}).then(() => ({ status: res.statusCode, json: JSON.parse(res.body || '{}'), sessionToken: sessionTokenFromSetCookie(res.headers['set-cookie']) }))
 }
 
 test('customer list and summary reject missing, forged and customer tokens before touching Supabase', async () => {
@@ -229,7 +230,7 @@ test('an authenticated admin gets one bounded page', { skip: ARGON2_SKIP }, asyn
   assert.equal(login.status, 200, JSON.stringify(login.json))
   const f = stubFetch(() => ({ rows: [profile(1), profile(2)], total: 2 }))
   try {
-    const { status, json } = await call(mw, 'GET', '/api/admin/customers?limit=100000&page=1&search=customer', { token: login.json.token })
+    const { status, json } = await call(mw, 'GET', '/api/admin/customers?limit=100000&page=1&search=customer', { token: login.sessionToken })
     assert.equal(status, 200, JSON.stringify(json))
     assert.equal(json.customers.length, 2)
     const profileCalls = f.calls.filter((c) => c.url.pathname === '/rest/v1/profiles')

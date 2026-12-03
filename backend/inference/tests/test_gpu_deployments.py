@@ -8,9 +8,12 @@ import base64
 import json
 import os
 import sys
+import threading
 import time
 import unittest
+import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -39,7 +42,12 @@ from inference.supabase_deployments import (  # noqa: E402
     DeploymentStoreUnavailableError,
     SupabaseDeploymentRepository,
 )
-from providers.base import ProviderCapacityUnavailableError, ProviderError, ProviderTimeoutError  # noqa: E402
+from providers.base import (  # noqa: E402
+    ProviderCapacityUnavailableError,
+    ProviderError,
+    ProviderInstanceNotFoundError,
+    ProviderTimeoutError,
+)
 from providers.registry import ProviderRegistry  # noqa: E402
 from providers.types import InstanceStatusEnum  # noqa: E402
 
@@ -83,6 +91,14 @@ class InMemoryDeploymentRepo:
         row.update(fields)
         return dict(row)
 
+    def update_if_status(self, user_id, deployment_id, expected_statuses, fields):
+        if self.fail_updates:
+            raise DeploymentStoreUnavailableError("db down")
+        row = self.rows.get(str(deployment_id))
+        if not row or row["user_id"] != user_id or row.get("status") not in set(expected_statuses):
+            return None
+        return self.update(user_id, deployment_id, fields)
+
 
 class FakeSshRepo:
     def __init__(self):
@@ -104,11 +120,29 @@ def make_service(enabled=("mock",), timeout=5.0):
 
 
 class TestCatalogueAndSelection(unittest.TestCase):
-    def test_offerings_come_only_from_enabled_providers(self):
-        service, *_ = make_service(enabled=("mock",))
+    def test_offerings_come_only_from_enabled_providers_and_expose_supports_notebooks(self):
+        service, *_ = make_service(enabled=("mock", "jarvislabs"))
         offerings = service.list_offerings()
         self.assertTrue(offerings)
-        self.assertEqual({o.provider_id for o in offerings}, {"mock"})
+        self.assertEqual({o.provider_id for o in offerings}, {"mock", "jarvislabs"})
+        self.assertTrue(all(o.supports_notebooks is True for o in offerings if o.provider_id == "mock"))
+        self.assertTrue(all(o.supports_notebooks is False for o in offerings if o.provider_id == "jarvislabs"))
+
+    def test_select_offering_rejects_per_offering_unsupported_notebooks(self):
+        registry = ProviderRegistry(enabled=["mock"])
+        mock = registry.get("mock")
+        orig_list = mock.list_offerings
+
+        async def with_unsupported_offering():
+            offers = await orig_list()
+            return [o.model_copy(update={"supports_notebooks": False}) if o.gpu_id == "l4" else o for o in offers]
+
+        mock.list_offerings = with_unsupported_offering
+        with self.assertRaises(ProviderError) as ctx:
+            asyncio.run(registry.select_offering("l4", provider_id="mock", notebook=True))
+        self.assertEqual(ctx.exception.status_code, 400)
+        with self.assertRaises(ProviderCapacityUnavailableError):
+            asyncio.run(registry.select_offering("l4", notebook=True))
 
     def test_cheapest_enabled_provider_wins_unless_one_is_requested(self):
         registry = ProviderRegistry(enabled=["mock", "jarvislabs"])
@@ -185,6 +219,97 @@ class TestProvisioning(unittest.TestCase):
         stored = repo.rows[ctx.exception.deployment["id"]]
         self.assertEqual(stored["status"], "failed")
         self.assertIn("manual check", stored["error_message"])
+        self.assertTrue(stored["metadata"]["provision_timed_out"])
+        self.assertTrue(stored["metadata"]["reconciliation_required"])
+
+    def test_provider_timeout_finds_and_releases_late_created_instance(self):
+        service, repo, _, registry = make_service(timeout=0.05)
+        mock = registry.get("mock")
+        orig_provision = mock.provision_instance
+        created_handles = {}
+
+        async def slow_that_provisions(request):
+            handle = await orig_provision(request)
+            created_handles[request.deployment_id] = handle
+            await asyncio.sleep(1)
+            return handle
+
+        mock.provision_instance = slow_that_provisions
+        mock.find_instance_by_deployment = AsyncMock(side_effect=lambda dep_id: created_handles.get(dep_id))
+        try:
+            with self.assertRaises(DeploymentProvisioningError) as ctx:
+                service.create("alice", name="x", model_name="m", gpu_id="l4", idempotency_key="timeout-reconcile-1")
+            stored = repo.rows[ctx.exception.deployment["id"]]
+            self.assertEqual(stored["status"], "failed")
+            self.assertEqual(stored["provider_instance_id"], created_handles[stored["id"]].provider_instance_id)
+            self.assertFalse(stored["metadata"]["reconciliation_required"])
+            self.assertEqual(
+                mock._instances[stored["provider_instance_id"]].status,
+                InstanceStatusEnum.TERMINATED,
+            )
+            # Retrying the same idempotency key returns the failed row without re-provisioning.
+            retried = service.create("alice", name="x", model_name="m", gpu_id="l4", idempotency_key="timeout-reconcile-1")
+            self.assertEqual(retried["id"], stored["id"])
+            self.assertEqual(len(mock._instances), 1)
+        finally:
+            delattr(mock, "find_instance_by_deployment")
+
+    def test_provider_timeout_marks_orphaned_when_post_timeout_cleanup_fails(self):
+        service, repo, _, registry = make_service(timeout=0.05)
+        mock = registry.get("mock")
+
+        async def slow(_request):
+            await asyncio.sleep(1)
+
+        mock.provision_instance = slow
+        mock.find_instance_by_deployment = AsyncMock(return_value="mock-inst-late")
+        mock.terminate_instance = AsyncMock(side_effect=ProviderError("terminate down", provider_id="mock"))
+        try:
+            with self.assertRaises(DeploymentProvisioningError) as ctx:
+                service.create("alice", name="x", model_name="m", gpu_id="l4")
+            stored = repo.rows[ctx.exception.deployment["id"]]
+            self.assertEqual(stored["status"], "failed")
+            self.assertEqual(stored["provider_instance_id"], "mock-inst-late")
+            self.assertTrue(stored["metadata"]["orphaned_instance"])
+            self.assertTrue(stored["metadata"]["reconciliation_required"])
+        finally:
+            delattr(mock, "find_instance_by_deployment")
+
+    def test_unexpected_provider_exception_marks_deployment_failed(self):
+        service, repo, _, registry = make_service()
+        registry.get("mock").provision_instance = AsyncMock(side_effect=RuntimeError("unexpected crash"))
+        with self.assertRaises(DeploymentProvisioningError) as ctx:
+            service.create("alice", name="x", model_name="m", gpu_id="l4")
+        stored = repo.rows[ctx.exception.deployment["id"]]
+        self.assertEqual(stored["status"], "failed")
+        self.assertIn("RuntimeError", stored["error_message"])
+
+    def test_failed_provider_handle_releases_instance_and_marks_failed(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        orig_provision = mock.provision_instance
+
+        async def failed_handle(request):
+            handle = await orig_provision(request)
+            failed = handle.model_copy(update={"status": InstanceStatusEnum.FAILED})
+            mock._instances[handle.provider_instance_id] = failed
+            return failed
+
+        mock.provision_instance = failed_handle
+        with self.assertRaises(DeploymentProvisioningError) as ctx:
+            service.create("alice", name="x", model_name="m", gpu_id="l4")
+        stored = repo.rows[ctx.exception.deployment["id"]]
+        self.assertEqual(stored["status"], "failed")
+        self.assertEqual(mock._instances[stored["provider_instance_id"]].status, InstanceStatusEnum.TERMINATED)
+
+    def test_db_update_failure_after_provider_error_does_not_mask_provider_error(self):
+        service, repo, _, registry = make_service()
+        repo.fail_updates = True
+        registry.get("mock").provision_instance = AsyncMock(side_effect=ProviderError("boom", provider_id="mock"))
+        with self.assertRaises(DeploymentProvisioningError) as ctx:
+            service.create("alice", name="x", model_name="m", gpu_id="l4")
+        self.assertIsInstance(ctx.exception.cause, ProviderError)
+        self.assertEqual(ctx.exception.deployment["status"], "failed")
 
     def test_instance_is_released_when_it_cannot_be_recorded(self):
         service, repo, _, registry = make_service()
@@ -194,6 +319,244 @@ class TestProvisioning(unittest.TestCase):
             service.create("alice", name="x", model_name="m", gpu_id="l4")
         (instance,) = mock._instances.values()
         self.assertEqual(instance.status, InstanceStatusEnum.TERMINATED)
+
+    def test_transient_db_update_failure_releases_instance_and_marks_row_terminated(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        orig_update = repo.update
+        calls = {"n": 0}
+
+        def fail_first_update(user_id, dep_id, fields):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise DeploymentStoreUnavailableError("transient db error")
+            return orig_update(user_id, dep_id, fields)
+
+        repo.update = fail_first_update
+        with self.assertRaises(DeploymentStoreError):
+            service.create("alice", name="x", model_name="m", gpu_id="l4", idempotency_key="transient-db-1")
+        (instance,) = mock._instances.values()
+        self.assertEqual(instance.status, InstanceStatusEnum.TERMINATED)
+        (stored,) = repo.rows.values()
+        self.assertEqual(stored["status"], "terminated")
+        self.assertFalse(stored["metadata"]["reconciliation_required"])
+
+    def test_db_update_failure_plus_cleanup_failure_records_orphaned_instance_id(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        orig_update = repo.update
+        calls = {"n": 0}
+
+        def fail_first_update(user_id, dep_id, fields):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise DeploymentStoreUnavailableError("transient db error")
+            return orig_update(user_id, dep_id, fields)
+
+        repo.update = fail_first_update
+        mock.terminate_instance = AsyncMock(side_effect=ProviderError("cleanup failed", provider_id="mock"))
+        with self.assertRaises(DeploymentStoreError):
+            service.create("alice", name="x", model_name="m", gpu_id="l4")
+        (stored,) = repo.rows.values()
+        self.assertEqual(stored["status"], "failed")
+        self.assertTrue(stored["metadata"]["orphaned_instance"])
+        self.assertTrue(stored["metadata"]["reconciliation_required"])
+        self.assertTrue(stored["metadata"]["orphaned_provider_instance_id"].startswith("mock-inst-"))
+
+    def test_missing_row_on_record_update_releases_instance_and_raises(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        repo.update = lambda *_args, **_kwargs: None
+        with self.assertRaises(DeploymentStoreError):
+            service.create("alice", name="x", model_name="m", gpu_id="l4")
+        (instance,) = mock._instances.values()
+        self.assertEqual(instance.status, InstanceStatusEnum.TERMINATED)
+
+    def test_release_treats_missing_provider_instance_as_already_released(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        orig_update = repo.update
+        calls = {"n": 0}
+
+        def fail_first_update(user_id, dep_id, fields):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise DeploymentStoreUnavailableError("transient db error")
+            return orig_update(user_id, dep_id, fields)
+
+        repo.update = fail_first_update
+        mock.terminate_instance = AsyncMock(side_effect=ProviderInstanceNotFoundError("already gone", provider_id="mock"))
+        with self.assertRaises(DeploymentStoreError):
+            service.create("alice", name="x", model_name="m", gpu_id="l4")
+        (stored,) = repo.rows.values()
+        self.assertEqual(stored["status"], "terminated")
+        self.assertFalse(stored["metadata"]["reconciliation_required"])
+
+    def test_idempotency_key_rejects_mismatched_parameters(self):
+        service, _, ssh, _ = make_service()
+        key_id = ssh.add("alice")
+        service.create(
+            "alice",
+            name="x",
+            model_name="m",
+            gpu_id="l4",
+            ssh_key_ids=[key_id],
+            idempotency_key="strict-key-1",
+        )
+        with self.assertRaises(DeploymentRequestError):
+            service.create("alice", name="x", model_name="m", gpu_id="l40s", ssh_key_ids=[key_id], idempotency_key="strict-key-1")
+        with self.assertRaises(DeploymentRequestError):
+            service.create("alice", name="x", model_name="m", gpu_id="l4", provider_id="mock", ssh_key_ids=[key_id], idempotency_key="strict-key-1")
+        with self.assertRaises(DeploymentRequestError):
+            service.create("alice", name="x", model_name="m", gpu_id="l4", ssh_key_ids=[], idempotency_key="strict-key-1")
+        with self.assertRaises(DeploymentRequestError):
+            service.create("alice", name="x", model_name="m", gpu_id="l4", ssh_key_ids=[key_id], notebook=True, idempotency_key="strict-key-1")
+
+    def test_concurrent_create_with_same_idempotency_key_provisions_once(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        orig_provision = mock.provision_instance
+        calls = {"n": 0}
+
+        async def slow_provision(request):
+            calls["n"] += 1
+            await asyncio.sleep(0.05)
+            return await orig_provision(request)
+
+        mock.provision_instance = slow_provision
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(service.create, "alice", "x", "m", "l4", idempotency_key="concurrent-dep-1")
+            f2 = pool.submit(service.create, "alice", "x", "m", "l4", idempotency_key="concurrent-dep-1")
+            r1, r2 = f1.result(timeout=5), f2.result(timeout=5)
+        self.assertEqual(r1["id"], r2["id"])
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(len(repo.rows), 1)
+        self.assertEqual(r1["status"], "running")
+        self.assertEqual(r2["status"], "running")
+
+    def test_delayed_provisioning_does_not_overwrite_terminated_and_releases_instance(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        orig_provision = mock.provision_instance
+        entered = threading.Event()
+        release_provider = threading.Event()
+        seen_dep_ids = []
+
+        async def slow_provision(request):
+            seen_dep_ids.append(request.deployment_id)
+            entered.set()
+            release_provider.wait(timeout=5)
+            return await orig_provision(request)
+
+        mock.provision_instance = slow_provision
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(service.create, "alice", "race", "m", "l4", idempotency_key="race-term-1")
+            self.assertTrue(entered.wait(timeout=5))
+            dep_id = seen_dep_ids[0]
+            terminated = service.terminate("alice", dep_id)
+            self.assertEqual(terminated["status"], "terminated")
+            release_provider.set()
+            with self.assertRaises(DeploymentStateError):
+                fut.result(timeout=5)
+
+        stored = repo.rows[dep_id]
+        self.assertEqual(stored["status"], "terminated")
+        self.assertTrue(stored["provider_instance_id"])
+        self.assertFalse(stored["metadata"]["reconciliation_required"])
+        self.assertEqual(mock._instances[stored["provider_instance_id"]].status, InstanceStatusEnum.TERMINATED)
+
+    def test_delayed_provisioning_does_not_overwrite_failed_and_releases_instance(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        orig_provision = mock.provision_instance
+        entered = threading.Event()
+        release_provider = threading.Event()
+        seen_dep_ids = []
+
+        async def slow_provision(request):
+            seen_dep_ids.append(request.deployment_id)
+            entered.set()
+            release_provider.wait(timeout=5)
+            return await orig_provision(request)
+
+        mock.provision_instance = slow_provision
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(service.create, "alice", "race", "m", "l4", idempotency_key="race-fail-1")
+            self.assertTrue(entered.wait(timeout=5))
+            dep_id = seen_dep_ids[0]
+            meta = dict(repo.rows[dep_id]["metadata"])
+            repo.update_if_status(
+                "alice",
+                dep_id,
+                ("provisioning",),
+                {"status": "failed", "error_message": "Provisioning timed out.", "metadata": {**meta, "provision_timed_out": True}},
+            )
+            release_provider.set()
+            with self.assertRaises(DeploymentStateError):
+                fut.result(timeout=5)
+
+        stored = repo.rows[dep_id]
+        self.assertEqual(stored["status"], "failed")
+        self.assertTrue(stored["metadata"]["provision_timed_out"])
+        self.assertFalse(stored["metadata"]["reconciliation_required"])
+        self.assertEqual(mock._instances[stored["provider_instance_id"]].status, InstanceStatusEnum.TERMINATED)
+
+    def test_delayed_provisioning_records_orphan_if_post_race_release_fails(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        orig_provision = mock.provision_instance
+        entered = threading.Event()
+        release_provider = threading.Event()
+        seen_dep_ids = []
+
+        async def slow_provision(request):
+            seen_dep_ids.append(request.deployment_id)
+            entered.set()
+            release_provider.wait(timeout=5)
+            return await orig_provision(request)
+
+        mock.provision_instance = slow_provision
+        mock.terminate_instance = AsyncMock(side_effect=ProviderError("cleanup failed", provider_id="mock"))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(service.create, "alice", "race", "m", "l4", idempotency_key="race-orphan-1")
+            self.assertTrue(entered.wait(timeout=5))
+            dep_id = seen_dep_ids[0]
+            service.terminate("alice", dep_id)
+            release_provider.set()
+            with self.assertRaises(DeploymentStateError):
+                fut.result(timeout=5)
+
+        stored = repo.rows[dep_id]
+        self.assertEqual(stored["status"], "terminated")
+        self.assertTrue(stored["metadata"]["orphaned_instance"])
+        self.assertTrue(stored["metadata"]["reconciliation_required"])
+        self.assertEqual(stored["metadata"]["orphaned_provider_instance_id"], stored["provider_instance_id"])
+
+    def test_delayed_provider_error_does_not_overwrite_concurrent_termination(self):
+        service, repo, _, registry = make_service()
+        mock = registry.get("mock")
+        entered = threading.Event()
+        release_provider = threading.Event()
+        seen_dep_ids = []
+
+        async def failing_provision(request):
+            seen_dep_ids.append(request.deployment_id)
+            entered.set()
+            release_provider.wait(timeout=5)
+            raise ProviderError("delayed boom", provider_id="mock")
+
+        mock.provision_instance = failing_provision
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(service.create, "alice", "race", "m", "l4", idempotency_key="race-err-1")
+            self.assertTrue(entered.wait(timeout=5))
+            dep_id = seen_dep_ids[0]
+            service.terminate("alice", dep_id)
+            release_provider.set()
+            with self.assertRaises(DeploymentProvisioningError) as ctx:
+                fut.result(timeout=5)
+
+        self.assertEqual(ctx.exception.deployment["status"], "terminated")
+        self.assertEqual(repo.rows[dep_id]["status"], "terminated")
 
 
 class TestLifecycle(unittest.TestCase):
@@ -323,10 +686,12 @@ class TestSupabaseRepository(unittest.TestCase):
         dep_id = str(uuid.uuid4())
         self.repo.get("alice", dep_id)
         self.repo.update("alice", dep_id, {"status": "running"})
+        self.repo.update_if_status("alice", dep_id, ("provisioning",), {"status": "running"})
         for method, url, _ in self.calls:
             self.assertIn("user_id=eq.alice", url)
             self.assertIn(f"id=eq.{dep_id}", url)
         self.assertEqual(self.calls[1][0], "PATCH")
+        self.assertIn("status=in.(provisioning)", urllib.parse.unquote(self.calls[2][1]))
 
     def test_errors_are_classified(self):
         self.response = (409, {}, json.dumps({"code": "23505", "message": "duplicate"}).encode())

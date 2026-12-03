@@ -156,6 +156,23 @@ describe('Customer User Profile & Organization Restoration (media_1795407667415_
     expect(host.textContent).not.toContain('Monthly Spending Limit')
   })
 
+  it('reports an error, not success, when the display name could not be saved', async () => {
+    vi.spyOn(serviceClients, 'updateDisplayName').mockRejectedValue(new Error('network down'))
+    const saveSessionSpy = vi.spyOn(authStore, 'saveSession').mockImplementation(() => {})
+    await renderProfile()
+    const nameInput = host.querySelector('#cx-prof-fullname') as HTMLInputElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(nameInput, 'Ada Lovelace')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      (host.querySelector('.cx-profile-form button[type="submit"]') as HTMLButtonElement).click()
+    })
+    expect(host.textContent).toContain('Your display name could not be updated.')
+    expect(host.textContent).not.toContain('Display name updated.')
+    expect(saveSessionSpy).not.toHaveBeenCalled()
+  })
+
   it('renders Change Account Password card with checklist and eye toggle', async () => {
     await renderProfile()
 

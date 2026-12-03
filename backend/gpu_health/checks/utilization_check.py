@@ -62,6 +62,7 @@ class UtilizationCheck(BaseHealthCheck):
             "gpu_utilization_pct": gpu_util,
             "memory_utilization_pct": mem_util,
             "power_draw_watts": metrics.power_draw_watts,
+            "power_limit_watts": metrics.power_limit_watts,
         }
 
         # High utilization is a load condition rather than a hardware defect

@@ -7,14 +7,27 @@ Tests HTTP responses, payload validation, status codes, and error responses.
 import unittest
 from fastapi.testclient import TestClient
 from inference.main import app
+from inference.admin_auth import require_admin_session
 from gpu_health.service import get_gpu_health_service
 from gpu_health.collectors.mock_collector import MockGpuCollector
 from gpu_health.core.engine import GpuHealthEngine
 
 
+class TestGpuHealthAuth(unittest.TestCase):
+
+    def test_every_health_route_rejects_anonymous_requests(self):
+        client = TestClient(app)
+        for method, url in [("get", "/api/v1/gpu/health"), ("get", "/api/v1/gpu/health/history"),
+                            ("get", "/api/v1/gpu/health/mock-gpu-0"), ("post", "/api/v1/gpu/health/mock-gpu-0/check"),
+                            ("post", "/api/v1/gpu/health/mock-gpu-0/readiness"), ("get", "/api/v1/gpu/health/mock-gpu-0/history")]:
+            self.assertEqual(getattr(client, method)(url).status_code, 401, url)
+
+
 class TestGpuHealthApiRoutes(unittest.TestCase):
 
     def setUp(self):
+        app.dependency_overrides[require_admin_session] = lambda: "test-admin"
+        self.addCleanup(app.dependency_overrides.pop, require_admin_session, None)
         self.client = TestClient(app)
         # Force service to use deterministic mock collector for testing
         self.collector = MockGpuCollector()
@@ -30,6 +43,10 @@ class TestGpuHealthApiRoutes(unittest.TestCase):
         self.assertGreaterEqual(data["total_gpus"], 4)
         self.assertIn("healthy_count", data)
         self.assertIn("items", data)
+        first = data["items"][0]
+        self.assertEqual(first["source"], "mock")
+        self.assertIn("metrics", first)
+        self.assertIn("temperature_celsius", first["metrics"])
 
     def test_get_specific_gpu_health(self):
         """GET /api/v1/gpu/health/{gpu_id} returns detailed HealthReport."""

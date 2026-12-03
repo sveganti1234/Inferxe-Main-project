@@ -14,7 +14,7 @@ import asyncio
 from pathlib import Path
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
@@ -29,6 +29,12 @@ load_backend_env()
 
 from inference.supabase_ssh_keys import close_shared_ssh_keys_http_client
 from inference.supabase_notebooks import close_shared_notebooks_http_client
+from inference.deployment_reconciler import (
+    build_default_reconciler,
+    get_reconciler_interval_seconds,
+    is_reconciler_enabled,
+    run_reconciliation_loop,
+)
 from inference.database import (
     LEGACY_SQL_CONFIGURED,
     init_db,
@@ -40,6 +46,7 @@ from inference.database import (
 from inference.routes import router, _close_health_http_client
 from gpu_health.routes import router as gpu_health_router
 from inference.notebook_proxy import router as notebook_proxy_router
+from inference.admin_auth import require_admin_session
 from inference.volume_auth import VolumeAPIError
 from inference.volume_sync_routes import router as volume_sync_router
 from inference.volume_cleanup import router as volume_cleanup_router
@@ -105,9 +112,31 @@ async def lifespan(app: FastAPI):
         queue_seconds,
     )
 
+    reconciler_stop = asyncio.Event()
+    reconciler_task = None
+    app.state.deployment_reconciler = None
+    if supabase_configured and is_reconciler_enabled():
+        reconciler = build_default_reconciler()
+        app.state.deployment_reconciler = reconciler
+        reconciler_task = asyncio.create_task(
+            run_reconciliation_loop(
+                reconciler,
+                get_reconciler_interval_seconds(),
+                reconciler_stop,
+            )
+        )
+
     try:
         yield
     finally:
+        reconciler_stop.set()
+        if reconciler_task is not None:
+            reconciler_task.cancel()
+            try:
+                await reconciler_task
+            except asyncio.CancelledError:
+                pass
+        app.state.deployment_reconciler = None
         app.state.inference_slots = None  # do not leave a semaphore bound to a finished loop
         close_shared_ssh_keys_http_client()
         close_shared_notebooks_http_client()
@@ -144,11 +173,11 @@ def _get_cors_origins() -> list[str]:
     return origins
 
 
-# CORS configuration
+# CORS configuration: explicit origins only (no *.vercel.app pattern: anyone can deploy there). On Render the
+# gateway replaces these headers with its own allowlist (backend/scripts/corsPolicy.mjs).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_get_cors_origins(),
-    allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -157,7 +186,7 @@ app.add_middleware(
 # Mount inference endpoints
 app.include_router(router)
 # Mount GPU Health Check Engine endpoints
-app.include_router(gpu_health_router)
+app.include_router(gpu_health_router, dependencies=[Depends(require_admin_session)])  # admin/superadmin only: checks run on the host GPU and write fleet history
 # Mount the notebook proxy (/nb/<notebook id>/... -> the notebook's JupyterLab)
 app.include_router(notebook_proxy_router)
 # Mount Persistent Volume Sync file endpoints (/api/v1/storage/volumes/{id}/files|uploads|downloads)

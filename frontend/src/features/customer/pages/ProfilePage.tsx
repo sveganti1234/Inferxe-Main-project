@@ -34,8 +34,8 @@ export default function ProfilePage() {
   const sessionUser = session?.user
 
   // ── Identity ──
-  const savedName = workspace?.profile?.full_name || sessionUser?.fullName || 'Vegantisahith'
-  const profileEmail = workspace?.profile?.email || sessionUser?.email || 'vegantisahith@gmail.com'
+  const savedName = workspace?.profile?.full_name || sessionUser?.fullName || ''  // no invented personal name
+  const profileEmail = workspace?.profile?.email || sessionUser?.email || ''  // no invented personal email
   // Organization is shown for context only; it is managed on the Workspace Settings page.
   const orgName =
     (workspace ? selectProfileSummary(workspace).organization?.name : null) ||

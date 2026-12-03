@@ -9,10 +9,13 @@ Prices come from the provider offering on the server, never from the client. The
 """
 
 import asyncio
+import contextlib
+import inspect
 import logging
+import threading
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from inference.supabase_deployments import (
     DeploymentConflictError,
@@ -75,6 +78,41 @@ def _status_fields(new_status: str, row: Dict[str, Any]) -> Dict[str, Any]:
     return fields
 
 
+class _KeyLockPool:
+    """Ref-counted per-key mutexes so concurrent retries with the same idempotency key serialize without leaking memory."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: Dict[Tuple[str, str], List[Any]] = {}
+
+    @contextlib.contextmanager
+    def acquire(self, user_id: str, key: Optional[str]) -> Iterator[None]:
+        if not key:
+            yield
+            return
+        slot_key = (user_id, key)
+        with self._guard:
+            entry = self._locks.get(slot_key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                self._locks[slot_key] = entry
+            entry[1] += 1
+            lock = entry[0]
+        try:
+            with lock:
+                yield
+        finally:
+            with self._guard:
+                current = self._locks.get(slot_key)
+                if current is not None:
+                    current[1] -= 1
+                    if current[1] <= 0:
+                        self._locks.pop(slot_key, None)
+
+
+_DEPLOYMENT_KEY_LOCKS = _KeyLockPool()
+
+
 class GpuDeploymentService:
     def __init__(
         self,
@@ -93,7 +131,7 @@ class GpuDeploymentService:
     def _run(self, coro, provider_id: str = ""):
         try:
             return asyncio.run(asyncio.wait_for(coro, self.provider_timeout))
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, TimeoutError):
             raise ProviderTimeoutError(
                 f"Provider did not respond within {self.provider_timeout:.0f}s", provider_id=provider_id
             ) from None
@@ -103,6 +141,56 @@ class GpuDeploymentService:
         return self._run(self.registry.list_offerings())
 
     # ── Create ─────────────────────────────────────────────────────────────────────────────────────────
+    @staticmethod
+    def validate_idempotency_match(
+        existing: Dict[str, Any],
+        *,
+        name: str,
+        model_name: str,
+        gpu_id: str,
+        provider_id: Optional[str] = None,
+        region: Optional[str] = None,
+        ssh_key_ids: Optional[List[uuid.UUID]] = None,
+        notebook: bool = False,
+    ) -> None:
+        """Reject reusing an idempotency key for a different workload or hardware configuration."""
+        meta = existing.get("metadata") or {}
+        if bool(notebook) != (meta.get("workload") == "notebook"):
+            detail = (
+                "This idempotency key is already used by a deployment that is not a notebook."
+                if notebook
+                else "This idempotency key is already used by a notebook deployment."
+            )
+            raise DeploymentRequestError(detail)
+
+        existing_gpu = meta.get("gpu_id")
+        if existing_gpu and existing_gpu != gpu_id:
+            raise DeploymentRequestError("Idempotency key was already used with a different gpu_id.")
+        if existing.get("model_name") and existing.get("model_name") != model_name:
+            raise DeploymentRequestError("Idempotency key was already used with a different model_name.")
+        if existing.get("name") is not None and existing.get("name") != name:
+            raise DeploymentRequestError("Idempotency key was already used with a different name.")
+
+        req_provider = provider_id.strip().lower() if isinstance(provider_id, str) and provider_id.strip() else None
+        if "requested_provider_id" in meta and meta.get("requested_provider_id") != req_provider:
+            raise DeploymentRequestError("Idempotency key was already used with a different provider_id.")
+        if req_provider is not None and (existing.get("provider_id") or "").lower() != req_provider:
+            raise DeploymentRequestError("Idempotency key was already used with a different provider_id.")
+
+        req_region = region.strip() if isinstance(region, str) and region.strip() else None
+        if "requested_region" in meta and meta.get("requested_region") != req_region:
+            raise DeploymentRequestError("Idempotency key was already used with a different region.")
+        if req_region is not None and existing.get("region") != req_region:
+            raise DeploymentRequestError("Idempotency key was already used with a different region.")
+
+        try:
+            req_keys = [str(uuid.UUID(str(k))) for k in dict.fromkeys(ssh_key_ids or [])]
+        except ValueError as err:
+            raise DeploymentRequestError("Invalid SSH key identifier.") from err
+        existing_keys = [k["id"] for k in (meta.get("ssh_keys") or []) if isinstance(k, dict) and k.get("id")]
+        if req_keys != existing_keys:
+            raise DeploymentRequestError("Idempotency key was already used with different SSH keys.")
+
     def create(
         self,
         user_id: str,
@@ -121,9 +209,49 @@ class GpuDeploymentService:
         provider's default model-serving setup used by normal GPU deployments.
         deployment_id: server-generated id to use for the new row, for callers that must configure the container
         with it before launch (notebooks). A retried idempotency key still returns the existing row instead."""
+        with _DEPLOYMENT_KEY_LOCKS.acquire(user_id, idempotency_key):
+            return self._create_locked(
+                user_id=user_id,
+                name=name,
+                model_name=model_name,
+                gpu_id=gpu_id,
+                provider_id=provider_id,
+                region=region,
+                ssh_key_ids=ssh_key_ids,
+                idempotency_key=idempotency_key,
+                notebook=notebook,
+                container=container,
+                deployment_id=deployment_id,
+            )
+
+    def _create_locked(
+        self,
+        *,
+        user_id: str,
+        name: str,
+        model_name: str,
+        gpu_id: str,
+        provider_id: Optional[str],
+        region: Optional[str],
+        ssh_key_ids: Optional[List[uuid.UUID]],
+        idempotency_key: Optional[str],
+        notebook: bool,
+        container: Optional[ContainerConfig],
+        deployment_id: Optional[str],
+    ) -> Dict[str, Any]:
         if idempotency_key:
             existing = self.repo.get_by_idempotency_key(user_id, idempotency_key)
             if existing:
+                self.validate_idempotency_match(
+                    existing,
+                    name=name,
+                    model_name=model_name,
+                    gpu_id=gpu_id,
+                    provider_id=provider_id,
+                    region=region,
+                    ssh_key_ids=ssh_key_ids,
+                    notebook=notebook,
+                )
                 return existing
 
         if provider_id and (notebook or container is not None):
@@ -146,6 +274,8 @@ class GpuDeploymentService:
             raise DeploymentRequestError(f"Provider '{provider.provider_id}' does not support SSH keys yet.")
 
         deployment_id = str(uuid.UUID(str(deployment_id))) if deployment_id else str(uuid.uuid4())
+        req_provider = provider_id.strip().lower() if isinstance(provider_id, str) and provider_id.strip() else None
+        req_region = region.strip() if isinstance(region, str) and region.strip() else None
         row = {
             "id": deployment_id,
             "user_id": user_id,
@@ -161,6 +291,8 @@ class GpuDeploymentService:
             "metadata": {
                 "gpu_id": offer.gpu_id,
                 "pricing_type": offer.pricing_type.value,
+                "requested_provider_id": req_provider,
+                "requested_region": req_region,
                 "ssh_keys": [{"id": str(k.id), "fingerprint": k.fingerprint} for k in keys],
                 **({"workload": "notebook"} if notebook else {}),
                 # Env values are never stored: they may carry secrets. Names are enough to audit what was sent.
@@ -176,6 +308,16 @@ class GpuDeploymentService:
         except DeploymentConflictError:
             existing = self.repo.get_by_idempotency_key(user_id, idempotency_key) if idempotency_key else None
             if existing:  # a concurrent request with the same key won the race
+                self.validate_idempotency_match(
+                    existing,
+                    name=name,
+                    model_name=model_name,
+                    gpu_id=gpu_id,
+                    provider_id=provider_id,
+                    region=region,
+                    ssh_key_ids=ssh_key_ids,
+                    notebook=notebook,
+                )
                 return existing
             raise
 
@@ -196,18 +338,69 @@ class GpuDeploymentService:
         )
         try:
             handle = self._run(provider.provision_instance(request), provider.provider_id)
-        except ProviderError as err:
-            logger.warning("Provisioning failed for deployment %s on %s (%s).",
-                           deployment_id, provider.provider_id, type(err).__name__)
+        except Exception as exc:  # noqa: BLE001 - ensure non-ProviderError crashes still transition row out of provisioning
+            err = (
+                exc
+                if isinstance(exc, ProviderError)
+                else ProviderError(
+                    f"Unexpected provider failure ({type(exc).__name__})",
+                    provider_id=provider.provider_id,
+                )
+            )
+            logger.warning(
+                "Provisioning failed for deployment %s on %s (%s).",
+                deployment_id,
+                provider.provider_id,
+                type(exc).__name__,
+            )
             message = err.message
+            found_id: Optional[str] = None
+            meta_updates: Optional[Dict[str, Any]] = None
             if isinstance(err, ProviderTimeoutError):
-                # shortcut: the provider may still create the instance; a reconciler that lists provider instances
-                # by name (inferxe-<deployment id>) is needed before real providers go live.
-                message += "; the provider may still create the instance, so it needs a manual check"
-            failed = self.repo.update(user_id, deployment_id, {
-                **_status_fields("failed", row), "error_message": message[:ERROR_MESSAGE_MAX],
-            })
-            raise DeploymentProvisioningError(failed or row, err) from err
+                found_id, released = self._reconcile_timeout(provider, deployment_id)
+                if found_id and released:
+                    message = f"{err.message}; instance {found_id} was found after timeout and released"
+                    meta_updates = {"provision_timed_out": True, "reconciliation_required": False}
+                elif found_id:
+                    message = f"{err.message}; instance {found_id} was found after timeout but cleanup failed, manual check required"
+                    meta_updates = {
+                        "provision_timed_out": True,
+                        "reconciliation_required": True,
+                        "orphaned_instance": True,
+                    }
+                else:
+                    # shortcut: the provider may still create the instance; a reconciler that lists provider instances
+                    # by name (inferxe-<deployment id>) is needed when adapters lack direct lookup.
+                    message += "; the provider may still create the instance, so it needs a manual check"
+                    meta_updates = {"provision_timed_out": True, "reconciliation_required": True}
+            failed = self._mark_failed(
+                user_id,
+                deployment_id,
+                row,
+                message,
+                provider_instance_id=found_id,
+                metadata_updates=meta_updates,
+            )
+            raise DeploymentProvisioningError(failed, err) from exc
+
+        if handle.status == InstanceStatusEnum.FAILED:
+            released = True
+            if handle.provider_instance_id:
+                released = self._release(provider, handle.provider_instance_id, deployment_id)
+            err = ProviderError(
+                f"Provider returned failed status for deployment {deployment_id}",
+                provider_id=provider.provider_id,
+            )
+            meta_updates = None if released else {"orphaned_instance": True, "reconciliation_required": True}
+            failed = self._mark_failed(
+                user_id,
+                deployment_id,
+                row,
+                err.message if released else f"{err.message}; instance cleanup failed, manual check required",
+                provider_instance_id=handle.provider_instance_id,
+                metadata_updates=meta_updates,
+            )
+            raise DeploymentProvisioningError(failed, err)
 
         fields = {
             **_status_fields(STATUS_FROM_PROVIDER[handle.status], row),
@@ -221,21 +414,220 @@ class GpuDeploymentService:
             fields["metadata"] = {**(row.get("metadata") or {}),
                                   "port_mappings": {str(c): p for c, p in handle.port_mappings.items()}}
         try:
-            updated = self.repo.update(user_id, deployment_id, fields)
+            updated = self._update_if_status(user_id, deployment_id, ("provisioning",), fields)
         except DeploymentStoreError:
             # The instance exists but we could not record it: release it rather than leave a billed GPU untracked.
-            self._release(provider, handle.provider_instance_id, deployment_id)
+            self._handle_record_failure(user_id, deployment_id, row, provider, handle.provider_instance_id)
             raise
-        return updated or {**row, **fields}
+        if updated is None:
+            current = None
+            try:
+                current = self.repo.get(user_id, deployment_id)
+            except DeploymentStoreError:
+                pass
+            if current is not None and current.get("status") != "provisioning":
+                self._release_after_state_change(
+                    user_id, deployment_id, current, provider, handle.provider_instance_id
+                )
+                raise DeploymentStateError(
+                    f"Deployment {deployment_id} exited provisioning before launch completed "
+                    f"(current: {current.get('status')})."
+                )
+            self._handle_record_failure(user_id, deployment_id, row, provider, handle.provider_instance_id)
+            raise DeploymentStoreError(f"Deployment {deployment_id} was not found when recording provider instance.")
+        return updated
 
-    def _release(self, provider: BaseGpuProvider, provider_instance_id: str, deployment_id: str) -> None:
+    def _reconcile_timeout(self, provider: BaseGpuProvider, deployment_id: str) -> Tuple[Optional[str], bool]:
+        """Best-effort lookup and release when a provider call times out and the adapter supports lookup."""
+        finder = getattr(provider, "find_instance_by_deployment", None)
+        if not callable(finder):
+            return None, False
+        try:
+            found = finder(deployment_id)
+            if inspect.isawaitable(found):
+                found = self._run(found, provider.provider_id)
+        except Exception as err:  # noqa: BLE001 - best-effort; never mask the original timeout
+            logger.warning(
+                "Post-timeout instance lookup failed for deployment %s on %s (%s).",
+                deployment_id,
+                provider.provider_id,
+                type(err).__name__,
+            )
+            return None, False
+        if not found:
+            return None, False
+        found_id = found if isinstance(found, str) else getattr(found, "provider_instance_id", None)
+        if not found_id:
+            return None, False
+        return str(found_id), self._release(provider, str(found_id), deployment_id)
+
+    def _update_if_status(
+        self,
+        user_id: str,
+        deployment_id: str,
+        expected_statuses: Tuple[str, ...],
+        fields: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Atomically update a row only if its status still matches `expected_statuses`."""
+        updater = getattr(self.repo, "update_if_status", None)
+        if callable(updater):
+            return updater(user_id, deployment_id, expected_statuses, fields)
+        current = self.repo.get(user_id, deployment_id)
+        if current is None or current.get("status") not in expected_statuses:
+            return None
+        return self.repo.update(user_id, deployment_id, fields)
+
+    def _mark_failed(
+        self,
+        user_id: str,
+        deployment_id: str,
+        row: Dict[str, Any],
+        message: str,
+        *,
+        provider_instance_id: Optional[str] = None,
+        metadata_updates: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Persist failed deployment state without overwriting concurrent termination or masking provider errors."""
+        fields: Dict[str, Any] = {
+            **_status_fields("failed", row),
+            "error_message": message[:ERROR_MESSAGE_MAX],
+        }
+        if provider_instance_id:
+            fields["provider_instance_id"] = provider_instance_id
+        if metadata_updates:
+            fields["metadata"] = {**(row.get("metadata") or {}), **metadata_updates}
+        try:
+            updated = self._update_if_status(user_id, deployment_id, ("provisioning",), fields)
+            if updated is not None:
+                return updated
+            existing = self.repo.get(user_id, deployment_id)
+            if existing is None:
+                return {**row, **fields}
+            # Another worker/request already transitioned the row (e.g., to 'terminated' or 'failed').
+            # Preserve its terminal status while recording any discovered provider_instance_id or orphan flags.
+            patch: Dict[str, Any] = {}
+            if provider_instance_id and not existing.get("provider_instance_id"):
+                patch["provider_instance_id"] = provider_instance_id
+            if metadata_updates:
+                patch["metadata"] = {**(existing.get("metadata") or {}), **metadata_updates}
+            if patch and existing.get("status"):
+                merged = self._update_if_status(user_id, deployment_id, (existing["status"],), patch)
+                return merged or {**existing, **patch}
+            return existing
+        except DeploymentStoreError as db_err:
+            logger.error(
+                "Failed to update deployment %s to failed after provisioning error (%s); row may remain in '%s'.",
+                deployment_id,
+                type(db_err).__name__,
+                row.get("status"),
+            )
+            return {**row, **fields}
+
+    def _release_after_state_change(
+        self,
+        user_id: str,
+        deployment_id: str,
+        current: Dict[str, Any],
+        provider: BaseGpuProvider,
+        provider_instance_id: str,
+    ) -> None:
+        """Release a newly created provider instance when the deployment exited 'provisioning' mid-launch."""
+        released = self._release(provider, provider_instance_id, deployment_id)
+        current_status = current.get("status")
+        meta = dict(current.get("metadata") or {})
+        update_meta = (
+            {**meta, "orphaned_instance": False, "reconciliation_required": False}
+            if released
+            else {
+                **meta,
+                "orphaned_instance": True,
+                "reconciliation_required": True,
+                "orphaned_provider_instance_id": provider_instance_id,
+            }
+        )
+        fields: Dict[str, Any] = {"metadata": update_meta}
+        if not current.get("provider_instance_id"):
+            fields["provider_instance_id"] = provider_instance_id
+        if not released and current_status == "failed":
+            fields["error_message"] = (
+                f"Deployment failed during launch and cleanup of instance {provider_instance_id} failed; "
+                "manual cleanup required."
+            )[:ERROR_MESSAGE_MAX]
+        try:
+            if current_status:
+                self._update_if_status(user_id, deployment_id, (current_status,), fields)
+        except DeploymentStoreError as db_err:
+            logger.error(
+                "Failed to record post-race cleanup outcome for deployment %s (%s); "
+                "status=%s provider_instance_id=%s released=%s.",
+                deployment_id,
+                type(db_err).__name__,
+                current_status,
+                provider_instance_id,
+                released,
+            )
+
+    def _handle_record_failure(
+        self,
+        user_id: str,
+        deployment_id: str,
+        row: Dict[str, Any],
+        provider: BaseGpuProvider,
+        provider_instance_id: str,
+    ) -> None:
+        """Release the provider instance and record the cleanup outcome so the row avoids staying in provisioning."""
+        released = self._release(provider, provider_instance_id, deployment_id)
+        if released:
+            cleanup_fields: Dict[str, Any] = {
+                **_status_fields("terminated", row),
+                "error_message": "Provisioned instance was released after failing to record deployment.",
+                "metadata": {**(row.get("metadata") or {}), "reconciliation_required": False},
+            }
+        else:
+            cleanup_fields = {
+                **_status_fields("failed", row),
+                "error_message": (
+                    f"Failed to record deployment and release instance {provider_instance_id}; "
+                    "manual cleanup required."
+                )[:ERROR_MESSAGE_MAX],
+                "metadata": {
+                    **(row.get("metadata") or {}),
+                    "orphaned_instance": True,
+                    "reconciliation_required": True,
+                    "orphaned_provider_instance_id": provider_instance_id,
+                },
+            }
+        try:
+            self._update_if_status(user_id, deployment_id, ("provisioning",), cleanup_fields)
+        except DeploymentStoreError as db_err:
+            logger.error(
+                "Failed to record cleanup outcome for deployment %s (%s); row may remain in '%s' "
+                "(provider_instance_id=%s, released=%s).",
+                deployment_id,
+                type(db_err).__name__,
+                row.get("status"),
+                provider_instance_id,
+                released,
+            )
+
+    def _release(self, provider: BaseGpuProvider, provider_instance_id: str, deployment_id: str) -> bool:
         try:
             self._run(provider.terminate_instance(provider_instance_id), provider.provider_id)
             logger.warning("Released instance %s after failing to record deployment %s.",
                            provider_instance_id, deployment_id)
+            return True
+        except ProviderInstanceNotFoundError:
+            logger.info(
+                "Instance %s (%s) for deployment %s was already absent at provider during cleanup.",
+                provider_instance_id,
+                provider.provider_id,
+                deployment_id,
+            )
+            return True
         except Exception as err:  # noqa: BLE001 - must log, never mask the original failure
             logger.error("ORPHANED instance %s (%s) for deployment %s: cleanup failed (%s).",
                          provider_instance_id, provider.provider_id, deployment_id, type(err).__name__)
+            return False
 
     # ── Read ───────────────────────────────────────────────────────────────────────────────────────────
     def list(self, user_id: str) -> List[Dict[str, Any]]:
@@ -294,6 +686,10 @@ class GpuDeploymentService:
         if row["status"] != "stopped":
             raise DeploymentStateError(f"Only stopped deployments can be resumed (current: {row['status']}).")
         provider = self.registry.get(row["provider_id"])
+        # Stamped before the provider call: the reconciler times out 'provisioning' from this, not created_at,
+        # so a resumed instance is never released as stuck.
+        meta = {**(row.get("metadata") or {}), "provisioning_started_at": _now()}
+        row = self.repo.update(user_id, deployment_id, {"metadata": meta}) or {**row, "metadata": meta}
         self._run(provider.resume_instance(row["provider_instance_id"]), provider.provider_id)
         return self._sync(row, fallback_status="provisioning")
 

@@ -24,6 +24,8 @@ import {
   type CheckoutCoupon,
   type ListingView,
 } from '../data/marketplace'
+import { CustomerApiError } from '../data/http'
+import { newOrderNumber } from '../data/orderNumber'
 import { createOrder } from '../data/serviceClients'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
@@ -118,10 +120,16 @@ export default function CheckoutPage() {
       return
     }
 
+    let orderNumber: string
+    try {
+      orderNumber = newOrderNumber()
+    } catch (err) {
+      setCouponError(err instanceof Error ? err.message : 'A secure order number could not be generated.')
+      return
+    }
+
     setIsProcessing(true)
     setCouponError('')
-
-    const orderNumber = `ORD-${Math.floor(8500 + Math.random() * 900)}`
     const now = new Date()
     const startDate = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
     const endTimestamp = new Date(now.getTime() + duration * 60 * 60 * 1000)
@@ -159,8 +167,10 @@ export default function CheckoutPage() {
     try {
       await createOrder(payload)
       if (refresh) refresh()
-    } catch {
-      // Dev mode: order creation gracefully registered in state
+    } catch (err) {
+      setIsProcessing(false)
+      setCouponError(err instanceof CustomerApiError ? err.message : 'The order could not be created. Please try again.')
+      return // no receipt for an order that does not exist
     }
 
     setTimeout(() => {
@@ -425,7 +435,7 @@ export default function CheckoutPage() {
               variant="primary"
               className="cx-checkout-pay-btn"
               onClick={handlePayAndReserve}
-              disabled={isProcessing}
+              disabled={isProcessing || Boolean(confirmedReceipt)}
             >
               {isProcessing ? (
                 <>Processing Reservation…</>

@@ -20,8 +20,8 @@ import { emptyWorkspace, jsonResponse, workspaceEnvelope } from './fixtures'
 
 const mockFetch = vi.mocked(globalThis.fetch)
 const SESSION_KEY = 'inferxe_auth_session'
-const CLIENT_ID = '334trhnhmim8v42gq4bgk7umst'
-const ISSUER = 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_cYw1QjgbQ'
+const CLIENT_ID = 'testappclient0000000000000'
+const ISSUER = 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_TestPool01'
 const b64url = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')
 
 function storeCustomerSession() {

@@ -780,12 +780,13 @@ def create_notebook_instance(
 def list_notebooks(
     user_id: str = Depends(require_cognito_user),
     repo: SupabaseNotebookRepository = Depends(get_notebook_repository),
+    deployments: GpuDeploymentService = Depends(get_gpu_deployment_service),
 ):
     """
     List customer notebooks from Supabase with tenant isolation.
     """
     try:
-        notebooks = list_user_notebooks(repo=repo, user_id=user_id)
+        notebooks = list_user_notebooks(repo=repo, user_id=user_id, deployments=deployments)
     except (NotebookValidationError, SupabaseNotebookValidationError) as ve:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -801,6 +802,8 @@ def list_notebooks(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Upstream notebook database rejected the request.",
         )
+    except _GPU_ERRORS as err:
+        raise _gpu_http_error(err)
     except HTTPException:
         raise
     except Exception as e:
@@ -1118,10 +1121,16 @@ def reset_notebook_token(
     id: str,
     user_id: str = Depends(require_cognito_user),
     repo: SupabaseNotebookRepository = Depends(get_notebook_repository),
+    deployments: GpuDeploymentService = Depends(get_gpu_deployment_service),
 ):
     nb_uuid = _notebook_uuid(id)
     try:
-        notebook, raw_token = rotate_notebook_token(repo=repo, user_id=user_id, notebook_id=nb_uuid)
+        notebook, raw_token = rotate_notebook_token(
+            repo=repo,
+            user_id=user_id,
+            notebook_id=nb_uuid,
+            deployments=deployments,
+        )
     except Exception as err:
         raise _notebook_access_error(err)
     response = NotebookTokenResponse(notebook_id=str(notebook.id), access_token=raw_token)
@@ -1236,15 +1245,30 @@ def get_notebook_runtime_logs(
             name=res["name"],
             status=res["status"],
             logs=res["logs"],
-            is_simulated=True,
+            is_simulated=bool(res["is_simulated"]),
         )
     except NotebookNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Notebook not found.",
         )
+    except (NotebookValidationError, SupabaseNotebookValidationError) as ve:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(ve),
+        )
+    except SupabaseNotebookServiceUnavailableError as sue:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(sue),
+        )
+    except SupabaseNotebookError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Upstream notebook database rejected the request.",
+        )
     except Exception as e:
-        logger.error("Error retrieving notebook logs: %s", str(e))
+        logger.error("Error retrieving notebook logs (%s).", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to load notebook logs.",
@@ -1277,15 +1301,30 @@ def get_notebook_instance_telemetry(
             name=res["name"],
             status=res["status"],
             telemetry=res["telemetry"],
-            is_simulated=True,
+            is_simulated=bool(res["is_simulated"]),
         )
     except NotebookNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Notebook not found.",
         )
+    except (NotebookValidationError, SupabaseNotebookValidationError) as ve:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(ve),
+        )
+    except SupabaseNotebookServiceUnavailableError as sue:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(sue),
+        )
+    except SupabaseNotebookError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Upstream notebook database rejected the request.",
+        )
     except Exception as e:
-        logger.error("Error retrieving notebook telemetry: %s", str(e))
+        logger.error("Error retrieving notebook telemetry (%s).", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to load notebook telemetry.",
@@ -1442,6 +1481,27 @@ def recommend_placement(
         # Like inference telemetry: a recording failure must not fail the customer's request.
         logger.error("Failed to record routing decision (%s).", type(e).__name__)
     return {"success": True, "decision_id": decision_id, **result}
+
+
+@router.get(
+    "/recommend/decisions",
+    summary="Routing Decision History",
+    description="The authenticated customer's most recent routing decisions (from POST /recommend), newest first.",
+)
+def routing_decision_history(
+    limit: int = 50,
+    api_key: SupabaseAPIKeyRecord = Depends(verify_customer_api_key),
+    telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
+):
+    if limit < 1 or limit > 200:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="limit must be between 1 and 200.")
+    try:
+        decisions = telemetry_repo.list_user_routing_decisions(api_key.user_id, limit=limit)
+    except SupabaseTelemetryServiceUnavailableError:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Routing history is unavailable.")
+    except SupabaseTelemetryError:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Upstream database rejected the request.")
+    return {"success": True, "count": len(decisions), "decisions": decisions}
 
 
 @router.post(

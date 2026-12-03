@@ -8,6 +8,7 @@
  */
 
 import { getSession, ensureFreshSession } from './authStore'
+import { sessionAuthHeaders } from './sessionAuth'
 import { apiErrorDetail } from './apiConfig'
 
 const NOTIFICATIONS_API_BASE =
@@ -84,7 +85,7 @@ function getAuthHeaders(): HeadersInit {
   return {
     'Content-Type': 'application/json',
     Accept: 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...sessionAuthHeaders(token),
   }
 }
 

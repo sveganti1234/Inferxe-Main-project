@@ -27,6 +27,7 @@ LIVE_TEST_MODULES = (
     "test_gpu_runtime_monitoring.py",
     "test_live_db_extras.py",
     "test_rls_service_tables.py",
+    "test_payment_orders_live.py",
 )
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
