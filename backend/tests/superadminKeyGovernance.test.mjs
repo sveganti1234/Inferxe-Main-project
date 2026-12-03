@@ -1,4 +1,5 @@
 import './support/networkGuard.mjs'
+import { sessionTokenFromSetCookie } from './support/adminSessionCookie.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import crypto from 'node:crypto'
@@ -98,7 +99,7 @@ function dispatchRequest(middleware, { method = 'GET', url = '/', headers = {}, 
       try {
         parsed = responseData ? JSON.parse(responseData) : {}
       } catch {}
-      resolve({ status: statusCode, headers: resHeaders, body: parsed })
+      resolve({ status: statusCode, headers: resHeaders, body: parsed, sessionToken: sessionTokenFromSetCookie(resHeaders['set-cookie']) })
     }
 
     try {
@@ -424,7 +425,7 @@ test('Phase 2A: Super Admin Real Key Listing, Emergency Revocation & Security Bo
     body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
   })
   assert.equal(adminLogin.status, 200)
-  const adminToken = adminLogin.body.token
+  const adminToken = adminLogin.sessionToken
 
   const superLogin = await dispatchRequest(middleware, {
     url: '/api/admin/login',
@@ -433,7 +434,7 @@ test('Phase 2A: Super Admin Real Key Listing, Emergency Revocation & Security Bo
     body: { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASSWORD },
   })
   assert.equal(superLogin.status, 200)
-  const superadminToken = superLogin.body.token
+  const superadminToken = superLogin.sessionToken
 
   await t.test('1. Rejects unauthenticated access and bypass tokens with HTTP 401', async () => {
     const getRes = await dispatchRequest(middleware, { url: '/api/superadmin/keys', method: 'GET' })
@@ -864,7 +865,7 @@ test('Phase 2B: Admin Read-Only Key Monitoring API, Alerts, Audit Records & Read
     body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
   })
   assert.equal(adminLogin.status, 200)
-  const adminToken = adminLogin.body.token
+  const adminToken = adminLogin.sessionToken
 
   const superLogin = await dispatchRequest(middleware, {
     url: '/api/admin/login',
@@ -873,7 +874,7 @@ test('Phase 2B: Admin Read-Only Key Monitoring API, Alerts, Audit Records & Read
     body: { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASSWORD },
   })
   assert.equal(superLogin.status, 200)
-  const superadminToken = superLogin.body.token
+  const superadminToken = superLogin.sessionToken
 
   await t.test('1. Rejects unauthenticated access and bypass tokens to /api/admin/keys with HTTP 401', async () => {
     const res = await dispatchRequest(middleware, { url: '/api/admin/keys', method: 'GET' })

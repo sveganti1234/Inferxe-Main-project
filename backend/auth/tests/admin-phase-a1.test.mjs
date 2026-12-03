@@ -1,4 +1,5 @@
 import '../../tests/support/networkGuard.mjs'  // test isolation guard: must stay the first import (tests/testSafety.test.mjs checks)
+import { sessionTokenFromSetCookie } from '../../tests/support/adminSessionCookie.mjs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -271,7 +272,7 @@ async function invokeMiddleware(middleware, path, { method = 'GET', token, cooki
         } catch {}
         const rawCookie = headers.get('set-cookie')
         const setCookie = Array.isArray(rawCookie) ? rawCookie.join('; ') : String(rawCookie || '')
-        resolve({ status: res.statusCode, data, setCookie })
+        resolve({ status: res.statusCode, data, setCookie, sessionToken: sessionTokenFromSetCookie(rawCookie) })
       },
     }
 
@@ -379,7 +380,7 @@ test('Phase A1 end-to-end: Super Admin login, developer creation, RBAC, session 
   assert.ok(superLogin.setCookie.includes('HttpOnly'))
   assert.equal(mockDb.tables.admin_sessions.length, 1)
 
-  const superToken = superLogin.data.token
+  const superToken = superLogin.sessionToken
   const superCookie = superLogin.setCookie.split(';')[0]
 
   // 4. Verify works with Bearer token AND with HttpOnly cookie alone
@@ -468,7 +469,7 @@ test('Phase A1 end-to-end: Super Admin login, developer creation, RBAC, session 
   })
   assert.equal(devLogin.status, 200)
   assert.equal(devLogin.data.role, 'admin')
-  const devToken = devLogin.data.token
+  const devToken = devLogin.sessionToken
 
   // 11. Normal developer admin is strictly blocked (403) from all /api/superadmin/* endpoints
   const devGetAdmins = await invokeMiddleware(middleware, '/api/superadmin/admins', {
@@ -559,14 +560,14 @@ test('Phase A1 end-to-end: Super Admin login, developer creation, RBAC, session 
   // 16. Logout revokes session in DB so subsequent verify returns 401
   const logoutRes = await invokeMiddleware(middleware, '/api/admin/logout', {
     method: 'POST',
-    token: freshDevLogin.data.token,
+    token: freshDevLogin.sessionToken,
   })
   assert.equal(logoutRes.status, 200)
   assert.ok(logoutRes.setCookie.includes('Max-Age=0'))
 
   const verifyAfterLogout = await invokeMiddleware(middleware, '/api/admin/verify', {
     method: 'POST',
-    token: freshDevLogin.data.token,
+    token: freshDevLogin.sessionToken,
   })
   assert.equal(verifyAfterLogout.status, 401)
 
@@ -695,7 +696,7 @@ test('Pre-migration compatibility: Super Admin logs in cleanly when admin_users.
   // Session verify succeeds as superadmin
   const verifyRes = await invokeMiddleware(middleware, '/api/admin/verify', {
     method: 'POST',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
   })
   assert.equal(verifyRes.status, 200)
   assert.equal(verifyRes.data.user.role, 'superadmin')
@@ -703,7 +704,7 @@ test('Pre-migration compatibility: Super Admin logs in cleanly when admin_users.
   // Superadmin listing works pre-migration
   const listRes = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'GET',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
   })
   assert.equal(listRes.status, 200)
   assert.equal(listRes.data.admins.length, 2)
@@ -718,7 +719,7 @@ test('Pre-migration compatibility: Super Admin logs in cleanly when admin_users.
 
   const devBlocked = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'GET',
-    token: devLogin.data.token,
+    token: devLogin.sessionToken,
   })
   assert.equal(devBlocked.status, 403)
 
@@ -726,7 +727,7 @@ test('Pre-migration compatibility: Super Admin logs in cleanly when admin_users.
   const createdDevPass = 'NewPreMigAdmin#2026!Secure'
   const createdDev = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'POST',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { email: 'new.admin@inferxe.com', password: createdDevPass },
   })
   assert.equal(createdDev.status, 201)
@@ -739,7 +740,7 @@ test('Pre-migration compatibility: Super Admin logs in cleanly when admin_users.
   // Appears in GET /api/superadmin/admins
   const updatedList = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'GET',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
   })
   assert.equal(updatedList.status, 200)
   assert.ok(updatedList.data.admins.some((a) => a.email === 'new.admin@inferxe.com' && a.role === 'admin'))
@@ -755,13 +756,13 @@ test('Pre-migration compatibility: Super Admin logs in cleanly when admin_users.
   // New Admin cannot access Super Admin routes or create other admins (403)
   const newAdminListBlocked = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'GET',
-    token: newAdminLogin.data.token,
+    token: newAdminLogin.sessionToken,
   })
   assert.equal(newAdminListBlocked.status, 403)
 
   const newAdminCreateBlocked = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'POST',
-    token: newAdminLogin.data.token,
+    token: newAdminLogin.sessionToken,
     body: { email: 'other@inferxe.com', password: 'OtherAdmin#2026!Secure' },
   })
   assert.equal(newAdminCreateBlocked.status, 403)
@@ -769,7 +770,7 @@ test('Pre-migration compatibility: Super Admin logs in cleanly when admin_users.
   // Deactivating the new Admin immediately invalidates existing sessions & prevents sign-in
   const deactivateRes = await invokeMiddleware(middleware, '/api/superadmin/admins/status', {
     method: 'POST',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { admin_id: createdDev.data.admin.id, status: 'inactive', reason: 'Offboarded' },
   })
   assert.equal(deactivateRes.status, 200)
@@ -777,7 +778,7 @@ test('Pre-migration compatibility: Super Admin logs in cleanly when admin_users.
 
   const verifyDeactivated = await invokeMiddleware(middleware, '/api/admin/verify', {
     method: 'POST',
-    token: newAdminLogin.data.token,
+    token: newAdminLogin.sessionToken,
   })
   assert.equal(verifyDeactivated.status, 401)
 
@@ -816,13 +817,13 @@ test('Thrown Supabase exceptions fail closed (503) on /api/superadmin/* and /api
 
   const superadminRes = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'GET',
-    token: loginRes.data.token,
+    token: loginRes.sessionToken,
   })
   assert.equal(superadminRes.status, 503)
 
   const logoutRes = await invokeMiddleware(middleware, '/api/admin/logout', {
     method: 'POST',
-    token: loginRes.data.token,
+    token: loginRes.sessionToken,
   })
   assert.equal(logoutRes.status, 503)
   assert.equal(logoutRes.data.ok, false)
@@ -861,7 +862,7 @@ test('Admin creation allows multiple active standard Admins, rejects duplicate e
     body: { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASSWORD },
   })
   assert.equal(superLogin.status, 200)
-  const token = superLogin.data.token
+  const token = superLogin.sessionToken
 
   // Create first active standard Admin (diya@inferxe.com)
   const firstAdmin = await invokeMiddleware(middleware, '/api/superadmin/admins', {
@@ -1019,7 +1020,7 @@ test('Legacy admin_users_one_active_shared_account and non-email 23505 violation
 
   const legacyRes = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'POST',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { email: 'diya@inferxe.com', password: 'DiyaAdmin#2026!Strong' },
   })
   assert.equal(legacyRes.status, 503)
@@ -1036,7 +1037,7 @@ test('Legacy admin_users_one_active_shared_account and non-email 23505 violation
   }
   const raceEmailRes = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'POST',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { email: 'diya@inferxe.com', password: 'DiyaAdmin#2026!Strong' },
   })
   assert.equal(raceEmailRes.status, 409)
@@ -1051,7 +1052,7 @@ test('Legacy admin_users_one_active_shared_account and non-email 23505 violation
   }
   const superConstraintRes = await invokeMiddleware(middleware, '/api/superadmin/admins', {
     method: 'POST',
-    token: superLogin.data.token,
+    token: superLogin.sessionToken,
     body: { email: 'another@inferxe.com', password: 'AnotherAdmin#2026!Strong' },
   })
   assert.equal(superConstraintRes.status, 403)
@@ -1072,7 +1073,7 @@ test('Super Admin can update and delete Admin accounts with strict protections, 
     body: { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASSWORD },
   })
   assert.equal(superLogin.status, 200)
-  const superToken = superLogin.data.token
+  const superToken = superLogin.sessionToken
 
   // 2. Create two developer admins: Dev A and Dev B
   const createA = await invokeMiddleware(middleware, '/api/superadmin/admins', {
@@ -1097,7 +1098,7 @@ test('Super Admin can update and delete Admin accounts with strict protections, 
     body: { email: 'developer.a@inferxe.com', password: 'DevPassword#2026!A' },
   })
   assert.equal(devALogin.status, 200)
-  const devAToken = devALogin.data.token
+  const devAToken = devALogin.sessionToken
 
   // Dev A verifies session successfully
   const devAVerify = await invokeMiddleware(middleware, '/api/admin/verify', {
@@ -1192,7 +1193,7 @@ test('Super Admin can update and delete Admin accounts with strict protections, 
     body: { email: 'developer.a.updated@inferxe.com', password: 'DevNewPassword#2026!Rotated' },
   })
   assert.equal(devANewLogin.status, 200)
-  const devANewToken = devANewLogin.data.token
+  const devANewToken = devANewLogin.sessionToken
 
   // 9. Successful deletion of Dev A
   const deleteDevARes = await invokeMiddleware(middleware, `/api/superadmin/admins/${adminA.id}`, {

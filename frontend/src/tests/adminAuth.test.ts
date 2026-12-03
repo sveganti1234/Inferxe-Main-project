@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { loginAdminBackend, verifyAdminSessionServer, getSession, clearSession } from '../lib/authStore'
+import { ADMIN_COOKIE_SESSION } from '../lib/sessionAuth'
 
 const mockFetch = vi.mocked(globalThis.fetch)
 // Well-formed, unexpired admin JWT shape (role + exp): authStore treats undecodable tokens as expired (upstream bd3824a).
@@ -57,10 +58,18 @@ describe('loginAdminBackend has no client-side fallback', () => {
     expect(r.error).toContain('Too many')
   })
 
-  it('backend accepts: session saved with the backend token', async () => {
-    respond(200, { ok: true, isAdmin: true, token: SERVER_TOKEN, user: { id: 'usr_admin', role: 'admin', email: 'o@example.test' } })
+  it('backend accepts: cookie session saved without any token', async () => {
+    respond(200, { ok: true, isAdmin: true, user: { id: 'usr_admin', role: 'admin', email: 'o@example.test' }, expiresAt: Date.now() + 60_000 })
     const r = await loginAdminBackend('o@example.test', 'right')
     expect(r.ok).toBe(true)
-    expect(getSession()?.token).toBe(SERVER_TOKEN)
+    expect(getSession()?.token).toBe(ADMIN_COOKIE_SESSION)
+    expect(getSession()?.user.role).toBe('admin')
+  })
+
+  it('a token in the login JSON (older backend) is never stored', async () => {
+    respond(200, { ok: true, isAdmin: true, token: SERVER_TOKEN, user: { id: 'usr_admin', role: 'admin', email: 'o@example.test' } })
+    expect((await loginAdminBackend('o@example.test', 'right')).ok).toBe(true)
+    expect(getSession()?.token).toBe(ADMIN_COOKIE_SESSION)
+    expect(localStorage.getItem('inferxe_auth_session')).not.toContain(SERVER_TOKEN)
   })
 })

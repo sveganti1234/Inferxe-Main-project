@@ -1,311 +1,588 @@
-import { CheckCircle2 } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { motion, useMotionValueEvent, useScroll, useTransform, type Variants } from 'framer-motion'
+import { Link } from 'react-router-dom'
+import {
+  ArrowRight,
+  BarChart3,
+  Bell,
+  Check,
+  HardDrive,
+  HeartPulse,
+  KeyRound,
+  ListChecks,
+  MemoryStick,
+  Route,
+  ShieldCheck,
+  SlidersHorizontal,
+  Terminal,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
 import { CtaBand } from '../components/CtaBand'
-import { PageHero } from '../components/PageHero'
+import { DotGlobe, type GlobeMarker } from '../components/platform/DotGlobe'
+import { HeroTiles } from '../components/platform/HeroTiles'
+import { EASE, PfAmbient, PfHero } from '../components/platform/PfHero'
+import { PlacementLab } from '../components/platform/PlacementLab'
+import { ProductRail } from '../components/platform/ProductRail'
+import { Tilt } from '../components/platform/Tilt'
 import { LinkButton } from '../components/ui/Button'
-import { CodeBlock } from '../components/ui/CodeBlock'
 import { Glass } from '../components/ui/Glass'
+import { Counter } from '../components/ui/Counter'
 import { Reveal, Stagger, StaggerItem } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
-import { AdapterContract } from '../components/widgets/AdapterContract'
-import { ConsolePreview } from '../components/widgets/ConsolePreview'
-import { ADAPTER_DUTIES, CAPABILITIES, CRITERIA, PRICING_MODELS, VLLM_POINTS } from '../data/content'
+import { GPUS, MODELS } from '../data/gpus'
 import { usePageMeta } from '../lib/hooks'
+import '../styles/platform.css'
 
-const WIDE = new Set(['Requirement collector', 'Inference gateway', 'Monitoring'])
-const TALL = new Set(['Deployment manager'])
+/* ── Before / after ─────────────────────────────────────────── */
+const COMPARE = [
+  {
+    q: 'Will my model fit?',
+    before: 'Add up weights, KV cache and runtime overhead by hand.',
+    after: 'Memory is estimated from the model, precision, context and traffic. GPUs that cannot hold it are ruled out.',
+  },
+  {
+    q: 'Which option is cheapest?',
+    before: 'Compare hourly, per-minute and reserved prices across provider tabs.',
+    after: 'GPU options side by side in ₹ per hour, with a cost estimate before you commit.',
+  },
+  {
+    q: 'Will it be fast enough?',
+    before: 'Read datasheets and hope.',
+    after: 'Rank the options by speed, or set a minimum tokens per second and drop anything slower.',
+  },
+  {
+    q: 'Where will it run?',
+    before: 'Check each provider’s regions one by one.',
+    after: 'Limit recommendations to a region, a provider, or sovereign capacity only.',
+  },
+  {
+    q: 'How do I launch it?',
+    before: 'Learn a new console and API for every provider.',
+    after: 'One console and one API, whichever provider runs the GPU. GPU deployments are coming soon.',
+  },
+]
 
-const CHIPS: Record<string, string[]> = {
-  'Requirement collector': ['Model', 'VRAM', 'Context', 'Concurrency', 'Latency', 'Budget', 'Region', 'Policy'],
-  'Inference gateway': ['Authentication', 'Validation', 'Rate limits', 'Streaming'],
-  Monitoring: ['Prometheus', 'Grafana', 'Health checks', 'Alerts'],
+/* ── How a GPU is chosen ────────────────────────────────────── */
+const PIPE: { icon: LucideIcon; title: string; body: string }[] = [
+  {
+    icon: ListChecks,
+    title: 'Describe',
+    body: 'The model, its precision, how much context you need and how many requests run at once. Add a budget, a speed floor or a region if they matter.',
+  },
+  {
+    icon: MemoryStick,
+    title: 'Check the fit',
+    body: 'Memory needed = model weights + KV cache + runtime overhead. A GPU without enough memory is ruled out, whatever it costs.',
+  },
+  {
+    icon: SlidersHorizontal,
+    title: 'Filter',
+    body: 'Offers over your budget, below your speed floor or outside your region or provider list are dropped.',
+  },
+  {
+    icon: Route,
+    title: 'Rank',
+    body: 'What remains is ordered by your priority, cost, speed or policy, so you get a shortlist with the reasons, not a guess.',
+  },
+]
+
+/** Four steps that light up one by one as the section scrolls past. */
+function Pipeline() {
+  const ref = useRef<HTMLDivElement>(null)
+  const { scrollYProgress } = useScroll({
+    target: ref,
+    offset: ['start 80%', 'end 45%'],
+  })
+  const [lit, setLit] = useState(0)
+  useMotionValueEvent(scrollYProgress, 'change', (v) => setLit(Math.min(PIPE.length, Math.floor(v * PIPE.length + 0.35))))
+  const head = useTransform(scrollYProgress, (v) => `${Math.min(1, Math.max(0, v)) * 100}%`)
+  return (
+    <div className="pf-pipe" ref={ref}>
+      <div className="pf-pipe__rail" aria-hidden>
+        <motion.i style={{ scaleX: scrollYProgress }} />
+        <motion.b className="pf-pipe__head" style={{ left: head }} />
+      </div>
+      {PIPE.map((p, i) => (
+        <div key={p.title} className={`pf-pipe__step${i < lit ? ' is-lit' : ''}`}>
+          <span className="pf-pipe__icon">
+            <p.icon size={20} aria-hidden />
+          </span>
+          <span className="pf-pipe__n">Step {i + 1}</span>
+          <h3 className="h3">{p.title}</h3>
+          <p>{p.body}</p>
+        </div>
+      ))}
+    </div>
+  )
 }
 
-const WEIGHT_LEVEL = { Mandatory: 3, High: 2, Medium: 1 } as const
+/* ── Everything around the GPU ──────────────────────────────── */
+const ESSENTIALS: { icon: LucideIcon; title: string; body: string }[] = [
+  {
+    icon: KeyRound,
+    title: 'API keys',
+    body: 'Create and revoke keys. The full key is shown only once.',
+  },
+  {
+    icon: Terminal,
+    title: 'SSH keys',
+    body: 'Register public keys. In the current demo they are stored in your browser session.',
+  },
+  {
+    icon: HardDrive,
+    title: 'Workspace storage',
+    body: 'Persistent volumes for datasets and checkpoints, being built now.',
+  },
+  {
+    icon: BarChart3,
+    title: 'Usage & analytics',
+    body: 'Request, token and latency views. Sample metrics in the current demo.',
+  },
+  {
+    icon: Bell,
+    title: 'Notifications',
+    body: 'Account and system events in the console.',
+  },
+  {
+    icon: HeartPulse,
+    title: 'GPU health checks',
+    body: 'Operators check GPU temperature, memory and errors from real telemetry, never estimates.',
+  },
+]
+
+/* ── Where capacity runs ────────────────────────────────────── */
+// The JarvisLabs adapter targets in-south-1 (backend/providers/jarvislabs/adapter.py); provisioning is not live yet.
+const MARKERS: GlobeMarker[] = [{ lon: 77.6, lat: 13, label: 'INDIA SOUTH · FIRST REGION' }]
+const REGIONS = [
+  {
+    name: 'India South',
+    note: 'first region · JarvisLabs adapter',
+    live: false,
+  },
+  { name: 'More regions', note: 'with each new provider adapter', live: false },
+]
+
+/* ── Live vs next ───────────────────────────────────────────── */
+const STAGES = [
+  {
+    tag: 'Available now',
+    tone: 'now',
+    items: [
+      'GPU fit check and recommendations',
+      'GPU catalogue with planning rates',
+      'Cost estimator',
+      'API keys',
+      'Model API and Inference Playground, when a model provider is configured',
+    ],
+  },
+  {
+    tag: 'Preview',
+    tone: 'preview',
+    items: [
+      'GPU Marketplace with a labelled sample dataset',
+      'Notebook sessions, runtime simulated',
+      'Usage, billing and wallet with demo data',
+      'SSH keys stored in your browser session',
+    ],
+  },
+  {
+    tag: 'Next',
+    tone: 'next',
+    items: [
+      'GPU deployments through the JarvisLabs adapter',
+      'Workspace storage for datasets and checkpoints',
+      'More GPU providers through new adapters',
+      'Live price comparison across providers',
+    ],
+  },
+  {
+    tag: 'Later',
+    tone: 'later',
+    items: [
+      'Routing that learns from measured latency, errors and cost',
+      'Automatic failover between providers',
+      'Model quality benchmarks alongside speed and cost',
+      'Multi-region and enterprise control plane',
+    ],
+  },
+]
+
+// Architecture diagram: tiers drop in one after another, their nodes pop in after them.
+const ARCH: Variants = { hidden: {}, show: { transition: { staggerChildren: 0.22 } } }
+const TIER: Variants = {
+  hidden: { opacity: 0, y: 24, scale: 0.97 },
+  show: { opacity: 1, y: 0, scale: 1, transition: { duration: 0.6, ease: EASE, staggerChildren: 0.07, delayChildren: 0.2 } },
+}
+const NODE: Variants = { hidden: { opacity: 0, scale: 0.8 }, show: { opacity: 1, scale: 1, transition: { type: 'spring', stiffness: 420, damping: 24 } } }
+const LINK: Variants = { hidden: { scaleY: 0 }, show: { scaleY: 1, transition: { duration: 0.4, ease: EASE } } }
+const STAGE_ITEM: Variants = {
+  hidden: { opacity: 0, x: -12 },
+  show: (i: number) => ({ opacity: 1, x: 0, transition: { delay: 0.25 + i * 0.07, duration: 0.45, ease: EASE } }),
+}
 
 export default function Platform() {
-  usePageMeta('Platform', 'The Inferxe control plane: requirement capture, deterministic compatibility, scored routing, provider adapters, managed vLLM serving, cost tracking and monitoring.')
+  usePageMeta(
+    'Platform',
+    'Inferxe is an LLM inference marketplace: check which GPUs can run your model, rank the options on cost and speed, estimate the cost, and call a hosted model through one API. GPU deployments across providers are coming next.',
+  )
   return (
-    <>
-      <PageHero
-        crumb="Platform"
-        eyebrow="Platform"
-        title={['The control plane', 'for GPU compute.']}
-        lead="A unified layer between your applications and GPU providers: capture the workload, filter by hard constraints, score what is left, provision through an adapter — and keep learning from every run."
-        image="/images/circuit-glass.webp"
-        focus="center 40%"
+    <div className="pf-page">
+      <PfAmbient />
+      <PfHero
+        pill="LLM inference marketplace"
+        lines={['The right GPU', 'for your model.', 'No guesswork.']}
+        lead="Tell Inferxe the model you want to run and what matters most: budget, speed or location. It checks which GPUs can hold it, ranks the options by cost or speed, and lets you call a hosted model through one API. GPU deployments across providers come next."
         actions={
           <>
-            <LinkButton to="/contact" size="lg" arrow>
-              Request access
+            <LinkButton to="/signup" size="lg" arrow>
+              Get started
             </LinkButton>
-            <LinkButton to="/how-it-works" variant="glass" size="lg">
-              How it works
+            <LinkButton href="#try" variant="glass" size="lg">
+              Try the fit check
             </LinkButton>
           </>
         }
-        aside={<AdapterContract />}
+        visual={<HeroTiles />}
       />
 
-      {/* Capabilities */}
-      <section className="section">
+      {/* Try it */}
+      <section className="section" id="try">
         <div className="container">
           <SectionHead
-            eyebrow="Core components"
+            eyebrow="Try it now"
             title={
               <>
-                Everything between a workload and a <span className="grad-text">running GPU</span>.
+                Describe a workload. <span className="grad-text">Watch the shortlist change.</span>
               </>
             }
-            lead="Eight cooperating components turn a handful of requirements into a provisioned, monitored, costed inference endpoint."
-          />
-          <Stagger className="bento" stagger={0.07}>
-            {CAPABILITIES.map((c) => (
-              <StaggerItem key={c.title} className={`bento__cell ${WIDE.has(c.title) ? 'bento__cell--wide' : ''} ${TALL.has(c.title) ? 'bento__cell--tall' : ''}`}>
-                <Glass lift className="pad bento__card">
-                  <span className="icon-tile">
-                    <c.icon />
-                  </span>
-                  <h3 className="h3">{c.title}</h3>
-                  <p>{c.body}</p>
-                  {CHIPS[c.title] && (
-                    <div className="bento__chips">
-                      {CHIPS[c.title].map((x) => (
-                        <span className="chip chip--sm" key={x}>
-                          {x}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {TALL.has(c.title) && (
-                    <ul className="bento__states" aria-label="Lifecycle states">
-                      {['Requested', 'Provisioning', 'Deploying', 'Running', 'Stopping', 'Terminated'].map((s) => (
-                        <li key={s}>
-                          {s}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </Glass>
-              </StaggerItem>
-            ))}
-          </Stagger>
-        </div>
-      </section>
-
-      {/* Routing */}
-      <section className="section routing-sec">
-        <div className="container split split--wide-right split--top">
-          <div className="sticky-card">
-            <SectionHead
-              eyebrow="Routing"
-              title={
-                <>
-                  Compatibility is <span className="grad-text">deterministic</span>. Routing is <span className="grad-text">scored</span>.
-                </>
-              }
-              lead="Hard constraints — memory fit, security and compliance — are never traded off. Everything else is weighed: performance, cost, latency, availability, reliability and integration quality."
-            />
-            <Reveal>
-              <div className="legend">
-                <span className="legend__item">
-                  <i className="meter meter--3" /> Mandatory
-                </span>
-                <span className="legend__item">
-                  <i className="meter meter--2" /> High
-                </span>
-                <span className="legend__item">
-                  <i className="meter meter--1" /> Medium
-                </span>
-              </div>
-            </Reveal>
-          </div>
-          <Stagger className="criteria" stagger={0.05}>
-            {CRITERIA.map((c) => (
-              <StaggerItem key={c.name}>
-                <div className="criterion glass glass--m">
-                  <div className="criterion__main">
-                    <b>{c.name}</b>
-                    <span>{c.body}</span>
-                  </div>
-                  <div className="criterion__meter" aria-label={c.weight}>
-                    <span className="readout-label">{c.weight}</span>
-                    <i className={`meter meter--${WEIGHT_LEVEL[c.weight]}`} />
-                  </div>
-                </div>
-              </StaggerItem>
-            ))}
-          </Stagger>
-        </div>
-      </section>
-
-      {/* vLLM */}
-      <section className="section vllm">
-        <div className="container">
-          <div className="split split--wide-left">
-            <div>
-              <SectionHead
-                eyebrow="Managed inference · planned"
-                title={
-                  <>
-                    Docker + vLLM, <span className="grad-text">provisioned for you</span>.
-                  </>
-                }
-                lead="Once a GPU is placed, Inferxe prepares the serving environment, loads a supported open model and exposes an OpenAI-compatible endpoint — no manual installs, no Dockerfile archaeology."
-              />
-              <Stagger className="grid grid-2 vllm__pts">
-                {VLLM_POINTS.map((p) => (
-                  <StaggerItem key={p.title}>
-                    <div className="vllm__pt">
-                      <span className="icon-tile icon-tile--sm">
-                        <p.icon />
-                      </span>
-                      <h3 className="h3">{p.title}</h3>
-                      <p>{p.body}</p>
-                    </div>
-                  </StaggerItem>
-                ))}
-              </Stagger>
-            </div>
-            <Reveal x={30}>
-              <div className="stack" style={{ ['--stack' as string]: '16px' }}>
-                <div className="row row--wrap" style={{ gap: 10 }}>
-                  <span className="chip chip--lime">Qwen</span>
-                  <span className="chip chip--lime">Llama</span>
-                  <span className="chip chip--lime">Mistral</span>
-                  <span className="chip">subject to hardware compatibility</span>
-                </div>
-                <CodeBlock
-                  title="what Inferxe automates"
-                  tabs={[
-                    {
-                      label: 'docker',
-                      lang: 'bash',
-                      code: `# Provision the GPU, then start the serving container
-docker run --runtime nvidia --gpus all \\
-  -p 8000:8000 --ipc=host \\
-  vllm/vllm-openai:latest \\
-  --model Qwen/Qwen2.5-7B-Instruct \\
-  --max-model-len 8192
-
-# OpenAI-compatible endpoint is now live
-# POST /v1/chat/completions`,
-                    },
-                  ]}
-                />
-                <p className="dim vllm__note">The backend is the only caller of the model endpoint — vLLM is never exposed as a public, unauthenticated service.</p>
-              </div>
-            </Reveal>
-          </div>
-        </div>
-      </section>
-
-      {/* Provider abstraction */}
-      <section className="section">
-        <div className="container split">
-          <div>
-            <SectionHead
-              eyebrow="Provider abstraction"
-              title={
-                <>
-                  Adding a provider means adding an <span className="grad-text">adapter</span>.
-                </>
-              }
-              lead="Provider-specific code stays behind one contract, so the public API, console and customer workflows never change when supply does."
-            />
-            <Stagger className="duties" stagger={0.06}>
-              {ADAPTER_DUTIES.map((d) => (
-                <StaggerItem key={d}>
-                  <div className="duty">
-                    <CheckCircle2 aria-hidden />
-                    <span>{d}</span>
-                  </div>
-                </StaggerItem>
-              ))}
-            </Stagger>
-          </div>
-          <Reveal x={30}>
-            <Glass className="pad-l" variant="deep">
-              <img className="adapter-img" src="/images/patch-panel.webp" alt="Network patch panel representing many provider connections" loading="lazy" />
-              <div className="mt-3 row row--wrap" style={{ gap: 10 }}>
-                <span className="chip chip--lime">
-                  MVP target: JarvisLabs
-                </span>
-                <span className="chip">Mock adapter</span>
-                <span className="chip">Contract tests</span>
-                <span className="chip chip--amber">Phase 2: more providers</span>
-              </div>
-            </Glass>
-          </Reveal>
-        </div>
-      </section>
-
-      {/* Console */}
-      <section className="section console-sec">
-        <div className="container">
-          <SectionHead
-            center
-            eyebrow="Console + API"
-            title="One control plane, two front doors"
-            lead="The web console and the OpenAPI-first developer API drive the same engine — cost views, monitoring, audit events and rate limits included."
+            lead="Pick a model and drag the sliders. Inferxe works out the GPU memory it needs, rules out cards that are too small, and orders what is left by your priority."
           />
           <Reveal>
-            <ConsolePreview />
+            <PlacementLab />
           </Reveal>
+        </div>
+      </section>
+
+      {/* Why */}
+      <section className="section">
+        <div className="container">
+          <SectionHead
+            eyebrow="Why Inferxe"
+            title={
+              <>
+                GPU capacity is everywhere. <span className="grad-text">Clarity isn’t.</span>
+              </>
+            }
+            lead="Every provider lists different GPUs, prices them differently and has its own API. Picking one usually means a spreadsheet, a few trial deployments and a lot of guessing."
+          />
+          <Reveal>
+            <div className="pf-compare" role="table" aria-label="Without and with Inferxe">
+              <div className="pf-compare__row pf-compare__head" role="row">
+                <span role="columnheader">The question</span>
+                <span role="columnheader">On your own</span>
+                <span role="columnheader">With Inferxe</span>
+              </div>
+              {COMPARE.map((c, i) => (
+                <motion.div
+                  className="pf-compare__row"
+                  role="row"
+                  key={c.q}
+                  initial={{ opacity: 0, x: -28 }}
+                  whileInView={{ opacity: 1, x: 0 }}
+                  viewport={{ once: true, amount: 0.6 }}
+                  transition={{ duration: 0.55, delay: i * 0.08, ease: EASE }}
+                >
+                  <b role="cell">{c.q}</b>
+                  <span role="cell" className="pf-compare__before">
+                    <X size={15} aria-hidden /> {c.before}
+                  </span>
+                  <span role="cell" className="pf-compare__after">
+                    <Check size={15} aria-hidden /> {c.after}
+                  </span>
+                </motion.div>
+              ))}
+            </div>
+          </Reveal>
+        </div>
+      </section>
+
+      {/* Products */}
+      <section className="section" id="products">
+        <div className="container">
+          <SectionHead
+            eyebrow="What you can do"
+            title={
+              <>
+                Four tools. <span className="grad-text">One account.</span>
+              </>
+            }
+            lead="What is in the console today, with its real status. Some tools are live, some are previews with sample data, and each one is labelled."
+          />
+          <ProductRail />
+        </div>
+      </section>
+
+      {/* How a GPU is chosen */}
+      <section className="section">
+        <div className="container">
+          <SectionHead
+            eyebrow="How a GPU is chosen"
+            title={
+              <>
+                From a model name to a <span className="grad-text">shortlist you can trust</span>.
+              </>
+            }
+            lead="Every recommendation follows the same four steps. Hard limits like memory are never traded away for price."
+          />
+          <Pipeline />
+        </div>
+      </section>
+
+      {/* Globe */}
+      <section className="section pf-globe">
+        <div className="container pf-globe__inner">
+          <div className="pf-globe__copy">
+            <SectionHead
+              eyebrow="Where it runs"
+              title={
+                <>
+                  One API, <span className="grad-text">wherever the GPUs are.</span>
+                </>
+              }
+              lead="Call Inferxe from anywhere. India South is the first GPU region, through the JarvisLabs adapter that is being connected now. Each provider adapter we add brings its regions with it, without changing your code."
+            />
+            <Reveal>
+              <dl className="pf-stats">
+                <div>
+                  <dt>
+                    <Counter to={GPUS.length} duration={1.2} />
+                  </dt>
+                  <dd>GPU classes in the catalogue</dd>
+                </div>
+                <div>
+                  <dt>
+                    <Counter to={MODELS.length} duration={1.2} />
+                  </dt>
+                  <dd>open models in the fit check</dd>
+                </div>
+              </dl>
+              <ul className="pf-regions">
+                {REGIONS.map((r) => (
+                  <li key={r.name} className={r.live ? 'is-live' : ''}>
+                    <i /> {r.name} <small>{r.note}</small>
+                  </li>
+                ))}
+              </ul>
+            </Reveal>
+          </div>
+          <Reveal className="pf-globe__stage" scale={0.94}>
+            <DotGlobe markers={MARKERS} arcsTo={MARKERS[0]} />
+            <span className="pf-globe__hint">Drag to rotate · arcs illustrate API calls from anywhere</span>
+          </Reveal>
+        </div>
+      </section>
+
+      {/* Providers */}
+      <section className="section">
+        <div className="container">
+          <SectionHead
+            eyebrow="One layer over many providers"
+            title={
+              <>
+                Providers change. <span className="grad-text">Your code doesn’t.</span>
+              </>
+            }
+            lead="Each provider is connected through an adapter that translates its catalogue, capacity, lifecycle and errors into one format. When a provider is added, your requests, keys and workflows stay the same."
+          />
+          <motion.div className="pf-arch" aria-label="Inferxe architecture" variants={ARCH} initial="hidden" whileInView="show" viewport={{ once: true, amount: 0.3 }}>
+            <motion.div variants={TIER} className="pf-arch__tier">
+              <span className="pf-arch__label">You</span>
+              <div className="pf-arch__nodes">
+                <motion.span variants={NODE} className="pf-node">
+                  Web console
+                </motion.span>
+                <motion.span variants={NODE} className="pf-node">
+                  Inferxe API
+                </motion.span>
+              </div>
+            </motion.div>
+            <motion.span variants={LINK} className="pf-arch__link" aria-hidden />
+            <motion.div variants={TIER} className="pf-arch__tier pf-arch__tier--core">
+              <span className="pf-arch__label">Inferxe</span>
+              <div className="pf-arch__nodes">
+                <motion.span variants={NODE} className="pf-node pf-node--core">
+                  Fit check
+                </motion.span>
+                <motion.span variants={NODE} className="pf-node pf-node--core">
+                  Recommendation
+                </motion.span>
+                <motion.span variants={NODE} className="pf-node pf-node--core">
+                  Deployments
+                </motion.span>
+                <motion.span variants={NODE} className="pf-node pf-node--core">
+                  Usage &amp; cost
+                </motion.span>
+              </div>
+            </motion.div>
+            <motion.span variants={LINK} className="pf-arch__link" aria-hidden />
+            <motion.div variants={TIER} className="pf-arch__tier">
+              <span className="pf-arch__label">Adapters</span>
+              <div className="pf-arch__nodes">
+                <motion.span variants={NODE} className="pf-node">
+                  JarvisLabs GPUs <small className="pf-st pf-st--next">Being connected</small>
+                </motion.span>
+                <motion.span variants={NODE} className="pf-node">
+                  Hosted models <small className="pf-st pf-st--now">Live</small>
+                </motion.span>
+                <motion.span variants={NODE} className="pf-node">
+                  Test adapter <small className="pf-st">For testing</small>
+                </motion.span>
+                <motion.span variants={NODE} className="pf-node pf-node--ghost">
+                  More providers <small className="pf-st pf-st--next">Planned</small>
+                </motion.span>
+              </div>
+            </motion.div>
+          </motion.div>
         </div>
       </section>
 
       {/* Cost */}
-      <section className="section paper cost-sec">
-        <div className="container">
-          <div className="sec-head sec-head--center">
-            <Reveal>
-              <span className="eyebrow">Cost visibility</span>
-            </Reveal>
-            <Reveal delay={0.06}>
-              <h2 className="h2">Every price normalized into one comparable metric.</h2>
-            </Reveal>
-            <Reveal delay={0.12}>
-              <p className="lead">Providers bill in tokens, GPU-hours, requests or reserved blocks. Inferxe stores each with its scope and validity so routing can compare like with like.</p>
-            </Reveal>
+      <section className="section">
+        <div className="container split split--wide-left">
+          <div>
+            <SectionHead
+              eyebrow="Cost, up front"
+              title={
+                <>
+                  See the price <span className="grad-text">before</span> you commit.
+                </>
+              }
+              lead="Providers bill by the hour, the minute, the request or the reserved block. Inferxe puts GPUs on one comparable rate so you can estimate a workload’s monthly cost before you commit."
+            />
+            <ul className="pf-checks">
+              <li>
+                <Check size={16} aria-hidden /> Estimate by GPU, number of GPUs, hours per day and days per month
+              </li>
+              <li>
+                <Check size={16} aria-hidden /> Your price is the provider’s cost plus a clear platform fee
+              </li>
+              <li>
+                <Check size={16} aria-hidden /> Rates are planning figures, checked against live provider rate cards before any commitment
+              </li>
+            </ul>
+            <LinkButton to="/pricing#estimator" arrow>
+              Open the cost estimator
+            </LinkButton>
           </div>
-          <Stagger className="grid grid-3 pm">
-            {PRICING_MODELS.map((m) => (
-              <StaggerItem key={m.title}>
-                <div className="neo pad pm__card">
-                  <b>{m.title}</b>
-                  <p>{m.basis}</p>
-                  <span className="chip chip--sm">{m.unit}</span>
+          <Reveal x={24}>
+            <Tilt strength={0.35}>
+              <Glass variant="deep" className="pf-receipt">
+                <span className="pf-tag">How an estimate is built</span>
+                {[
+                  ['GPU rate (₹ / hour)', '×'],
+                  ['Number of GPUs', '×'],
+                  ['Hours per day', '×'],
+                  ['Days per month', '='],
+                ].map(([k, op], i) => (
+                  <motion.div
+                    key={k}
+                    className="pf-receipt__line"
+                    initial={{ opacity: 0, x: -12 }}
+                    whileInView={{ opacity: 1, x: 0 }}
+                    viewport={{ once: true }}
+                    transition={{
+                      delay: 0.15 + i * 0.12,
+                      duration: 0.5,
+                      ease: EASE,
+                    }}
+                  >
+                    <span>{k}</span>
+                    <b>{op}</b>
+                  </motion.div>
+                ))}
+                <div className="pf-receipt__total pf-shimmer">
+                  <span>Estimated monthly cost</span>
+                  <b>before you commit</b>
                 </div>
-              </StaggerItem>
-            ))}
-          </Stagger>
-          <Reveal>
-            <div className="neo pad-l formula">
-              <div>
-                <span className="eyebrow eyebrow--plain">Estimated infrastructure cost</span>
-                <p className="formula__eq">
-                  Estimated GPU runtime <span>×</span> applicable GPU rate <span>+</span> storage / network / platform charges
-                </p>
-              </div>
-              <div>
-                <span className="eyebrow eyebrow--plain">Effective cost per 1M tokens</span>
-                <p className="formula__eq">
-                  Total execution cost <span>÷</span> tokens processed <span>×</span> 1,000,000
-                </p>
-              </div>
-            </div>
-          </Reveal>
-          <Reveal>
-            <div className="center mt-3">
-              <LinkButton to="/pricing#estimator" arrow>
-                Try the cost estimator
-              </LinkButton>
-            </div>
+              </Glass>
+            </Tilt>
           </Reveal>
         </div>
       </section>
 
-      <CtaBand />
-    </>
+      {/* Essentials */}
+      <section className="section">
+        <div className="container">
+          <SectionHead
+            eyebrow="Everything around the GPU"
+            title="The parts you would otherwise build yourself."
+            lead="Running a model takes more than a GPU. Here is what surrounds it, and how far along each piece is."
+          />
+          <Stagger className="pf-ess" stagger={0.06}>
+            {ESSENTIALS.map((e) => (
+              <StaggerItem key={e.title}>
+                <Tilt>
+                  <div className="pf-ess__item">
+                    <span className="pf-ess__icon">
+                      <e.icon size={18} aria-hidden />
+                    </span>
+                    <div>
+                      <b>{e.title}</b>
+                      <p>{e.body}</p>
+                    </div>
+                  </div>
+                </Tilt>
+              </StaggerItem>
+            ))}
+          </Stagger>
+        </div>
+      </section>
+
+      {/* Honest status */}
+      <section className="section">
+        <div className="container">
+          <SectionHead
+            eyebrow="Where we are"
+            title={
+              <>
+                What works today, <span className="grad-text">and what comes next.</span>
+              </>
+            }
+            lead="Inferxe is in its MVP. We would rather show you the line than blur it."
+          />
+          <Stagger className="pf-stages" stagger={0.1}>
+            {STAGES.map((s) => (
+              <StaggerItem key={s.tag}>
+                <Tilt strength={0.4}>
+                  <div className={`pf-stage pf-stage--${s.tone}`}>
+                    <span className="pf-stage__tag">
+                      {s.tone === 'now' && <ShieldCheck size={14} aria-hidden />} {s.tag}
+                    </span>
+                    <ul>
+                      {s.items.map((x, i) => (
+                        <motion.li key={x} custom={i} variants={STAGE_ITEM}>
+                          {x}
+                        </motion.li>
+                      ))}
+                    </ul>
+                  </div>
+                </Tilt>
+              </StaggerItem>
+            ))}
+          </Stagger>
+          <p className="mt-3">
+            <Link to="/roadmap" className="pf-link">
+              See the full roadmap <ArrowRight size={15} aria-hidden />
+            </Link>
+          </p>
+        </div>
+      </section>
+
+      <CtaBand
+        title="Stop guessing which GPU to rent."
+        lead="Describe your model and what matters to you. Inferxe checks the fit, ranks the GPUs that can run it and shows the cost before you commit."
+      />
+    </div>
   )
 }

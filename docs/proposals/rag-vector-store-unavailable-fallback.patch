@@ -1,0 +1,49 @@
+diff --git a/backend/rag/server.py b/backend/rag/server.py
+index 5e0e90e..e38f9d3 100644
+--- a/backend/rag/server.py
++++ b/backend/rag/server.py
+@@ -765,15 +765,20 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
+         return build_chat_response(OUT_OF_SCOPE_REFUSAL, False, "refusal_out_of_scope")
+ 
+     # Step 4: Semantic Retrieval & Hybrid Ranking via ChromaDB
+-    col = get_chroma_collection()
+-    if col.count() == 0:
++    try:
++        col = get_chroma_collection()
++        store_empty = col.count() == 0
++    except Exception as store_err:  # vector store missing or broken: answer from the fallbacks below, never a 500
++        rag_logger.warning("Vector store unavailable (%s); answering from fallbacks.", type(store_err).__name__)
++        col, store_empty = None, True
++    if store_empty:
+         # ChromaDB is empty (not yet populated with vectors).
+         # Fall back instantly to our rich verified knowledge store (0ms latency, zero lag!)
+         match = find_best_knowledge_match(user_query)
+         if match:
+             return build_chat_response(match["text"], True, "grounded_local_dataset", [SourceMetadata(source_file=match.get("source", "inferxe_base_qa.json"), category="verified_knowledge", doc_type="qa", pricing_type="none", distance=0.0)])
+ 
+-    query_emb = get_query_embedding(user_query, timeout=2)
++    query_emb = get_query_embedding(user_query, timeout=2) if col is not None else None
+     if not query_emb:
+         # Graceful fallback to verified local knowledge store
+         match = find_best_knowledge_match(user_query)
+diff --git a/backend/rag/tests/test_offline_answers_not_grounded.py b/backend/rag/tests/test_offline_answers_not_grounded.py
+index d14b7ab..9cb7b5e 100644
+--- a/backend/rag/tests/test_offline_answers_not_grounded.py
++++ b/backend/rag/tests/test_offline_answers_not_grounded.py
+@@ -45,3 +45,16 @@ def test_no_match_reports_unavailable_not_grounded(monkeypatch):
+     assert r["grounded"] is False
+     assert r["status"] in ("rag_unavailable", "static_fallback_unverified", "refusal_out_of_scope")
+     assert r["status"] != "grounded_local_dataset"
++
++
++def test_broken_vector_store_falls_back_instead_of_500(monkeypatch):
++    """If the vector store cannot be opened (package missing, files corrupt), chat still answers from the fallbacks."""
++    def broken():
++        raise ModuleNotFoundError("No module named 'chromadb'")
++    monkeypatch.setattr(server, "get_chroma_collection", broken)
++    monkeypatch.setattr(server, "find_best_knowledge_match", lambda q: None)
++    monkeypatch.setattr(server, "get_query_embedding", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not embed")))
++    monkeypatch.setattr(server, "save_chat_history", lambda **k: {"saved": True})
++    resp = asyncio.run(server.chat_endpoint(server.ChatRequest(message="What is the hourly price of a GPU on Inferxe?")))
++    r = resp if isinstance(resp, dict) else resp.dict()
++    assert r["grounded"] is False and r["status"] == "static_fallback_unverified"

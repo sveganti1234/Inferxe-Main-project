@@ -714,6 +714,41 @@ class TestNotebookAPI(unittest.TestCase):
 
         asyncio.run(_run_lifespan())
 
+    def test_notebook_logs_and_telemetry_work_with_supabase_repository(self) -> None:
+        """Logs and telemetry endpoints use get_notebook_by_id, enforce tenant isolation, and report is_simulated."""
+        created = self.client.post(
+            "/api/v1/notebooks",
+            headers={"Authorization": f"Bearer {self.jwt_alice}"},
+            json={"name": "Simulated Telemetry NB"},
+        ).json()
+        nb_id = created["id"]
+
+        logs_res = self.client.get(
+            f"/api/v1/notebooks/{nb_id}/logs",
+            headers={"Authorization": f"Bearer {self.jwt_alice}"},
+        )
+        self.assertEqual(logs_res.status_code, 200, logs_res.text)
+        self.assertTrue(logs_res.json()["is_simulated"])
+        self.assertTrue(logs_res.json()["logs"])
+
+        tel_res = self.client.get(
+            f"/api/v1/notebooks/{nb_id}/telemetry",
+            headers={"Authorization": f"Bearer {self.jwt_alice}"},
+        )
+        self.assertEqual(tel_res.status_code, 200, tel_res.text)
+        self.assertTrue(tel_res.json()["is_simulated"])
+        self.assertTrue(tel_res.json()["telemetry"]["is_simulated"])
+
+        # Cross-tenant isolation returns 404.
+        self.assertEqual(
+            self.client.get(f"/api/v1/notebooks/{nb_id}/logs", headers={"Authorization": f"Bearer {self.jwt_bob}"}).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(f"/api/v1/notebooks/{nb_id}/telemetry", headers={"Authorization": f"Bearer {self.jwt_bob}"}).status_code,
+            404,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

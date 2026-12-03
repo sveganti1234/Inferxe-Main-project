@@ -8,6 +8,7 @@ import fs from 'fs'
 import { pathToFileURL } from 'url'
 // @ts-ignore
 import { FRONTEND_DIR, ROOT_DIR, loadBackendEnv, assertNoFrontendSupabaseSecrets, collectFrontendEnvForSecurityCheck } from '../backend/auth/envLoader.js'
+import { readCognitoConfig } from './src/lib/cognitoConfig'
 declare const process: any
 declare const __dirname: any
 
@@ -19,6 +20,9 @@ export default defineConfig(({ command, mode }) => {
     ...frontendSecurityEnv,
     ...frontendPublicEnv,
   })
+  // A production bundle must name its own Cognito pool: there is no built-in default (src/lib/cognitoConfig.ts).
+  // loadEnv also includes VITE_* variables from the process environment (the Vercel project settings).
+  if (command === 'build') readCognitoConfig(frontendPublicEnv)
 
   // Keep VITE_* variables available to Node server middleware (e.g. Cognito config),
   // and load server-only Supabase credentials exclusively from backend/.env during serve.

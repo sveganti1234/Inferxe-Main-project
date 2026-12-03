@@ -440,7 +440,7 @@ def save_chat_history(
     if not client:
         err = "Supabase client is not configured; cannot persist chat history."
         logger.error(err)
-        return {"ok": False, "saved": False, "error": err, "backend": "supabase"}
+        return {"ok": False, "saved": False, "error": err, "backend": "supabase", "unavailable": True}
 
     now_iso = datetime.now(timezone.utc).isoformat()
     meta = (metadata or {}).copy()

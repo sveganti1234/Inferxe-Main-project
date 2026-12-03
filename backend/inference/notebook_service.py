@@ -15,14 +15,22 @@ import hashlib
 import ipaddress
 import logging
 import secrets
+import socket
 import uuid
 
 import httpx2
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from inference.gpu_deployment_service import DeploymentRequestError, DeploymentStateError, GpuDeploymentService
+from inference.gpu_deployment_service import (
+    DeploymentNotFoundError,
+    DeploymentRequestError,
+    DeploymentStateError,
+    GpuDeploymentService,
+    _KeyLockPool,
+)
 from inference.notebook_access import (
     AccessConfig,
     NotebookAccessNotConfiguredError,
@@ -67,6 +75,7 @@ NOTEBOOK_ID_NAMESPACE = uuid.UUID("6f1d2c4e-8b7a-4f3e-9c1d-5a2b7e9f0c13")
 NOTEBOOK_IDEMPOTENCY_PREFIX = "notebook:"
 NOTEBOOK_MODEL_NAME = "notebook"  # deployments.model_name is required; a notebook serves no model
 ENDED_DEPLOYMENT_STATUSES = frozenset({"failed", "terminated"})
+_NOTEBOOK_KEY_LOCKS = _KeyLockPool()
 
 # Container every GPU notebook runs. Server-side only: customers cannot choose the image, env, command or ports.
 #
@@ -108,6 +117,7 @@ NOTEBOOK_TOKEN_ENV = "JUPYTER_TOKEN"
 # token, returns {"version": ...} and does not count as user activity.
 NOTEBOOK_STARTUP_TIMEOUT_SECONDS = 900.0  # image pull (several GB) + JupyterLab start
 READINESS_PROBE_TIMEOUT_SECONDS = 3.0
+MAX_CONCURRENT_READINESS_PROBES = 8
 
 
 def notebook_container_for(notebook_id: Union[str, uuid.UUID], internal_token: str) -> ContainerConfig:
@@ -123,21 +133,70 @@ def notebook_container_for(notebook_id: Union[str, uuid.UUID], internal_token: s
     )
 
 
-def jupyter_base_url(deployment: Dict[str, Any]) -> Optional[str]:
-    """http://host:public-port for the notebook service, or None when it cannot (or must not) be probed."""
+def _is_public_ip(address: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+    """True only for globally routable addresses (rejects loopback, link-local, private, unspecified, etc.)."""
+    if not address.is_global:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None and not mapped.is_global:
+        return False
+    return True
+
+
+def jupyter_base_url(deployment: Dict[str, Any], resolver=None) -> Optional[str]:
+    """http://ip:public-port for the notebook service, or None when it cannot (or must not) be probed.
+
+    Hostnames are resolved server-side, rejected unless every resolved IP is globally routable, and pinned to
+    the validated IP to prevent DNS-rebinding SSRF into internal or metadata networks.
+    """
     host = deployment.get("ssh_host")
     port = ((deployment.get("metadata") or {}).get("port_mappings") or {}).get(str(NOTEBOOK_SERVICE_PORT))
-    if not host or not isinstance(port, int) or not 1 <= port <= 65535:
+    if not isinstance(host, str) or isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        return None
+    clean_host = host.strip()
+    if not clean_host:
         return None
     try:
-        address = ipaddress.ip_address(host)
+        address = ipaddress.ip_address(clean_host)
     except ValueError:
-        # shortcut: provider hostnames are probed as given; resolving and re-checking them would stop DNS-based
-        # redirection to internal hosts. Add that if a provider ever reports hostnames.
-        return f"http://{host}:{port}"
-    if not address.is_global:  # never send probes into private/loopback/link-local networks (SSRF)
+        if any(ch in clean_host for ch in "/\\@?#:[]") or any(ch.isspace() for ch in clean_host):
+            return None
+        hostname = clean_host.rstrip(".")
+        lowered = hostname.lower()
+        if (
+            not hostname
+            or len(hostname) > 253
+            or ".." in hostname
+            or lowered == "localhost"
+            or lowered.endswith((".localhost", ".local", ".internal", ".arpa"))
+        ):
+            return None
+        resolve_fn = resolver or socket.getaddrinfo
+        try:
+            infos = resolve_fn(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        except (OSError, UnicodeError):
+            return None
+        resolved: List[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]] = []
+        for info in infos or ():
+            sockaddr = info[4] if len(info) >= 5 else None
+            if not sockaddr:
+                continue
+            raw_ip = str(sockaddr[0]).split("%", 1)[0]
+            try:
+                addr = ipaddress.ip_address(raw_ip)
+            except ValueError:
+                return None
+            if not _is_public_ip(addr):
+                return None
+            resolved.append(addr)
+        if not resolved:
+            return None
+        address = resolved[0]
+        return f"http://[{address}]:{port}" if address.version == 6 else f"http://{address}:{port}"
+
+    if not _is_public_ip(address):  # never send probes into private/loopback/link-local networks (SSRF)
         return None
-    return f"http://[{host}]:{port}" if address.version == 6 else f"http://{host}:{port}"
+    return f"http://[{address}]:{port}" if address.version == 6 else f"http://{address}:{port}"
 
 
 def probe_jupyter(base_url: str, timeout: float = READINESS_PROBE_TIMEOUT_SECONDS, http_get=None) -> bool:
@@ -163,6 +222,7 @@ def notebook_status_from_deployment(
     probe,
     now: datetime,
     startup_timeout: float = NOTEBOOK_STARTUP_TIMEOUT_SECONDS,
+    precomputed_ready: Optional[bool] = None,
 ) -> Tuple[str, bool]:
     """Notebook status for a GPU deployment, and whether the deployment must be terminated (startup timed out).
 
@@ -170,17 +230,24 @@ def notebook_status_from_deployment(
     running: JupyterLab answered.  failed: the provider reported failure, or JupyterLab missed the startup timeout.
     """
     dep_status = deployment.get("status")
+    if dep_status in ("completed", "cancelled"):
+        return "terminated", False
     if dep_status != "running":
         if current_status == "failed" and dep_status == "terminated":
             return "failed", False  # we ended it because startup failed; keep saying why
         return dep_status, False
 
-    url = jupyter_base_url(deployment)
-    if url is not None and probe(url):
-        return "running", False
     if current_status == "running":
-        # shortcut: a probe miss on a notebook that already answered is not a startup failure, so it stays running;
+        # Skip DNS resolution and HTTP probing once JupyterLab already answered for this running instance;
         # ongoing health monitoring of ready notebooks is a later phase.
+        return "running", False
+
+    if precomputed_ready is not None:
+        ready = precomputed_ready
+    else:
+        url = jupyter_base_url(deployment)
+        ready = url is not None and bool(probe(url))
+    if ready:
         return "running", False
     started_at = parse_supabase_timestamp(deployment.get("started_at"))
     if started_at is not None and (now - started_at).total_seconds() > startup_timeout:
@@ -541,69 +608,86 @@ def _create_gpu_notebook(
     config = require_access_config(access_config)
     deployment_key = NOTEBOOK_IDEMPOTENCY_PREFIX + idempotency_key.strip()
 
-    row = service.repo.get_by_idempotency_key(user_id, deployment_key)
-    created_here = False
-    if row is None:
-        # The deployment id is fixed before launch: JupyterLab's base_url (/nb/<notebook id>/) and internal token
-        # both derive from it. Provider failures raise DeploymentProvisioningError (deployment kept as failed).
-        deployment_id = str(uuid.uuid4())
-        row = service.create(
-            user_id=user_id,
-            name=name[:100],
-            model_name=NOTEBOOK_MODEL_NAME,
-            gpu_id=gpu_id,
-            provider_id=provider_id,
-            region=region,
-            ssh_key_ids=[ssh_key.id] if ssh_key is not None else None,
-            idempotency_key=deployment_key,
-            notebook=True,
-            container=notebook_container_for(
-                notebook_id_for_deployment(deployment_id), internal_jupyter_token(config, deployment_id)),
-            deployment_id=deployment_id,
-        )
-        # A concurrent request with the same key may have launched first; then its row comes back instead.
-        created_here = row["id"] == deployment_id
-    elif (row.get("metadata") or {}).get("workload") != "notebook":
-        raise DeploymentRequestError("This idempotency key is already used by a deployment that is not a notebook.")
+    with _NOTEBOOK_KEY_LOCKS.acquire(user_id, deployment_key):
+        row = service.repo.get_by_idempotency_key(user_id, deployment_key)
+        created_here = False
+        ssh_key_ids = [ssh_key.id] if ssh_key is not None else None
+        if row is None:
+            # The deployment id is fixed before launch: JupyterLab's base_url (/nb/<notebook id>/) and internal token
+            # both derive from it. Provider failures raise DeploymentProvisioningError (deployment kept as failed).
+            deployment_id = str(uuid.uuid4())
+            row = service.create(
+                user_id=user_id,
+                name=name[:100],
+                model_name=NOTEBOOK_MODEL_NAME,
+                gpu_id=gpu_id,
+                provider_id=provider_id,
+                region=region,
+                ssh_key_ids=ssh_key_ids,
+                idempotency_key=deployment_key,
+                notebook=True,
+                container=notebook_container_for(
+                    notebook_id_for_deployment(deployment_id), internal_jupyter_token(config, deployment_id)),
+                deployment_id=deployment_id,
+            )
+            # A concurrent request with the same key may have launched first; then its row comes back instead.
+            created_here = row["id"] == deployment_id
+        else:
+            service.validate_idempotency_match(
+                row,
+                name=name[:100],
+                model_name=NOTEBOOK_MODEL_NAME,
+                gpu_id=gpu_id,
+                provider_id=provider_id,
+                region=region,
+                ssh_key_ids=ssh_key_ids,
+                notebook=True,
+            )
 
-    notebook_id = notebook_id_for_deployment(row["id"])
-    existing = repo.get_notebook_by_id(user_id=user_id, notebook_id=notebook_id)
-    if existing is not None:
-        return existing, None  # retry of a completed request; the one-time token was issued to the first response
-    if row["status"] in ENDED_DEPLOYMENT_STATUSES:
-        # Includes provider timeouts: the instance may still appear, so this key must never launch another GPU.
-        raise DeploymentStateError(
-            "The GPU launch for this idempotency key failed or has ended. Retry with a new idempotency key."
-        )
+        notebook_id = notebook_id_for_deployment(row["id"])
+        try:
+            existing = repo.get_notebook_by_id(user_id=user_id, notebook_id=notebook_id)
+            if existing is not None:
+                return existing, None  # retry of a completed request; the one-time token was issued to the first response
+            if row["status"] in ENDED_DEPLOYMENT_STATUSES:
+                # Includes provider timeouts: the instance may still appear, so this key must never launch another GPU.
+                raise DeploymentStateError(
+                    "The GPU launch for this idempotency key failed or has ended. Retry with a new idempotency key."
+                )
+            if not created_here and row["status"] == "provisioning" and not row.get("provider_instance_id"):
+                # Another worker process created the deployment placeholder and is still awaiting provider_instance_id.
+                raise DeploymentStateError(
+                    "The GPU launch for this idempotency key is already in progress. Retry shortly."
+                )
 
-    # The customer token only unlocks the Inferxe proxy (JupyterLab uses the internal token), so a fresh one works
-    # even when attaching to a deployment launched by an earlier request whose response was lost.
-    raw_token, token_hash = generate_notebook_token()
-    try:
-        notebook = repo.create_notebook_session(
-            instance_id=notebook_id,
-            user_id=user_id,
-            name=name,
-            gpu_profile=row.get("gpu_model") or gpu_id,
-            status=notebook_status_after_launch(row["status"]),
-            runtime_type=row["provider_id"],
-            runtime_reference=row.get("provider_instance_id"),
-            selected_ssh_key_id=ssh_key.id if ssh_key is not None else None,
-            validated_ssh_key=ssh_key,
-            token_hash=token_hash,
-            deployment_id=row["id"],
-        )
-    except SupabaseNotebookConflictError:
-        # A concurrent retry with the same key saved this notebook first.
-        return repo.get_notebook(user_id=user_id, notebook_id=notebook_id), None
-    except Exception:
-        # shortcut: only the request that launched the deployment releases it, so a retry never kills an instance
-        # another request is still recording; an active deployment left without a notebook stays visible in
-        # /gpu/deployments and a retry with the same key attaches a notebook to it.
-        if created_here:
-            _release_deployment(service, user_id, row["id"])
-        raise
-    return notebook, raw_token
+            # The customer token only unlocks the Inferxe proxy (JupyterLab uses the internal token), so a fresh one works
+            # even when attaching to a deployment launched by an earlier request whose response was lost.
+            raw_token, token_hash = generate_notebook_token()
+            try:
+                notebook = repo.create_notebook_session(
+                    instance_id=notebook_id,
+                    user_id=user_id,
+                    name=name,
+                    gpu_profile=row.get("gpu_model") or gpu_id,
+                    status=notebook_status_after_launch(row["status"]),
+                    runtime_type=row["provider_id"],
+                    runtime_reference=row.get("provider_instance_id"),
+                    selected_ssh_key_id=ssh_key.id if ssh_key is not None else None,
+                    validated_ssh_key=ssh_key,
+                    token_hash=token_hash,
+                    deployment_id=row["id"],
+                )
+            except SupabaseNotebookConflictError:
+                # A concurrent retry with the same key saved this notebook first.
+                return repo.get_notebook(user_id=user_id, notebook_id=notebook_id), None
+        except Exception:
+            # shortcut: only the request that launched the deployment releases it, so a retry never kills an instance
+            # another request is still recording; an active deployment left without a notebook stays visible in
+            # /gpu/deployments and a retry with the same key attaches a notebook to it.
+            if created_here:
+                _release_deployment(service, user_id, row["id"])
+            raise
+        return notebook, raw_token
 
 
 def _release_deployment(service: GpuDeploymentService, user_id: str, deployment_id: str,
@@ -614,6 +698,19 @@ def _release_deployment(service: GpuDeploymentService, user_id: str, deployment_
     except Exception as cleanup_err:  # never mask the original failure
         logger.error("ORPHANED GPU deployment %s: %s and termination failed (%s).",
                      deployment_id, reason, type(cleanup_err).__name__)
+        try:
+            row = service.repo.get(user_id, deployment_id)
+            if row is not None:
+                service.repo.update(user_id, deployment_id, {
+                    "error_message": f"{reason}; cleanup failed ({type(cleanup_err).__name__})"[:500],
+                    "metadata": {
+                        **(row.get("metadata") or {}),
+                        "orphaned_deployment": True,
+                        "reconciliation_required": True,
+                    },
+                })
+        except Exception:  # noqa: BLE001 - best-effort annotation only
+            pass
 
 
 def _deployment_action(
@@ -628,20 +725,173 @@ def _deployment_action(
     return call(user_id, str(notebook.deployment_id))["status"]
 
 
+def _probe_deployment_readiness(deployment: Dict[str, Any], probe_fn) -> bool:
+    url = jupyter_base_url(deployment)
+    return url is not None and bool(probe_fn(url))
+
+
+def _sync_notebook_with_deployment(
+    repo: SupabaseNotebookRepository,
+    user_id: str,
+    notebook: SupabaseNotebookRecord,
+    deployments: GpuDeploymentService,
+    *,
+    deployment: Optional[Dict[str, Any]] = None,
+    probe=None,
+    now: Optional[datetime] = None,
+    startup_timeout: float = NOTEBOOK_STARTUP_TIMEOUT_SECONDS,
+    check_readiness: bool = True,
+    precomputed_ready: Optional[bool] = None,
+) -> SupabaseNotebookRecord:
+    """Reconcile a GPU notebook's stored status with its underlying GPU deployment."""
+    if notebook.deployment_id is None or notebook.status == "terminated":
+        return notebook
+    if deployment is None:
+        try:
+            deployment = deployments.get(user_id, str(notebook.deployment_id))
+        except DeploymentNotFoundError:
+            return notebook
+
+    if check_readiness:
+        status, terminate = notebook_status_from_deployment(
+            deployment,
+            notebook.status,
+            probe or probe_jupyter,
+            now or datetime.now(timezone.utc),
+            startup_timeout,
+            precomputed_ready=precomputed_ready,
+        )
+    else:
+        status, terminate = notebook_status_from_deployment(
+            deployment,
+            notebook.status,
+            lambda _url: False,
+            now or datetime.now(timezone.utc),
+            float("inf"),
+        )
+    if terminate:
+        _release_deployment(
+            deployments,
+            user_id,
+            deployment["id"],
+            reason=f"JupyterLab did not become ready within {startup_timeout:.0f}s",
+        )
+    if status == notebook.status or status not in VALID_NOTEBOOK_STATUSES:
+        return notebook
+    try:
+        return repo.transition_notebook_status(
+            user_id=user_id,
+            notebook_id=notebook.id,
+            action="sync",
+            expected_status=notebook.status,
+            new_status=status,
+        )
+    except InvalidStateTransitionError:  # changed concurrently: return what is stored now
+        return repo.get_notebook(user_id=user_id, notebook_id=notebook.id)
+
+
+def _transition_after_deployment_action(
+    repo: SupabaseNotebookRepository,
+    *,
+    user_id: str,
+    notebook: SupabaseNotebookRecord,
+    action: str,
+    new_status: str,
+    allowed_sources: Optional[frozenset[str]] = None,
+) -> SupabaseNotebookRecord:
+    """Persist the post-action notebook status, recovering cleanly if a concurrent poll updated the row first."""
+    try:
+        return repo.transition_notebook_status(
+            user_id=user_id,
+            notebook_id=notebook.id,
+            action=action,
+            expected_status=notebook.status,
+            new_status=new_status,
+        )
+    except InvalidStateTransitionError:
+        current = repo.get_notebook(user_id=user_id, notebook_id=notebook.id, resolve_ssh_key=False)
+        if current.status == new_status:
+            return current
+        if action == "stop" and allowed_sources and current.status in allowed_sources:
+            return repo.transition_notebook_status(
+                user_id=user_id,
+                notebook_id=notebook.id,
+                action=action,
+                expected_status=current.status,
+                new_status=new_status,
+            )
+        if action == "terminate" and current.status != "terminated":
+            return repo.transition_notebook_status(
+                user_id=user_id,
+                notebook_id=notebook.id,
+                action=action,
+                expected_status=current.status,
+                new_status=new_status,
+            )
+        raise
+
+
 def list_user_notebooks(
     repo: Optional[SupabaseNotebookRepository],
     user_id: str,
     include_terminated: bool = False,
+    deployments: Optional[GpuDeploymentService] = None,
+    probe=None,
+    now: Optional[datetime] = None,
+    startup_timeout: float = NOTEBOOK_STARTUP_TIMEOUT_SECONDS,
 ) -> List[SupabaseNotebookRecord]:
     """
     List notebook sessions in Supabase belonging strictly to the authenticated customer.
     By default excludes `'terminated'` sessions.
     """
     active_repo = repo or get_notebook_repository()
-    return active_repo.list_user_notebooks(
+    notebooks = active_repo.list_user_notebooks(
         user_id=user_id,
         include_terminated=include_terminated,
     )
+    if deployments is None or not any(nb.deployment_id is not None and nb.status != "terminated" for nb in notebooks):
+        return notebooks
+
+    dep_by_id = {row["id"]: row for row in deployments.list(user_id)}
+    probe_fn = probe or probe_jupyter
+    probe_targets: List[Tuple[uuid.UUID, Dict[str, Any]]] = []
+    for nb in notebooks:
+        if nb.deployment_id is not None and nb.status not in ("running", "terminated"):
+            dep = dep_by_id.get(str(nb.deployment_id))
+            if dep is not None and dep.get("status") == "running":
+                probe_targets.append((nb.id, dep))
+
+    probe_results: Dict[uuid.UUID, bool] = {}
+    if len(probe_targets) == 1:
+        nb_id, dep = probe_targets[0]
+        probe_results[nb_id] = _probe_deployment_readiness(dep, probe_fn)
+    elif len(probe_targets) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(probe_targets), MAX_CONCURRENT_READINESS_PROBES)) as pool:
+            futures = {
+                nb_id: pool.submit(_probe_deployment_readiness, dep, probe_fn)
+                for nb_id, dep in probe_targets
+            }
+            for nb_id, future in futures.items():
+                probe_results[nb_id] = future.result()
+
+    synced: List[SupabaseNotebookRecord] = []
+    for nb in notebooks:
+        if nb.deployment_id is not None and nb.status != "terminated":
+            nb = _sync_notebook_with_deployment(
+                active_repo,
+                user_id,
+                nb,
+                deployments,
+                deployment=dep_by_id.get(str(nb.deployment_id)),
+                probe=probe_fn,
+                now=now,
+                startup_timeout=startup_timeout,
+                check_readiness=True,
+                precomputed_ready=probe_results.get(nb.id),
+            )
+        if include_terminated or nb.status != "terminated":
+            synced.append(nb)
+    return synced
 
 
 def get_notebook(
@@ -664,25 +914,16 @@ def get_notebook(
     notebook = active_repo.get_notebook(user_id=user_id, notebook_id=notebook_id)
     if notebook.deployment_id is None or notebook.status == "terminated" or deployments is None:
         return notebook
-
-    deployment = deployments.get(user_id, str(notebook.deployment_id))
-    status, terminate = notebook_status_from_deployment(
-        deployment, notebook.status, probe or probe_jupyter, now or datetime.now(timezone.utc), startup_timeout)
-    if terminate:
-        _release_deployment(deployments, user_id, deployment["id"],
-                            reason=f"JupyterLab did not become ready within {startup_timeout:.0f}s")
-    if status == notebook.status or status not in VALID_NOTEBOOK_STATUSES:
-        return notebook
-    try:
-        return active_repo.transition_notebook_status(
-            user_id=user_id,
-            notebook_id=notebook.id,
-            action="sync",
-            expected_status=notebook.status,
-            new_status=status,
-        )
-    except InvalidStateTransitionError:  # changed concurrently: return what is stored now
-        return active_repo.get_notebook(user_id=user_id, notebook_id=notebook.id)
+    return _sync_notebook_with_deployment(
+        active_repo,
+        user_id,
+        notebook,
+        deployments,
+        probe=probe,
+        now=now,
+        startup_timeout=startup_timeout,
+        check_readiness=True,
+    )
 
 
 def start_notebook(
@@ -705,20 +946,38 @@ def start_notebook(
         notebook_id=notebook_id,
         resolve_ssh_key=False,
     )
+    if notebook.deployment_id is not None and deployments is not None and notebook.status != "terminated":
+        notebook = _sync_notebook_with_deployment(
+            active_repo,
+            user_id,
+            notebook,
+            deployments,
+            check_readiness=False,
+        )
 
     if notebook.status == "running":
         raise InvalidStateTransitionError("Notebook is already running.")
     if notebook.status == "terminated":
         raise InvalidStateTransitionError("Cannot start a terminated notebook.")
+    if notebook.deployment_id is not None:
+        if notebook.status != "stopped":
+            raise InvalidStateTransitionError(
+                f"Cannot start GPU notebook in '{notebook.status}' state."
+            )
+        new_status = notebook_status_after_launch(_deployment_action(deployments, user_id, notebook, "start"))
+        return _transition_after_deployment_action(
+            active_repo,
+            user_id=user_id,
+            notebook=notebook,
+            action="start",
+            new_status=new_status,
+        )
+
     if notebook.status not in ALLOWED_START_SOURCE_STATUSES:
         raise InvalidStateTransitionError(
             f"Cannot start notebook in '{notebook.status}' state."
         )
-
-    if notebook.deployment_id is not None:
-        new_status = notebook_status_after_launch(_deployment_action(deployments, user_id, notebook, "start"))
-    else:
-        new_status = active_driver.start(notebook.runtime_reference or str(notebook.id)).get("status", "running")
+    new_status = active_driver.start(notebook.runtime_reference or str(notebook.id)).get("status", "running")
     return active_repo.transition_notebook_status(
         user_id=user_id,
         notebook_id=notebook.id,
@@ -748,20 +1007,41 @@ def stop_notebook(
         notebook_id=notebook_id,
         resolve_ssh_key=False,
     )
+    if notebook.deployment_id is not None and deployments is not None and notebook.status != "terminated":
+        notebook = _sync_notebook_with_deployment(
+            active_repo,
+            user_id,
+            notebook,
+            deployments,
+            check_readiness=False,
+        )
 
     if notebook.status == "stopped":
         raise InvalidStateTransitionError("Notebook is already stopped.")
     if notebook.status == "terminated":
         raise InvalidStateTransitionError("Cannot stop a terminated notebook.")
+    if notebook.deployment_id is not None:
+        if notebook.status == "provisioning":
+            raise InvalidStateTransitionError("Cannot stop notebook while its GPU is still provisioning.")
+        if notebook.status not in ALLOWED_STOP_SOURCE_STATUSES:
+            raise InvalidStateTransitionError(
+                f"Cannot stop notebook in '{notebook.status}' state."
+            )
+        new_status = _deployment_action(deployments, user_id, notebook, "stop")
+        return _transition_after_deployment_action(
+            active_repo,
+            user_id=user_id,
+            notebook=notebook,
+            action="stop",
+            new_status=new_status,
+            allowed_sources=ALLOWED_STOP_SOURCE_STATUSES,
+        )
+
     if notebook.status not in ALLOWED_STOP_SOURCE_STATUSES:
         raise InvalidStateTransitionError(
             f"Cannot stop notebook in '{notebook.status}' state."
         )
-
-    if notebook.deployment_id is not None:
-        new_status = _deployment_action(deployments, user_id, notebook, "stop")
-    else:
-        new_status = active_driver.stop(notebook.runtime_reference or str(notebook.id)).get("status", "stopped")
+    new_status = active_driver.stop(notebook.runtime_reference or str(notebook.id)).get("status", "stopped")
     return active_repo.transition_notebook_status(
         user_id=user_id,
         notebook_id=notebook.id,
@@ -796,9 +1076,23 @@ def terminate_notebook(
         raise InvalidStateTransitionError("Notebook is already terminated.")
 
     if notebook.deployment_id is not None:
-        _deployment_action(deployments, user_id, notebook, "terminate")
-    else:
-        active_driver.terminate(notebook.runtime_reference or str(notebook.id))
+        try:
+            _deployment_action(deployments, user_id, notebook, "terminate")
+        except DeploymentNotFoundError:
+            logger.warning(
+                "Deployment %s was missing while terminating notebook %s; marking notebook terminated.",
+                notebook.deployment_id,
+                notebook.id,
+            )
+        return _transition_after_deployment_action(
+            active_repo,
+            user_id=user_id,
+            notebook=notebook,
+            action="terminate",
+            new_status="terminated",
+        )
+
+    active_driver.terminate(notebook.runtime_reference or str(notebook.id))
     return active_repo.transition_notebook_status(
         user_id=user_id,
         notebook_id=notebook.id,
@@ -819,11 +1113,20 @@ def rotate_notebook_token(
     repo: Optional[SupabaseNotebookRepository],
     user_id: str,
     notebook_id: Union[str, uuid.UUID],
+    deployments: Optional[GpuDeploymentService] = None,
 ) -> Tuple[SupabaseNotebookRecord, str]:
     """Issue a new customer notebook token for the owner. The old token, its proxy sessions and any unused access
     tickets stop working immediately (they are bound to the stored hash). The raw token is returned once."""
     active_repo = repo or get_notebook_repository()
     notebook = active_repo.get_notebook(user_id=user_id, notebook_id=notebook_id, resolve_ssh_key=False)
+    if deployments is not None and notebook.deployment_id is not None and notebook.status != "terminated":
+        notebook = _sync_notebook_with_deployment(
+            active_repo,
+            user_id,
+            notebook,
+            deployments,
+            check_readiness=False,
+        )
     _require_gpu_notebook(notebook)
     raw_token, token_hash = generate_notebook_token()
     record = active_repo.update_token_hash(user_id=user_id, notebook_id=notebook.id, token_hash=token_hash)
@@ -860,6 +1163,11 @@ def create_notebook_access(
     return ticket_url(config, str(notebook.id), ticket), notebook
 
 
+def _is_simulated_notebook(notebook: Any) -> bool:
+    deployment_id = getattr(notebook, "deployment_id", None)
+    return deployment_id is None or getattr(notebook, "runtime_type", None) == "mock"
+
+
 def get_notebook_logs(
     repo: Optional[SupabaseNotebookRepository],
     notebook_id: Union[str, uuid.UUID],
@@ -869,19 +1177,20 @@ def get_notebook_logs(
     active_repo = repo or get_notebook_repository()
     active_driver = driver or default_driver
     clean_user_id = _validate_user_id(user_id)
-    rec = active_repo.get_by_id(notebook_id=notebook_id, user_id=clean_user_id)
+    rec = active_repo.get_notebook_by_id(user_id=clean_user_id, notebook_id=notebook_id, resolve_ssh_key=False)
     if not rec:
         raise NotebookNotFoundError(f"Notebook session '{notebook_id}' not found for user.")
-    
-    logs = []
-    if hasattr(active_driver, "get_logs"):
+
+    simulated = _is_simulated_notebook(rec)
+    logs: List[Dict[str, Any]] = []
+    if simulated and hasattr(active_driver, "get_logs"):
         logs = active_driver.get_logs(rec.runtime_reference or f"sim-{rec.id}", rec.gpu_profile)
     return {
         "notebook_id": str(rec.id),
         "name": rec.name,
         "status": rec.status,
         "logs": logs,
-        "is_simulated": True,
+        "is_simulated": simulated,
     }
 
 
@@ -894,19 +1203,20 @@ def get_notebook_telemetry(
     active_repo = repo or get_notebook_repository()
     active_driver = driver or default_driver
     clean_user_id = _validate_user_id(user_id)
-    rec = active_repo.get_by_id(notebook_id=notebook_id, user_id=clean_user_id)
+    rec = active_repo.get_notebook_by_id(user_id=clean_user_id, notebook_id=notebook_id, resolve_ssh_key=False)
     if not rec:
         raise NotebookNotFoundError(f"Notebook session '{notebook_id}' not found for user.")
-    
-    telemetry = {}
-    if hasattr(active_driver, "get_telemetry"):
+
+    simulated = _is_simulated_notebook(rec)
+    telemetry: Dict[str, Any] = {}
+    if simulated and hasattr(active_driver, "get_telemetry"):
         telemetry = active_driver.get_telemetry(rec.runtime_reference or f"sim-{rec.id}", rec.gpu_profile)
     return {
         "notebook_id": str(rec.id),
         "name": rec.name,
         "status": rec.status,
         "telemetry": telemetry,
-        "is_simulated": True,
+        "is_simulated": simulated,
     }
 
 

@@ -20,15 +20,15 @@ import {
   createBackendNotebook,
   deleteBackendNotebook,
   fetchBackendNotebooks,
-  getBackendNotebook,
   openBackendNotebook,
+  rotateBackendNotebookToken,
   startBackendNotebook,
   stopBackendNotebook,
   type BackendNotebook,
 } from '../../../lib/notebookService'
 import { CustomerApiError } from './http'
 
-type ServiceFailure = { unauthorized?: boolean; notFound?: boolean; conflict?: boolean; error?: unknown }
+type ServiceFailure = { status?: number; unauthorized?: boolean; notFound?: boolean; conflict?: boolean; error?: unknown }
 
 function messageOf(error: unknown, fallback: string): string {
   if (typeof error === 'string' && error.trim()) return error.trim()
@@ -41,11 +41,14 @@ function messageOf(error: unknown, fallback: string): string {
 
 function toError(result: ServiceFailure, fallback: string): CustomerApiError {
   const message = messageOf(result.error, fallback)
-  if (result.unauthorized) return new CustomerApiError('unauthenticated', message, 401)
-  if (result.notFound) return new CustomerApiError('not_found', message, 404)
-  if (result.conflict) return new CustomerApiError('bad_request', message, 409)
-  if (/unreachable/i.test(message)) return new CustomerApiError('unavailable', message)
-  return new CustomerApiError('server', message)
+  if (result.unauthorized || result.status === 401) return new CustomerApiError('unauthenticated', message, 401)
+  if (result.notFound || result.status === 404) return new CustomerApiError('not_found', message, 404)
+  if (result.conflict || result.status === 409) return new CustomerApiError('bad_request', message, 409)
+  if (result.status !== undefined && result.status >= 400 && result.status < 500) {
+    return new CustomerApiError('bad_request', message, result.status)
+  }
+  if (/unreachable/i.test(message)) return new CustomerApiError('unavailable', message, result.status ?? null)
+  return new CustomerApiError('server', message, result.status ?? null)
 }
 
 /* ── SSH keys ── */
@@ -119,6 +122,8 @@ export interface NotebookView {
   /** The requested profile LABEL stored on the record. No GPU is allocated for it. */
   profileLabel: string
   status: NotebookStatus
+  /** True when the backend explicitly reports `'provisioning'` (deployment still launching). */
+  isProvisioning: boolean
   /** True unless the backend explicitly reports a non-simulated runtime. */
   simulated: boolean
   /** Backed by a real GPU deployment (status follows the instance and JupyterLab readiness). */
@@ -152,6 +157,7 @@ export function toNotebookView(nb: BackendNotebook): NotebookView {
     name: nb.name,
     profileLabel: nb.gpu_profile || '—',
     status: normaliseStatus(nb.status),
+    isProvisioning: (nb.status ?? '').toLowerCase() === 'provisioning',
     simulated: nb.is_simulated !== false,
     gpuBacked: Boolean(nb.deployment_id),
     sshKeyId: nb.selected_ssh_key_id ?? null,
@@ -163,16 +169,7 @@ export function toNotebookView(nb: BackendNotebook): NotebookView {
 export async function listNotebooks(): Promise<NotebookView[]> {
   const result = await fetchBackendNotebooks()
   if (!result.ok) throw toError(result, 'Your notebooks could not be loaded.')
-  // The list returns stored status; fetching a launching GPU notebook refreshes it from the instance and the
-  // JupyterLab readiness check. A failed refresh keeps the listed copy.
-  const notebooks = await Promise.all(
-    (result.notebooks ?? []).map(async (nb) => {
-      if (!nb.deployment_id || (nb.status !== 'provisioning' && nb.status !== 'starting')) return nb
-      const fresh = await getBackendNotebook(nb.id)
-      return fresh.ok && fresh.notebook ? fresh.notebook : nb
-    }),
-  )
-  return notebooks
+  return (result.notebooks ?? [])
     .map(toNotebookView)
     .filter((n) => n.status !== 'terminated')
     .sort((a, b) => (Date.parse(b.createdAt ?? '') || 0) - (Date.parse(a.createdAt ?? '') || 0))
@@ -181,16 +178,26 @@ export async function listNotebooks(): Promise<NotebookView[]> {
 export async function createNotebook(
   name: string,
   sshKeyId: string | null,
-  gpu?: { gpuId: string; idempotencyKey: string },
+  gpu?: { gpuId: string; idempotencyKey: string; providerId?: string; region?: string },
 ): Promise<NotebookView> {
   const trimmed = name.trim()
   if (!trimmed || trimmed.length > NOTEBOOK_NAME_MAX) {
     throw new CustomerApiError('bad_request', `Notebook name must be between 1 and ${NOTEBOOK_NAME_MAX} characters.`)
   }
+  if (gpu && !gpu.idempotencyKey.trim()) {
+    throw new CustomerApiError('bad_request', 'An idempotency key is required to launch a GPU notebook.')
+  }
   const result = await createBackendNotebook({
     name: trimmed,
     selected_ssh_key_id: sshKeyId,
-    ...(gpu ? { gpu_id: gpu.gpuId, idempotency_key: gpu.idempotencyKey } : {}),
+    ...(gpu
+      ? {
+          gpu_id: gpu.gpuId,
+          idempotency_key: gpu.idempotencyKey.trim(),
+          ...(gpu.providerId ? { provider_id: gpu.providerId } : {}),
+          ...(gpu.region ? { region: gpu.region } : {}),
+        }
+      : {}),
   })
   if (!result.ok || !result.notebook) {
     throw toError(result, gpu ? 'The GPU notebook could not be launched.' : 'The notebook record could not be created.')
@@ -203,6 +210,13 @@ export async function openNotebook(id: string): Promise<string> {
   const result = await openBackendNotebook(id)
   if (!result.ok || !result.url) throw toError(result, 'The notebook could not be opened.')
   return result.url
+}
+
+/** Issue a new customer access token once for a GPU notebook, invalidating the previous token and active sessions. */
+export async function rotateNotebookToken(id: string): Promise<string> {
+  const result = await rotateBackendNotebookToken(id)
+  if (!result.ok || !result.accessToken) throw toError(result, 'The notebook access token could not be rotated.')
+  return result.accessToken
 }
 
 export type NotebookAction = 'start' | 'stop' | 'terminate'

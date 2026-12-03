@@ -169,6 +169,27 @@ test('upsertCognitoProfile uses apikey only for sb_secret_ keys and rejects PAT/
   )
 })
 
+test('ADMIN_DEV_FALLBACK never lets a publishable key act as the service key on a production host', async () => {
+  const saved = { ADMIN_DEV_FALLBACK: process.env.ADMIN_DEV_FALLBACK, INFERXE_ENV: process.env.INFERXE_ENV }
+  process.env.ADMIN_DEV_FALLBACK = 'true'
+  process.env.INFERXE_ENV = 'production'
+  try {
+    await assert.rejects(
+      upsertCognitoProfile(
+        { sub: 'cognito-sub-abc', email: 'user@example.test' },
+        {
+          supabaseUrl: 'https://example.supabase.co',
+          serviceRoleKey: 'sb_publishable_not_allowed',
+          fetchImpl: async () => assert.fail('must reject Publishable keys in production'),
+        },
+      ),
+      /secret\/service role key/,
+    )
+  } finally {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+  }
+})
+
 test('environment templates and Vite config never expose Supabase secrets to frontend', () => {
   const rootEnvExample = fs.readFileSync(path.join(ROOT_DIR, '.env.example'), 'utf8')
   const backendEnvExample = fs.readFileSync(path.join(ROOT_DIR, 'backend', '.env.example'), 'utf8')

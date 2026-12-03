@@ -1,3 +1,4 @@
+import { sessionAuthHeaders } from './sessionAuth'
 /**
  * routingService.ts
  * =================
@@ -84,7 +85,7 @@ export async function fetchNotebookLogs(
 ): Promise<NotebookLogsResult | null> {
   try {
     const headers: Record<string, string> = { Accept: 'application/json' }
-    if (token) headers.Authorization = `Bearer ${token}`
+    if (token) Object.assign(headers, sessionAuthHeaders(token))
 
     const res = await fetch(`/api/v1/notebooks/${notebookId}/logs`, { headers })
     if (!res.ok) return null

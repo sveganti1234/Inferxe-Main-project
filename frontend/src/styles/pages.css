@@ -33,6 +33,9 @@
     radial-gradient(ellipse 85% 55% at 50% -12%, rgba(110, 224, 161, 0.15) 0%, transparent 65%),
     radial-gradient(ellipse 65% 45% at 92% 15%, rgba(80, 227, 150, 0.09) 0%, transparent 55%),
     radial-gradient(ellipse 60% 50% at 8% 85%, rgba(14, 91, 60, 0.15) 0%, transparent 55%);
+  /* This glow reaches past the hero's bottom; fade it out so it is not cut off in a straight line. */
+  -webkit-mask-image: linear-gradient(180deg, #000 55%, rgba(0, 0, 0, 0.5) 78%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 55%, rgba(0, 0, 0, 0.5) 78%, transparent 100%);
 }
 .hero__aero {
   position: absolute;
@@ -41,8 +44,9 @@
   pointer-events: none;
   overflow: hidden;
   /* Fade the canvas out at the bottom so it does not end in a hard line above the provider strip. */
-  -webkit-mask-image: linear-gradient(180deg, #000 65%, transparent 100%);
-  mask-image: linear-gradient(180deg, #000 65%, transparent 100%);
+  /* Long, eased fade so the canvas tint melts into the page instead of ending in a visible edge. */
+  -webkit-mask-image: linear-gradient(180deg, #000 50%, rgba(0, 0, 0, 0.6) 70%, rgba(0, 0, 0, 0.2) 88%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 50%, rgba(0, 0, 0, 0.6) 70%, rgba(0, 0, 0, 0.2) 88%, transparent 100%);
 }
 .hero__backdrop {
   position: absolute;
@@ -286,10 +290,11 @@
 .strip--hero .strip__head {
   margin-bottom: 10px;
 }
+/* Both logo rows stay in a centred band and fade out toward the sides (not edge to edge). */
 .strip--hero .marquee {
-  max-width: 100%;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  max-width: min(1100px, 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 22%, #000 78%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 22%, #000 78%, transparent 100%);
 }
 .strip__head {
   text-align: center;
@@ -326,8 +331,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   color: var(--ink);
   transition: color 0.25s ease;
 }
@@ -337,7 +342,7 @@
 .strip__name {
   font-family: var(--font-display);
   font-weight: 600;
-  font-size: 1.08rem;
+  font-size: 1.24rem;
   letter-spacing: -0.018em;
   color: var(--ink);
 }
@@ -511,6 +516,9 @@
   object-fit: cover;
   opacity: 0.5;
   filter: saturate(0.8);
+  /* Fade the photo in and out at the section's top and bottom instead of a straight edge. */
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 24%, #000 72%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 24%, #000 72%, transparent 100%);
 }
 .nv__shade {
   position: absolute;
@@ -518,7 +526,8 @@
   z-index: -1;
   background:
     radial-gradient(900px 500px at 80% 20%, rgba(14, 165, 233, 0.15), transparent 65%),
-    linear-gradient(180deg, var(--bg-0), rgba(6, 10, 7, 0.55) 22%, rgba(6, 10, 7, 0.72) 75%, var(--bg-0));
+    /* Ends transparent, not solid --bg-0: a solid band hid the page's green ambient light and showed as a line. */
+    linear-gradient(180deg, transparent 0%, rgba(6, 10, 7, 0.55) 22%, rgba(6, 10, 7, 0.72) 75%, transparent 100%);
 }
 .gcard {
   display: grid;

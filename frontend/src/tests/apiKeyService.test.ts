@@ -45,7 +45,7 @@ describe('apiKeyService — customer token gating', () => {
         expiresAt: Date.now() + 3600000,
       })
       mockDecodeJwt.mockReturnValue({
-        iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_cYw1QjgbQ',
+        iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_TestPool01',
         sub: 'user-123',
         token_use: 'id',
         exp: Math.floor(Date.now() / 1000) + 3600,
@@ -134,7 +134,7 @@ describe('apiKeyService — customer token gating', () => {
         expiresAt: Date.now() + 3600000,
       })
       mockDecodeJwt.mockReturnValue({
-        iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_cYw1QjgbQ',
+        iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_TestPool01',
         sub: 'user-123',
         token_use: 'access',
       })
@@ -154,7 +154,7 @@ describe('apiKeyService — customer token gating', () => {
         expiresAt: Date.now() + 3600000,
       })
       mockDecodeJwt.mockReturnValue({
-        iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_cYw1QjgbQ',
+        iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_TestPool01',
         sub: 'user-123',
         token_use: 'id',
         exp: Math.floor(Date.now() / 1000) - 3600,
@@ -196,7 +196,7 @@ describe('apiKeyService — customer token gating', () => {
         expiresAt: Date.now() + 3600000,
       })
       mockDecodeJwt.mockReturnValue({
-        iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_cYw1QjgbQ',
+        iss: 'https://cognito-idp.ap-south-1.amazonaws.com/ap-south-1_TestPool01',
         sub: 'user-123',
         token_use: 'id',
         exp: Math.floor(Date.now() / 1000) + 3600,

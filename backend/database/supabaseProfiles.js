@@ -1,3 +1,4 @@
+import { isNonLocalEnvironment } from '../lib/supabase.js'
 import { assertExternalTargetAllowed } from '../lib/testSafety.js'
 
 function profileFromCognitoClaims(claims) {
@@ -39,7 +40,7 @@ export async function upsertCognitoProfile(
 
   if (
     apiKey.startsWith('sbp_') ||
-    (apiKey.startsWith('sb_publishable_') && process.env.ADMIN_DEV_FALLBACK !== 'true')
+    (apiKey.startsWith('sb_publishable_') && (process.env.ADMIN_DEV_FALLBACK !== 'true' || isNonLocalEnvironment()))
   ) {
     throw new Error('SUPABASE_SERVICE_ROLE_KEY must be the server-side Supabase secret/service role key.')
   }

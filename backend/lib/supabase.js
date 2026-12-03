@@ -14,8 +14,13 @@ export const LOCAL_MOCK_SUPABASE_URL = `http://127.0.0.1:${process.env.ADMIN_AUT
  */
 export function isLocalMockSupabaseEnabled() {
   if (String(process.env.INFERXE_LOCAL_MOCK_SUPABASE || '').trim() !== '1') return false
+  return !isNonLocalEnvironment()
+}
+
+/** True when any of INFERXE_ENV / APP_ENV / NODE_ENV marks this process as production or staging. */
+export function isNonLocalEnvironment() {
   const markers = [process.env.INFERXE_ENV, process.env.APP_ENV, process.env.NODE_ENV]
-  return !markers.some((v) => NON_LOCAL_ENVIRONMENTS.has(String(v || '').trim().toLowerCase()))
+  return markers.some((v) => NON_LOCAL_ENVIRONMENTS.has(String(v || '').trim().toLowerCase()))
 }
 
 export function getSupabaseAdminClient() {
@@ -47,7 +52,7 @@ export function getSupabaseAdminClient() {
   if (
     !useMock &&
     (serviceRoleKey.startsWith('sbp_') ||
-      (serviceRoleKey.startsWith('sb_publishable_') && process.env.ADMIN_DEV_FALLBACK !== 'true'))
+      (serviceRoleKey.startsWith('sb_publishable_') && (process.env.ADMIN_DEV_FALLBACK !== 'true' || isNonLocalEnvironment())))
   ) {
     throw new Error('SUPABASE_SERVICE_ROLE_KEY must be a server-side Supabase Secret or Service Role key.')
   }

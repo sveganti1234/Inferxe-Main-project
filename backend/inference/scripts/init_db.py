@@ -57,7 +57,7 @@ def main():
         print("-> Connection successful!")
         print("\n[Step 3] Initializing schema (creating tables: api_keys, inference_requests)...")
         try:
-            init_db()
+            init_db(allow_remote=True)  # this script is the deliberate way to create tables in a non-local database
             print("-> Tables successfully created/verified in PostgreSQL:")
             print("     - api_keys")
             print("     - inference_requests")

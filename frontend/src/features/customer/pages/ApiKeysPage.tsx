@@ -144,7 +144,12 @@ export default function ApiKeysPage() {
   }
 
   const handleCopyKey = async (k: ApiKeyView) => {
-    const tokenToCopy = k.secretToken || `${k.prefix}demo_active_token_${k.id}`
+    // The secret is only returned once, at creation; copying an invented string made every pasted key fail with 401.
+    if (!k.secretToken) {
+      setFeedback({ tone: 'error', text: `The secret for "${k.name}" is only shown once, when the key is created. Create a new key if you no longer have it.` })
+      return
+    }
+    const tokenToCopy = k.secretToken
     try {
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(tokenToCopy)

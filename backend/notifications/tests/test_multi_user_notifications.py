@@ -9,6 +9,7 @@ import sys
 import time
 import json
 import uuid
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 # Ensure UTF-8
@@ -114,15 +115,16 @@ def run_multi_user_verification():
                     """,
                     (uid, eml, uid.replace("_", " ").title(), role, now_ts)
                 )
-                if role == "customer":  # admin wallet credits require the target customer's profile
-                    cur.execute(
-                        """
-                        INSERT INTO profiles (user_id, full_name, email, username, role, status, auth_provider, created_at, updated_at)
-                        VALUES (%s, %s, %s, %s, 'customer', 'active', 'cognito', %s, %s)
-                        ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email, status = 'active';
-                        """,
-                        (uid, uid.replace("_", " ").title(), eml, eml.split("@")[0], now_ts, now_ts),
-                    )
+                # Every account has a profile, as in production: admin wallet credits require the target
+                # customer's, and notifications only reach users with one (the admin's is created at sign-in).
+                cur.execute(
+                    """
+                    INSERT INTO profiles (user_id, full_name, email, username, role, status, auth_provider, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, 'active', 'cognito', %s, %s)
+                    ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email, role = EXCLUDED.role, status = 'active';
+                    """,
+                    (uid, uid.replace("_", " ").title(), eml, eml.split("@")[0], role, now_ts, now_ts),
+                )
 
         # Generate verified tokens
         token_cust_a = create_cognito_test_jwt(cust_a_id, cust_a_email, ["customer"])
@@ -165,11 +167,14 @@ def run_multi_user_verification():
         # TEST 7 & 8: Customer A recharges wallet -> Customer A gets notification, Customer B does not
         # -------------------------------------------------------------------------
         tx_key_a = f"tx_recharge_{uuid.uuid4().hex[:8]}"
-        resp = client.post(
-            "/api/wallet/transactions",
-            json={"amount": 5000.0, "idempotency_key": f"self_{tx_key_a}"},
-            headers=headers_a
-        )
+        # This module turns demo self-recharge on (line 27) for its wallet flows; the rule checked here is the
+        # production default, so the flag is off for this one request.
+        with mock.patch.dict(os.environ, {"WALLET_SELF_RECHARGE_ENABLED": "false"}):
+            resp = client.post(
+                "/api/wallet/transactions",
+                json={"amount": 5000.0, "idempotency_key": f"self_{tx_key_a}"},
+                headers=headers_a
+            )
         assert resp.status_code == 403, f"Customer self-credit must be rejected, got {resp.status_code}"
         resp = client.post(
             "/api/wallet/transactions",
@@ -427,6 +432,12 @@ def run_multi_user_verification():
     print("======================================================================\n")
 
 def test_multi_user_notification_suite():
+    with DBConnection(autocommit=True) as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT to_regclass('public.audit_logs') IS NOT NULL;")
+        if not cur.fetchone()[0]:
+            import pytest
+            pytest.skip("needs the production schema (database/migrations): admin credits write audit_logs")
     run_multi_user_verification()
 
 

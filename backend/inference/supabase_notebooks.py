@@ -1210,6 +1210,30 @@ class SupabaseNotebookRepository:
             f"Concurrent notebook state change detected; notebook is currently '{current.status}'."
         )
 
+    def list_active_gpu_notebooks(self, limit: int = 200) -> List[SupabaseNotebookRecord]:
+        """System-wide query of non-terminated GPU-backed notebooks for background lifecycle reconciliation."""
+        bounded = max(1, min(int(limit), 1000))
+        data = self._request_json(
+            "GET",
+            "notebook_sessions",
+            query_params={
+                "select": NOTEBOOK_SESSIONS_COLUMNS,
+                "deployment_id": "not.is.null",
+                "status": "neq.terminated",
+                "order": "created_at.asc",
+                "limit": str(bounded),
+            },
+        )
+        if not isinstance(data, list):
+            raise SupabaseNotebookServiceUnavailableError(
+                "Unexpected list response from notebook database."
+            )
+        return [
+            r
+            for r in (SupabaseNotebookRecord.from_row(row) for row in data)
+            if r.deployment_id is not None and r.status != "terminated"
+        ]
+
 
 def get_notebook_repository() -> SupabaseNotebookRepository:
     """FastAPI dependency returning a configured Supabase notebook repository."""

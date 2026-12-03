@@ -13,6 +13,7 @@
 
 import { OLLAMA_CHAT_ENDPOINT, RAG_CHAT_ENDPOINT } from './apiConfig'
 import { ensureFreshSession } from './authStore'
+import { sessionAuthHeaders } from './sessionAuth'
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -123,7 +124,7 @@ export async function queryFineTunedModel(
       'Content-Type': 'application/json',
     }
     if (token) {
-      headers['Authorization'] = `Bearer ${token}`
+      Object.assign(headers, sessionAuthHeaders(token))
     }
 
     const ragResponse = await fetch(RAG_BACKEND_ENDPOINT, {

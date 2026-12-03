@@ -96,6 +96,13 @@ class FakeTelemetryRepo:
         self.decisions.append(kw)
         return "decision-1"
 
+    def list_user_routing_decisions(self, user_id, limit=50):
+        if self.fail:
+            from inference.supabase_telemetry import SupabaseTelemetryServiceUnavailableError
+            raise SupabaseTelemetryServiceUnavailableError("db down")
+        self.history_asked = (user_id, limit)
+        return [{"id": "decision-1", "user_id": user_id, "mode": "cost"}]
+
     def list_user_inference_requests(self, user_id, limit=100):
         row = dict(model_name="m", input_tokens=10, output_tokens=5, cost=0.5, latency_ms=100, status="success")
         return [SimpleNamespace(**row), SimpleNamespace(**{**row, "status": "failed", "latency_ms": 300})]
@@ -131,6 +138,45 @@ def test_recommend_survives_recording_failure(client):
     client.repo.fail = True
     r = client.post("/api/v1/recommend", json=BASE)
     assert r.status_code == 200 and r.json()["decision_id"] is None
+
+
+def test_decision_history_is_scoped_to_the_key_owner(client):
+    r = client.get("/api/v1/recommend/decisions", params={"limit": 5})
+    assert r.status_code == 200 and r.json()["decisions"][0]["user_id"] == "user-1"
+    assert client.repo.history_asked == ("user-1", 5)  # owner from the API key, never from the request
+    assert client.get("/api/v1/recommend/decisions", params={"user_id": "user-2"}).json()["decisions"][0]["user_id"] == "user-1"
+    for bad in (0, 201):
+        assert client.get("/api/v1/recommend/decisions", params={"limit": bad}).status_code == 400
+    client.repo.fail = True
+    assert client.get("/api/v1/recommend/decisions").status_code == 503
+
+
+def test_decision_history_needs_an_api_key():
+    app.dependency_overrides.clear()
+    with TestClient(app) as c:
+        assert c.get("/api/v1/recommend/decisions").status_code == 401
+
+
+def test_repository_filters_routing_history_by_owner_and_drops_foreign_rows():
+    import json as _json
+    from inference.supabase_config import SupabaseSettings
+    from inference.supabase_telemetry import SupabaseTelemetryRepository, SupabaseTelemetryValidationError
+    seen = {}
+
+    def transport(method, url, headers, body, timeout):
+        seen["method"], seen["url"] = method, url
+        rows = [{"id": "d1", "user_id": "user-1"}, {"id": "d2", "user_id": "user-2"}]  # a misbehaving upstream
+        return 200, {}, _json.dumps(rows).encode()
+
+    repo = SupabaseTelemetryRepository(settings=SupabaseSettings(url="https://mock.supabase.co", service_role_key="sb_secret_test"),
+                                       transport=transport)
+    assert [d["id"] for d in repo.list_user_routing_decisions("user-1", limit=3)] == ["d1"]
+    assert seen["method"] == "GET" and "user_id=eq.user-1" in seen["url"] and "limit=3" in seen["url"]
+    for bad in ("", "  ", None):
+        with pytest.raises(SupabaseTelemetryValidationError):
+            repo.list_user_routing_decisions(bad)
+    with pytest.raises(SupabaseTelemetryValidationError):
+        repo.list_user_routing_decisions("user-1", limit=500)
 
 
 def test_recommend_rejects_unknown_model(client):

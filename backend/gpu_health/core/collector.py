@@ -27,6 +27,11 @@ class DeviceNotFoundError(CollectorError):
     pass
 
 
+class CollectorTimeoutError(CollectorError):
+    """Raised when a telemetry collector exceeds its execution timeout."""
+    pass
+
+
 class BaseGpuCollector(ABC):
     """Abstract interface defining operations for GPU telemetry and device discovery."""
 
@@ -71,3 +76,7 @@ class BaseGpuCollector(ABC):
     async def test_compute(self, gpu_id: str, timeout_seconds: float) -> bool:
         """Perform a safe, bounded micro-compute operation (e.g. matrix multiplication)."""
         pass
+
+    def invalidate_cache(self, gpu_id: Optional[str] = None) -> None:
+        """Optional hook for collectors that cache device metadata or runtime telemetry."""
+        return None

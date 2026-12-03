@@ -1,0 +1,157 @@
+"""
+Status and one-at-a-time application of the pending migrations (007, 008, 013-018 in both chains), for the operator who has the
+approvals. It never reads .env files: the target is MIGRATION_DATABASE_URL, set by hand for the session.
+
+  status                       read-only session (refused writes): which migrations are applied, and what each needs
+  apply <file> --confirm <file>  apply one file with psql (ON_ERROR_STOP, lock_timeout 5s), then re-check it
+
+`apply` refuses a file whose dependencies are not applied, a file that is already applied, and anything not in the
+list below. It does not record approvals: check docs/MIGRATION_EXECUTION_PLAN.md (and run each file's section A)
+first. Requires psql on PATH (or PG_BIN) for `apply`.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import psycopg2
+
+MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+
+# file -> (read-only marker query returning true when applied, files it needs first, approvers)
+PENDING = {
+    "015_customer_workspace_files_revoke_public.sql": (
+        "select to_regclass('public.customer_workspace_files') is not null and not "
+        "has_table_privilege('authenticated', 'public.customer_workspace_files', 'SELECT')", [], "Anjana (approved)"),
+    "014_gpu_health_history_cleanup.sql": (
+        # 010 already creates a CHECK of that name; 014's distinguishing change is narrowing service_role.
+        "select exists (select 1 from pg_constraint where conname = 'gpu_health_history_health_status_check') "
+        "and not has_table_privilege('service_role', 'public.gpu_health_history', 'UPDATE')",
+        [], "Anjana and Sathwik"),
+    "013_revoke_public_function_execute.sql": (
+        # all three functions 013 closes (one alone can already be closed by an earlier migration)
+        "select bool_and(to_regprocedure(f) is not null and not has_function_privilege('anon', f, 'EXECUTE')) from unnest("
+        "array['public.admin_set_customer_plan(text,text,timestamptz,timestamptz,text,text)', "
+        "'public.bump_admin_session_version()', 'public.set_updated_at()']) as f", [], "Anjana"),
+    "008_routing_decisions.sql": ("select to_regclass('public.routing_decisions') is not null", [], "diyal05 and Anjana"),
+    "007_document_metadata_tenant_isolation.sql": (
+        "select exists (select 1 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'document_metadata' and column_name = 'visibility')", [], "Jyothi and Anjana"),
+    "016_customer_storage_usage.sql": (
+        "select to_regprocedure('public.customer_storage_used_bytes(text)') is not null", [], "Anjana and Jyotirmayee"),
+    "017_rate_limit_counters.sql": (
+        "select to_regprocedure('public.rate_limit_hit(text[],integer[])') is not null", [], "Anjana"),
+    "018_payment_orders.sql": ("select to_regclass('public.payment_orders') is not null", [], "Anjana and the wallet owner"),
+    # Persistent volumes and API-key scopes (teammates, 2026-12-01): a separate chain sharing numbers 013-018.
+    "013_persistent_storage_volumes.sql": ("select to_regclass('public.storage_volumes') is not null", [],
+                                           "Jyotirmayee and Anjana"),
+    "015_persistent_volume_files.sql": ("select to_regclass('public.storage_volume_files') is not null",
+                                        ["013_persistent_storage_volumes.sql"], "Jyotirmayee and Anjana"),
+    "016_api_key_scopes.sql": (
+        "select exists (select 1 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'api_keys' and column_name = 'scopes')", [], "Jyotirmayee and Anjana"),
+    "017_persistent_volume_limits.sql": ("select to_regclass('public.storage_volume_egress_monthly') is not null",
+                                         ["015_persistent_volume_files.sql"], "Jyotirmayee and Anjana"),
+    "018_persistent_volume_download_refund.sql": (
+        "select to_regprocedure('public.storage_volume_refund_download') is not null or exists (select 1 from pg_proc "
+        "where proname = 'storage_volume_refund_download')", ["017_persistent_volume_limits.sql"], "Jyotirmayee and Anjana"),
+}
+NEEDED_BY = {
+    "008_routing_decisions.sql": "GET /api/v1/recommend/decisions (502 without it); POST /recommend records decisions",
+    "007_document_metadata_tenant_isolation.sql": "RAG metadata writes to Supabase (they fall back to the local cache without it)",
+    "016_customer_storage_usage.sql": "signed uploads and register-file: large workspace uploads (503 without it)",
+    "017_rate_limit_counters.sql": "RATE_LIMIT_STORE=supabase only",
+    "018_payment_orders.sql": "Paytm top-ups only (payments are off)",
+}
+
+
+def target_url() -> str:
+    url = (os.environ.get("MIGRATION_DATABASE_URL") or "").strip()
+    if not url:
+        sys.exit("Set MIGRATION_DATABASE_URL for this session (this tool never reads .env files).")
+    return url
+
+
+def masked(url: str) -> str:
+    p = urlsplit(url)
+    return f"{p.hostname}:{p.port or 5432}/{p.path.lstrip('/')}"
+
+
+def applied_state(url: str) -> dict:
+    conn = psycopg2.connect(url)
+    conn.set_session(readonly=True, autocommit=False)
+    try:
+        cur = conn.cursor()
+        state = {}
+        for name, (marker, _deps, _who) in PENDING.items():
+            cur.execute("savepoint s")
+            try:
+                cur.execute(marker)
+                state[name] = bool(cur.fetchone()[0])
+            except psycopg2.Error as err:
+                cur.execute("rollback to savepoint s")
+                state[name] = f"unknown ({type(err).__name__})"
+        conn.rollback()
+        return state
+    finally:
+        conn.close()
+
+
+def cmd_status(_args) -> int:
+    url = target_url()
+    print(f"target {masked(url)} (read-only session)")
+    for name, applied in applied_state(url).items():
+        label = "applied" if applied is True else ("NOT applied" if applied is False else applied)
+        print(f"  {label:<12} {name:<48} approvers: {PENDING[name][2]}" + (f"; needed by {NEEDED_BY[name]}" if name in NEEDED_BY else ""))
+    return 0
+
+
+def psql_binary() -> str:
+    for candidate in [os.environ.get("PG_BIN") and str(Path(os.environ["PG_BIN"]) / "psql"), shutil.which("psql")] + \
+            [str(p) for p in sorted(Path(r"C:\Program Files\PostgreSQL").glob(r"*\bin\psql.exe"), reverse=True)]:
+        if candidate and (Path(candidate).is_file() or Path(candidate + ".exe").is_file()):
+            return candidate
+    sys.exit("psql not found: put it on PATH or set PG_BIN.")
+
+
+def cmd_apply(args) -> int:
+    name = Path(args.file).name
+    if name not in PENDING:
+        sys.exit(f"{name} is not one of the pending migrations this tool applies: {', '.join(PENDING)}")
+    if args.confirm != name:
+        sys.exit(f"Refusing: repeat the file name to confirm (--confirm {name}).")
+    url = target_url()
+    state = applied_state(url)
+    if state[name] is True:
+        print(f"{name} is already applied on {masked(url)}; nothing to do.")
+        return 0
+    missing = [d for d in PENDING[name][1] if state.get(d) is not True]
+    if missing:
+        sys.exit(f"Refusing: {name} needs {', '.join(missing)} first.")
+    print(f"applying {name} to {masked(url)} (lock_timeout 5s, stop on the first error)")
+    env = {**os.environ, "PGOPTIONS": "-c lock_timeout=5s"}
+    rc = subprocess.run([psql_binary(), url, "-v", "ON_ERROR_STOP=1", "-q", "-f", str(MIGRATIONS / name)], env=env).returncode
+    if rc != 0:
+        print(f"psql failed (exit {rc}); the file's own transaction was rolled back. See its section D before retrying.")
+        return rc
+    after = applied_state(url)[name]
+    print(f"{name}: {'applied and verified' if after is True else 'NOT verified: run its section C queries'}")
+    return 0 if after is True else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    a = sub.add_parser("apply")
+    a.add_argument("file")
+    a.add_argument("--confirm", required=True)
+    args = ap.parse_args()
+    return cmd_status(args) if args.cmd == "status" else cmd_apply(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

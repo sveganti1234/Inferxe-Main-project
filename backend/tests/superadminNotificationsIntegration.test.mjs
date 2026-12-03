@@ -9,6 +9,8 @@
  * 5. Credential safety: Passwords, password hashes, and tokens are NEVER dispatched in notification payloads.
  */
 
+import './support/networkGuard.mjs'  // test isolation guard: must stay the first import (tests/testSafety.test.mjs checks)
+import { sessionTokenFromSetCookie } from './support/adminSessionCookie.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
@@ -169,7 +171,7 @@ async function callMiddleware(middleware, path, { method = 'GET', token, body } 
       setHeader(k, v) { headers.set(String(k).toLowerCase(), v) },
       end(chunk = '') {
         rawBody += String(chunk || '')
-        resolve({ status: res.statusCode, data: rawBody ? JSON.parse(rawBody) : {} })
+        resolve({ status: res.statusCode, data: rawBody ? JSON.parse(rawBody) : {}, sessionToken: sessionTokenFromSetCookie(headers.get('set-cookie')) })
       },
     }
     Promise.resolve(
@@ -192,7 +194,7 @@ test('1. Successful Admin creation generates SUPERADMIN_ADMIN_CREATED notificati
     body: { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASS },
   })
   assert.equal(loginRes.status, 200)
-  const superToken = loginRes.data.token
+  const superToken = loginRes.sessionToken
 
   // 2. Super Admin creates a new developer admin
   const res = await callMiddleware(middleware, '/api/superadmin/admins', {
@@ -236,7 +238,7 @@ test('2. Successful Admin deletion generates SUPERADMIN_ADMIN_DELETED notificati
     body: { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASS },
   })
   assert.equal(loginRes.status, 200)
-  const superToken = loginRes.data.token
+  const superToken = loginRes.sessionToken
 
   const res = await callMiddleware(middleware, `/api/superadmin/admins/${DEV_ADMIN_ID}`, {
     method: 'DELETE',
@@ -268,7 +270,7 @@ test('3. Failed creation operations (weak pass, duplicate email, invalid role) g
     body: { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASS },
   })
   assert.equal(loginRes.status, 200)
-  const superToken = loginRes.data.token
+  const superToken = loginRes.sessionToken
 
   // 1. Weak password (400)
   const weakRes = await callMiddleware(middleware, '/api/superadmin/admins', {
@@ -311,7 +313,7 @@ test('4. Failed deletion operations (nonexistent admin, self-deletion, superadmi
     body: { email: SUPERADMIN_EMAIL, password: SUPERADMIN_PASS },
   })
   assert.equal(loginRes.status, 200)
-  const superToken = loginRes.data.token
+  const superToken = loginRes.sessionToken
 
   // 1. Nonexistent admin (404)
   const notFoundRes = await callMiddleware(middleware, '/api/superadmin/admins/00000000-0000-0000-0000-000000000000', {
@@ -344,7 +346,7 @@ test('5. Standard Admin users are strictly blocked (403) from Super Admin action
     body: { email: DEV_ADMIN_EMAIL, password: DEV_ADMIN_PASS },
   })
   assert.equal(devLoginRes.status, 200)
-  const devToken = devLoginRes.data.token
+  const devToken = devLoginRes.sessionToken
 
   const blockCreate = await callMiddleware(middleware, '/api/superadmin/admins', {
     method: 'POST',
