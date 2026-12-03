@@ -57,21 +57,24 @@ export default function GpuHealthDashboard() {
   const [reportModalOpen, setReportModalOpen] = useState(false)
   const [activeReport, setActiveReport] = useState<HealthReport | null>(null)
   const [loadingReport, setLoadingReport] = useState(false)
+  const [reportError, setReportError] = useState<string | null>(null)
   const [triggeringCheck, setTriggeringCheck] = useState(false)
 
   // Audit History state
   const [historyRecords, setHistoryRecords] = useState<HealthAuditRecord[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
   const [historyFilterGpu, setHistoryFilterGpu] = useState<string>('all')
   const [historyFilterStatus, setHistoryFilterStatus] = useState<string>('all')
 
   // Readiness Sandbox State
-  const [readinessGpuId, setReadinessGpuId] = useState<string>('mock-gpu-0')
-  const [minVramGb, setMinVramGb] = useState<number>(24)
-  const [minComputeCap, setMinComputeCap] = useState<string>('8.0')
+  const [readinessGpuId, setReadinessGpuId] = useState<string>('')
+  const [minVramGb, setMinVramGb] = useState<number>(2)
+  const [minComputeCap, setMinComputeCap] = useState<string>('')
   const [requiredCuda, setRequiredCuda] = useState<string>('12.0')
   const [maxTemp, setMaxTemp] = useState<number>(85)
   const [readinessResult, setReadinessResult] = useState<ReadinessResult | null>(null)
+  const [readinessError, setReadinessError] = useState<string | null>(null)
   const [testingReadiness, setTestingReadiness] = useState(false)
 
   // Load Fleet Data
@@ -82,8 +85,11 @@ export default function GpuHealthDashboard() {
     try {
       const data = await fetchFleetHealth()
       setFleetSummary(data)
-      if (data?.gpus && data.gpus.length > 0 && !readinessGpuId) {
-        setReadinessGpuId(data.gpus[0].gpu_id)
+      if (data?.gpus && data.gpus.length > 0) {
+        const stillExists = data.gpus.some((g) => g.gpu_id === readinessGpuId)
+        if (!readinessGpuId || !stillExists) {
+          setReadinessGpuId(data.gpus[0].gpu_id)
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to fetch fleet health telemetry')
@@ -96,6 +102,7 @@ export default function GpuHealthDashboard() {
   // Load History Data
   const loadHistory = async () => {
     setHistoryLoading(true)
+    setHistoryError(null)
     try {
       const data = await fetchHealthAuditHistory({
         gpu_id: historyFilterGpu !== 'all' ? historyFilterGpu : undefined,
@@ -103,8 +110,11 @@ export default function GpuHealthDashboard() {
         limit: 50,
       })
       setHistoryRecords(data.records)
+      if (data.error) {
+        setHistoryError(`Database history warning: ${data.error}`)
+      }
     } catch (err) {
-      console.error('Failed to load history:', err)
+      setHistoryError(err instanceof Error ? err.message : 'Failed to load health audit history')
     } finally {
       setHistoryLoading(false)
     }
@@ -125,12 +135,13 @@ export default function GpuHealthDashboard() {
     setSelectedGpuId(gpuId)
     setReportModalOpen(true)
     setLoadingReport(true)
+    setReportError(null)
     setActiveReport(null)
     try {
       const report = await fetchGpuHealthReport(gpuId)
       setActiveReport(report)
     } catch (err) {
-      console.error('Failed to fetch GPU report:', err)
+      setReportError(err instanceof Error ? err.message : 'Failed to load GPU diagnostic report')
     } finally {
       setLoadingReport(false)
     }
@@ -139,13 +150,14 @@ export default function GpuHealthDashboard() {
   // Run On-demand diagnostic check
   const handleTriggerCheck = async (gpuId: string) => {
     setTriggeringCheck(true)
+    setReportError(null)
     try {
       const report = await triggerGpuHealthCheck(gpuId)
       setActiveReport(report)
       // refresh fleet list in background
       void loadFleet(true)
     } catch (err) {
-      console.error('Failed to trigger check:', err)
+      setReportError(err instanceof Error ? err.message : 'Failed to trigger GPU diagnostic check')
     } finally {
       setTriggeringCheck(false)
     }
@@ -155,6 +167,7 @@ export default function GpuHealthDashboard() {
   const handleTestReadiness = async () => {
     if (!readinessGpuId) return
     setTestingReadiness(true)
+    setReadinessError(null)
     try {
       const res = await checkGpuReadiness(readinessGpuId, {
         min_vram_mb: minVramGb * 1024,
@@ -164,7 +177,7 @@ export default function GpuHealthDashboard() {
       })
       setReadinessResult(res)
     } catch (err) {
-      console.error('Failed to check readiness:', err)
+      setReadinessError(err instanceof Error ? err.message : 'Failed to evaluate deployment readiness')
     } finally {
       setTestingReadiness(false)
     }
@@ -184,15 +197,17 @@ export default function GpuHealthDashboard() {
   }, [fleetSummary, searchQuery, statusFilter])
 
   // Helper status badge styles
-  const getStatusBadge = (status: GpuHealthStatus | CheckStatus) => {
-    switch (status) {
+  const getStatusBadge = (status: GpuHealthStatus | CheckStatus | string) => {
+    const normalized = String(status).toLowerCase()
+    switch (normalized) {
       case 'healthy':
+      case 'passed':
         return {
           bg: 'rgba(16, 185, 129, 0.15)',
           text: 'var(--cx-accent)',
           border: 'rgba(16, 185, 129, 0.3)',
           icon: <CheckCircle2 size={13} />,
-          label: 'Healthy',
+          label: normalized === 'passed' ? 'Passed' : 'Healthy',
         }
       case 'warning':
         return {
@@ -203,13 +218,14 @@ export default function GpuHealthDashboard() {
           label: 'Warning',
         }
       case 'critical':
+      case 'failed':
       case 'unavailable':
         return {
           bg: 'rgba(239, 68, 68, 0.15)',
           text: 'var(--cx-danger)',
           border: 'rgba(239, 68, 68, 0.3)',
           icon: <AlertCircle size={13} />,
-          label: 'Critical',
+          label: normalized === 'failed' ? 'Failed' : normalized === 'unavailable' ? 'Unavailable' : 'Critical',
         }
       case 'unsupported':
         return {
@@ -232,10 +248,10 @@ export default function GpuHealthDashboard() {
 
   // Calculate Fleet Score Average
   const averageHealthScore = useMemo(() => {
-    const list = fleetSummary?.gpus || []
-    if (!list.length) return 0
-    const sum = list.reduce((acc, g) => acc + (g.health_score || 0), 0)
-    return Math.round((sum / list.length) * 10) / 10
+    const scored = (fleetSummary?.gpus || []).filter((g) => typeof g.health_score === 'number')
+    if (!scored.length) return null
+    const sum = scored.reduce((acc, g) => acc + (g.health_score ?? 0), 0)
+    return Math.round((sum / scored.length) * 10) / 10
   }, [fleetSummary])
 
   return (
@@ -330,6 +346,29 @@ export default function GpuHealthDashboard() {
           </div>
         )}
 
+        {/* ── Mock Mode Notice Banner ── */}
+        {!loading && fleetSummary?.gpus?.some((g) => g.source === 'mock') && (
+          <div
+            style={{
+              padding: '10px 16px',
+              backgroundColor: 'rgba(245, 158, 11, 0.1)',
+              border: '1px solid rgba(245, 158, 11, 0.3)',
+              borderRadius: '8px',
+              color: 'var(--cx-warn)',
+              fontSize: '13px',
+              marginBottom: '20px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <Info size={16} />
+            <span>
+              <strong>Mock Telemetry Active:</strong> No live GPU provider responded; displaying clearly labeled mock data (<code>source: mock</code>) for testing.
+            </span>
+          </div>
+        )}
+
         {/* ── Fleet KPI Cards ── */}
         <div
           style={{
@@ -357,7 +396,7 @@ export default function GpuHealthDashboard() {
               {loading ? '...' : fleetSummary?.total_gpus ?? 0}
             </div>
             <div style={{ fontSize: '12px', color: 'var(--cx-accent)', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <Check size={12} /> Live telemetry connected
+              <Check size={12} /> {fleetSummary?.gpus?.some((g) => g.source === 'mock') ? 'Mock collector active' : 'Live telemetry connected'}
             </div>
           </div>
 
@@ -381,7 +420,7 @@ export default function GpuHealthDashboard() {
             <div style={{ fontSize: '12px', color: 'var(--cx-text-3)', marginTop: '4px' }}>
               {fleetSummary?.total_gpus
                 ? `${Math.round(((fleetSummary.healthy_gpus || 0) / fleetSummary.total_gpus) * 100)}% fleet operational`
-                : '100% operational'}
+                : 'No GPUs detected'}
             </div>
           </div>
 
@@ -444,7 +483,7 @@ export default function GpuHealthDashboard() {
               <Gauge size={18} color="#10B981" />
             </div>
             <div style={{ fontSize: '28px', fontWeight: '700', color: 'var(--cx-text)' }}>
-              {loading ? '...' : `${averageHealthScore}%`}
+              {loading ? '...' : averageHealthScore != null ? `${averageHealthScore}%` : 'N/A'}
             </div>
             <div
               style={{
@@ -459,8 +498,8 @@ export default function GpuHealthDashboard() {
               <div
                 style={{
                   height: '100%',
-                  width: `${averageHealthScore}%`,
-                  backgroundColor: averageHealthScore > 90 ? 'var(--cx-accent)' : averageHealthScore > 75 ? 'var(--cx-warn)' : 'var(--cx-danger)',
+                  width: `${averageHealthScore ?? 0}%`,
+                  backgroundColor: (averageHealthScore ?? 0) > 90 ? 'var(--cx-accent)' : (averageHealthScore ?? 0) > 75 ? 'var(--cx-warn)' : 'var(--cx-danger)',
                   borderRadius: '3px',
                   transition: 'width 0.3s ease',
                 }}
@@ -650,9 +689,10 @@ export default function GpuHealthDashboard() {
                     ) : (
                       filteredGpus.map((gpu) => {
                         const badge = getStatusBadge(gpu.health_status)
-                        const memPct = gpu.memory_utilization_pct ?? 0
-                        const vramUsedGb = ((gpu.memory_used_mb || 0) / 1024).toFixed(1)
-                        const vramTotalGb = ((gpu.memory_total_mb || 0) / 1024).toFixed(0)
+                        const memPct = gpu.memory_utilization_pct
+                        const vramUsedGb = gpu.memory_used_mb != null ? (gpu.memory_used_mb / 1024).toFixed(1) : null
+                        const vramTotalGb = gpu.memory_total_mb != null ? (gpu.memory_total_mb / 1024).toFixed(1) : null
+                        const scoreVal = gpu.health_score ?? 0
 
                         return (
                           <tr
@@ -666,7 +706,9 @@ export default function GpuHealthDashboard() {
                             {/* GPU ID & Name */}
                             <td style={{ padding: '14px 18px' }}>
                               <div style={{ fontWeight: '600', color: 'var(--cx-text)' }}>{gpu.name}</div>
-                              <div style={{ fontSize: '11px', color: 'var(--cx-text-3)', fontFamily: 'monospace' }}>{gpu.gpu_id}</div>
+                              <div style={{ fontSize: '11px', color: 'var(--cx-text-3)', fontFamily: 'monospace' }}>
+                                {gpu.gpu_id} · {gpu.source}
+                              </div>
                             </td>
 
                             {/* Vendor */}
@@ -712,7 +754,9 @@ export default function GpuHealthDashboard() {
                             {/* Health Score */}
                             <td style={{ padding: '14px 18px' }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <span style={{ fontWeight: '600', color: 'var(--cx-text)' }}>{gpu.health_score}%</span>
+                                <span style={{ fontWeight: '600', color: 'var(--cx-text)' }}>
+                                  {gpu.health_score != null ? `${gpu.health_score}%` : 'N/A'}
+                                </span>
                                 <div
                                   style={{
                                     width: '60px',
@@ -724,9 +768,9 @@ export default function GpuHealthDashboard() {
                                 >
                                   <div
                                     style={{
-                                      width: `${gpu.health_score}%`,
+                                      width: `${scoreVal}%`,
                                       height: '100%',
-                                      backgroundColor: gpu.health_score > 90 ? 'var(--cx-accent)' : gpu.health_score > 75 ? 'var(--cx-warn)' : 'var(--cx-danger)',
+                                      backgroundColor: scoreVal > 90 ? 'var(--cx-accent)' : scoreVal > 75 ? 'var(--cx-warn)' : 'var(--cx-danger)',
                                     }}
                                   />
                                 </div>
@@ -748,29 +792,35 @@ export default function GpuHealthDashboard() {
 
                             {/* Memory */}
                             <td style={{ padding: '14px 18px' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <div style={{ minWidth: '70px', fontSize: '12px', color: 'var(--cx-text-2)' }}>
-                                  {vramUsedGb} / {vramTotalGb} GB
-                                </div>
-                                <div
-                                  style={{
-                                    width: '70px',
-                                    height: '5px',
-                                    backgroundColor: 'var(--cx-surface)',
-                                    borderRadius: '3px',
-                                    overflow: 'hidden',
-                                  }}
-                                >
+                              {vramTotalGb != null ? (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                  <div style={{ minWidth: '82px', fontSize: '12px', color: 'var(--cx-text-2)' }}>
+                                    {vramUsedGb ?? '?'} / {vramTotalGb} GB
+                                  </div>
                                   <div
                                     style={{
-                                      width: `${memPct}%`,
-                                      height: '100%',
-                                      backgroundColor: memPct > 85 ? 'var(--cx-danger)' : memPct > 70 ? 'var(--cx-warn)' : 'var(--cx-accent)',
+                                      width: '70px',
+                                      height: '5px',
+                                      backgroundColor: 'var(--cx-surface)',
+                                      borderRadius: '3px',
+                                      overflow: 'hidden',
                                     }}
-                                  />
+                                  >
+                                    <div
+                                      style={{
+                                        width: `${memPct ?? 0}%`,
+                                        height: '100%',
+                                        backgroundColor: (memPct ?? 0) > 85 ? 'var(--cx-danger)' : (memPct ?? 0) > 70 ? 'var(--cx-warn)' : 'var(--cx-accent)',
+                                      }}
+                                    />
+                                  </div>
+                                  <span style={{ fontSize: '11px', color: 'var(--cx-text-3)' }}>
+                                    {memPct != null ? `${memPct.toFixed(0)}%` : 'N/A'}
+                                  </span>
                                 </div>
-                                <span style={{ fontSize: '11px', color: 'var(--cx-text-3)' }}>{memPct.toFixed(0)}%</span>
-                              </div>
+                              ) : (
+                                <span style={{ fontSize: '12px', color: 'var(--cx-text-3)' }}>N/A</span>
+                              )}
                             </td>
 
                             {/* GPU Utilization */}
@@ -898,6 +948,26 @@ export default function GpuHealthDashboard() {
               </button>
             </div>
 
+            {historyError && (
+              <div
+                style={{
+                  padding: '12px 16px',
+                  backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                  border: '1px solid rgba(239, 68, 68, 0.3)',
+                  borderRadius: '8px',
+                  color: 'var(--cx-danger)',
+                  fontSize: '13px',
+                  marginBottom: '16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                }}
+              >
+                <AlertCircle size={16} />
+                <span>{historyError}</span>
+              </div>
+            )}
+
             {/* Audit History Table */}
             <div
               style={{
@@ -981,7 +1051,7 @@ export default function GpuHealthDashboard() {
                             </td>
 
                             <td style={{ padding: '14px 18px', fontWeight: '600', color: 'var(--cx-text)' }}>
-                              {rec.health_score}%
+                              {rec.health_score != null ? `${rec.health_score}%` : 'N/A'}
                             </td>
 
                             <td style={{ padding: '14px 18px', color: 'var(--cx-text-2)' }}>
@@ -999,21 +1069,24 @@ export default function GpuHealthDashboard() {
                             <td style={{ padding: '14px 18px' }}>
                               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
                                 {rec.checks_summary ? (
-                                  Object.entries(rec.checks_summary).map(([chk, res]) => (
-                                    <span
-                                      key={chk}
-                                      style={{
-                                        fontSize: '10px',
-                                        padding: '1px 5px',
-                                        borderRadius: '3px',
-                                        backgroundColor: res === 'healthy' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(245, 158, 11, 0.1)',
-                                        color: res === 'healthy' ? 'var(--cx-accent)' : 'var(--cx-warn)',
-                                        border: `1px solid ${res === 'healthy' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.2)'}`,
-                                      }}
-                                    >
-                                      {chk}
-                                    </span>
-                                  ))
+                                  Object.entries(rec.checks_summary).map(([chk, res]) => {
+                                    const pillBadge = getStatusBadge(res)
+                                    return (
+                                      <span
+                                        key={chk}
+                                        style={{
+                                          fontSize: '10px',
+                                          padding: '1px 5px',
+                                          borderRadius: '3px',
+                                          backgroundColor: pillBadge.bg,
+                                          color: pillBadge.text,
+                                          border: `1px solid ${pillBadge.border}`,
+                                        }}
+                                      >
+                                        {chk}
+                                      </span>
+                                    )
+                                  })
                                 ) : (
                                   <span style={{ fontSize: '11px', color: 'var(--cx-text-3)' }}>Complete</span>
                                 )}
@@ -1215,7 +1288,20 @@ export default function GpuHealthDashboard() {
                 Evaluation Decision
               </h3>
 
-              {readinessResult ? (
+              {readinessError ? (
+                <div
+                  style={{
+                    padding: '14px 16px',
+                    borderRadius: '8px',
+                    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                    border: '1px solid rgba(239, 68, 68, 0.3)',
+                    color: 'var(--cx-danger)',
+                    fontSize: '13px',
+                  }}
+                >
+                  {readinessError}
+                </div>
+              ) : readinessResult ? (
                 <div>
                   <div
                     style={{
@@ -1233,10 +1319,27 @@ export default function GpuHealthDashboard() {
                         <AlertCircle size={24} color="#EF4444" />
                       )}
                       <div>
-                        <div style={{ fontSize: '16px', fontWeight: '700', color: readinessResult.is_ready ? 'var(--cx-accent)' : 'var(--cx-danger)' }}>
-                          {readinessResult.is_ready ? 'READY FOR DEPLOYMENT' : 'DEPLOYMENT CONFLICT DETECTED'}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <div style={{ fontSize: '16px', fontWeight: '700', color: readinessResult.is_ready ? 'var(--cx-accent)' : 'var(--cx-danger)' }}>
+                            {readinessResult.is_ready ? 'READY FOR DEPLOYMENT' : 'DEPLOYMENT CONFLICT DETECTED'}
+                          </div>
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: '700',
+                              padding: '2px 8px',
+                              borderRadius: '9999px',
+                              backgroundColor: readinessResult.is_mock ? 'rgba(245, 158, 11, 0.16)' : 'rgba(16, 185, 129, 0.16)',
+                              color: readinessResult.is_mock ? '#F59E0B' : '#10B981',
+                              border: `1px solid ${readinessResult.is_mock ? 'rgba(245, 158, 11, 0.35)' : 'rgba(16, 185, 129, 0.35)'}`,
+                            }}
+                          >
+                            {readinessResult.is_mock ? 'SIMULATED MOCK READINESS' : 'LIVE HARDWARE READINESS'}
+                          </span>
                         </div>
-                        <div style={{ fontSize: '12px', color: 'var(--cx-text-3)' }}>Status: {readinessResult.status}</div>
+                        <div style={{ fontSize: '12px', color: 'var(--cx-text-3)', marginTop: '2px' }}>
+                          Status: {readinessResult.status} • Telemetry source: {readinessResult.source}
+                        </div>
                       </div>
                     </div>
 
@@ -1343,12 +1446,12 @@ export default function GpuHealthDashboard() {
                         }}
                       >
                         {getStatusBadge(activeReport.status).icon}
-                        {getStatusBadge(activeReport.status).label} ({activeReport.score}%)
+                        {getStatusBadge(activeReport.status).label} ({activeReport.score != null ? `${activeReport.score}%` : 'N/A'})
                       </span>
                     )}
                   </div>
                   <div style={{ fontSize: '12px', color: 'var(--cx-text-3)', marginTop: '2px', fontFamily: 'monospace' }}>
-                    ID: {selectedGpuId} • Driver: {activeReport?.device_info?.driver_version || 'N/A'} • CUDA: {activeReport?.device_info?.cuda_version || 'N/A'}
+                    ID: {selectedGpuId} • Source: {activeReport?.source || 'N/A'} • Driver: {activeReport?.device_info?.driver_version || 'N/A'} • Runtime: {activeReport?.device_info?.cuda_version || 'N/A'}
                   </div>
                 </div>
 
@@ -1400,6 +1503,36 @@ export default function GpuHealthDashboard() {
                   </div>
                 ) : activeReport ? (
                   <div>
+                    {activeReport.persisted === false && activeReport.persistence_error && (
+                      <div
+                        style={{
+                          padding: '12px 16px',
+                          borderRadius: '8px',
+                          backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                          border: '1px solid rgba(239, 68, 68, 0.3)',
+                          marginBottom: '16px',
+                          fontSize: '13px',
+                          color: 'var(--cx-danger)',
+                        }}
+                      >
+                        <strong>Audit Persistence Warning:</strong> {activeReport.persistence_error}
+                      </div>
+                    )}
+                    {activeReport.persisted === true && (
+                      <div
+                        style={{
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                          border: '1px solid rgba(16, 185, 129, 0.25)',
+                          marginBottom: '16px',
+                          fontSize: '12px',
+                          color: 'var(--cx-accent)',
+                        }}
+                      >
+                        Health report persisted to audit history database.
+                      </div>
+                    )}
                     {/* Recommendations Alert if any */}
                     {activeReport.recommendations?.length > 0 && (
                       <div
@@ -1508,7 +1641,7 @@ export default function GpuHealthDashboard() {
                   </div>
                 ) : (
                   <div style={{ color: 'var(--cx-danger)', textAlign: 'center', padding: '24px' }}>
-                    Failed to load diagnostic details for this device.
+                    {reportError || 'Failed to load diagnostic details for this device.'}
                   </div>
                 )}
               </div>

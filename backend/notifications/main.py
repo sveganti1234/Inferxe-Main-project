@@ -23,6 +23,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from .db import init_db, close_pool, DBConnection, DBNotConfiguredError, PoolTimeoutError, PG_DB, PG_HOST, _env_number, HEALTH_CHECK_POOL_WAIT_SECONDS
 from .router import router
+from .payments import router as payments_router
 from .auth import COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID, _COGNITO_PLACEHOLDERS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -113,11 +114,11 @@ def _get_cors_origins() -> list[str]:
     return origins
 
 
-# CORS Middleware
+# CORS Middleware: explicit origins only (no *.vercel.app pattern: anyone can deploy there). On Render the
+# gateway replaces these headers with its own allowlist (backend/scripts/corsPolicy.mjs).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_get_cors_origins(),
-    allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -125,6 +126,7 @@ app.add_middleware(
 
 # Mount notification router
 app.include_router(router)
+app.include_router(payments_router)  # /api/wallet/payments: Paytm top-ups (503 until PAYTM_* is set)
 
 # Mount RAG AI Chatbot and Supabase PostgreSQL Endpoints with Cognito Identity & Org Validation
 try:
@@ -223,31 +225,38 @@ try:
             # No email fallback: the verified `sub` is the only identity. Matching a profile by the token's email
             # (never checked for email_verified) let one account write into another user's profile and org.
 
-            # Auto-sync profile if not exists
-            if not profile_rows:
-                new_profile = {
-                    "user_id": auth_user.user_id,
-                    "email": auth_user.email,
-                    "full_name": auth_user.claims.get("name") or auth_user.email.split("@")[0],
-                    "username": auth_user.claims.get("cognito:username") or auth_user.email.split("@")[0],
-                    "role": "admin" if auth_user.is_admin else "customer",
-                    "status": "active",
-                    "auth_provider": "cognito" if not auth_user.is_admin else "local_admin",
-                }
+            # Chat never creates customer profiles: they are created by the sign-in sync (POST /api/customer/sync,
+            # backend/auth/customerAuth.js), which requires a verified email and refuses suspended accounts. Creating
+            # an 'active' profile here let any Cognito token, verified email or not, skip signup and become an active
+            # customer everywhere. Administrators get their compatibility profile only through the validated helper
+            # (an active admin_users row, never an arbitrary insert).
+            if not profile_rows and auth_user.is_admin:
                 try:
-                    ins_res = client.table("profiles").insert(new_profile).execute()
-                    profile_rows = ins_res.data if hasattr(ins_res, "data") else [new_profile]
-                    logger.info("[DIAGNOSTIC] Created a profile for a new verified user.")
-                except Exception as ins_err:
-                    logger.warning(f"[DIAGNOSTIC] Could not auto-insert profile: {ins_err}")
+                    from .service import NotificationService
+                    with DBConnection() as conn:
+                        ensured = NotificationService._ensure_admin_profile(conn.cursor(), auth_user.user_id)
+                        conn.commit()
+                    if ensured:
+                        p_res = client.table("profiles").select("*").eq("user_id", auth_user.user_id).limit(1).execute()
+                        profile_rows = p_res.data if hasattr(p_res, "data") else []
+                except Exception as e:
+                    logger.warning("Could not ensure the administrator's profile (%s).", type(e).__name__)
 
             if not profile_rows:
                 raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Authenticated user identity could not be resolved in user profiles."
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Finish signing in to the Inferxe console before using the signed-in assistant.",
                 )
 
             profile = profile_rows[0]
+            # assert_profile_active (get_optional_user) is the authoritative status check; this repeats it on the row
+            # just read, so a cached or skipped check can never let a suspended customer through.
+            profile_status = profile.get("status")
+            if not auth_user.is_admin and profile_status is not None and str(profile_status).strip().lower() != "active":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This account is not active. Please contact Inferxe support.",
+                )
             payload.user_id = profile["user_id"]
             logger.info("[DIAGNOSTIC] 3. Profile resolved (role=%s).", profile.get("role"))
 
@@ -263,10 +272,8 @@ try:
             retrieval_org = resolved_org
             logger.info("[DIAGNOSTIC] 4. Organization resolved: %s", "yes" if resolved_org else "none")
 
-            if auth_user.is_admin:
-                payload.user_role = "admin"
-            else:
-                payload.user_role = profile.get("role") or "customer"
+            # Admin treatment in RAG comes only from a DB-backed admin session, never from a profile row's role.
+            payload.user_role = "admin" if auth_user.is_admin else "customer"
         else:
             # Unauthenticated visitor:
             if payload.user_id or payload.organization_id:

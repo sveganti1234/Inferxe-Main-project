@@ -28,6 +28,7 @@ import './styles/dashboard-extra.css'
 import './styles/index.css'
 
 import App from './App'
+import { CognitoConfigError, readCognitoConfig, type CognitoConfig } from './lib/cognitoConfig'
 
 try {
   localStorage.removeItem('inferxe_registered_users')
@@ -35,53 +36,56 @@ try {
   console.error('Unable to remove the legacy local customer credential store:', error)
 }
 
-// AWS Cognito configuration
-const userPoolId =
-  (import.meta.env.VITE_COGNITO_USER_POOL_ID as string | undefined) ||
-  ((import.meta.env.VITE_COGNITO_AUTHORITY as string | undefined)?.split('/').pop()) ||
-  'ap-south-1_cYw1QjgbQ'
+// AWS Cognito configuration: VITE_COGNITO_* only. No built-in default (it used to be the production pool), so a
+// misconfigured environment stops here with a clear message instead of silently signing users in elsewhere.
+let cognito: CognitoConfig | null = null
+let cognitoError: CognitoConfigError | null = null
+try {
+  cognito = readCognitoConfig(import.meta.env as Record<string, string | undefined>)
+} catch (err) {
+  if (!(err instanceof CognitoConfigError)) throw err
+  cognitoError = err
+  console.error(err.message)
+}
 
-const userPoolClientId =
-  (import.meta.env.VITE_COGNITO_CLIENT_ID as string | undefined) ||
-  '334trhnhmim8v42gq4bgk7umst'
-
-const cognitoDomain = (import.meta.env.VITE_COGNITO_DOMAIN as string | undefined)?.replace(/^https?:\/\//, '')
-const redirectSignIn = (import.meta.env.VITE_COGNITO_REDIRECT_SIGN_IN as string | undefined)
-  ?.split(',')
-  .map((url) => url.trim())
-  .filter(Boolean)
-const redirectSignOut = (import.meta.env.VITE_COGNITO_REDIRECT_SIGN_OUT as string | undefined)
-  ?.split(',')
-  .map((url) => url.trim())
-  .filter(Boolean)
-
-Amplify.configure({
-  Auth: {
-    Cognito: {
-      userPoolId,
-      userPoolClientId,
-      loginWith: {
-        email: true,
-        ...(cognitoDomain && redirectSignIn?.length && redirectSignOut?.length
-          ? {
-              oauth: {
-                domain: cognitoDomain,
-                scopes: ['openid', 'email', 'profile'],
-                redirectSignIn,
-                redirectSignOut,
-                responseType: 'code' as const,
-              },
-            }
-          : {}),
+if (cognito) {
+  Amplify.configure({
+    Auth: {
+      Cognito: {
+        userPoolId: cognito.userPoolId,
+        userPoolClientId: cognito.userPoolClientId,
+        loginWith: {
+          email: true,
+          ...(cognito.oauth
+            ? {
+                oauth: {
+                  domain: cognito.oauth.domain,
+                  scopes: ['openid', 'email', 'profile'],
+                  redirectSignIn: cognito.oauth.redirectSignIn,
+                  redirectSignOut: cognito.oauth.redirectSignOut,
+                  responseType: 'code' as const,
+                },
+              }
+            : {}),
+        },
       },
     },
-  },
-})
+  })
+}
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <BrowserRouter>
-      <App />
-    </BrowserRouter>
-  </StrictMode>,
+  cognitoError ? (
+    <main style={{ maxWidth: 720, margin: '4rem auto', padding: '0 1rem', fontFamily: 'system-ui, sans-serif' }}>
+      <h1>Inferxe is not configured</h1>
+      <p>Sign-in cannot start because the Cognito settings are missing or invalid:</p>
+      <ul>{cognitoError.problems.map((p) => <li key={p}>{p}</li>)}</ul>
+      <p>Set the <code>VITE_COGNITO_*</code> variables (see <code>frontend/.env.example</code>) and restart.</p>
+    </main>
+  ) : (
+    <StrictMode>
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
+    </StrictMode>
+  ),
 )

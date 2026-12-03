@@ -1,4 +1,5 @@
 import '../../tests/support/networkGuard.mjs'  // test isolation guard: must stay the first import (tests/testSafety.test.mjs checks)
+import { sessionTokenFromSetCookie } from '../../tests/support/adminSessionCookie.mjs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { Readable } from 'node:stream'
@@ -81,7 +82,7 @@ function login(middleware, body, ip = `10.0.0.${++ipCounter}`) {
     writeHead(c, h = {}) { this.statusCode = c; Object.assign(this.headers, h) },
     end(chunk = '') { this.body += chunk },
   }
-  return middleware(req, res, () => {}).then(() => ({ status: res.statusCode, json: JSON.parse(res.body || '{}') }))
+  return middleware(req, res, () => {}).then(() => ({ status: res.statusCode, json: JSON.parse(res.body || '{}'), sessionToken: sessionTokenFromSetCookie(res.headers['set-cookie']) }))
 }
 
 test('former hardcoded admin emails are not admin accounts', async () => {
@@ -113,9 +114,11 @@ test('short session secret keeps login disabled', async () => {
 test('configured credentials sign in and yield a valid admin token', { skip: ARGON2_SKIP }, async () => {
   const hash = hashPassword(ADMIN_PASSWORD, { memory: 1024, passes: 2, parallelism: 1 })
   const mw = createAdminAuthMiddleware({ supabaseClient: mockSupabase([adminRow(hash)]), sessionSecret: SECRET })
-  const { status, json } = await login(mw, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
+  const { status, json, sessionToken } = await login(mw, { email: ADMIN_EMAIL, password: ADMIN_PASSWORD })
   assert.equal(status, 200)
-  assert.equal(verifyAdminToken(json.token, SECRET).valid, true)
+  assert.equal(json.token, undefined, 'the session token is only in the HttpOnly cookie, never in the login JSON')
+  assert.equal(JSON.stringify(json).includes(sessionToken), false)
+  assert.equal(verifyAdminToken(sessionToken, SECRET).valid, true)
 })
 
 test('former hardcoded backdoor passwords are rejected', { skip: ARGON2_SKIP }, async () => {

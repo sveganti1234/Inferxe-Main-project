@@ -1,6 +1,6 @@
 """
-A5: broadcast notifications use one multi-row INSERT, falling back to the per-user path only on an
-FK violation so users without a profile row are still skipped. No database (fakes only).
+A5: broadcast notifications pre-filter recipients against profiles (dffc2bf), then use one multi-row INSERT,
+falling back to the per-user path only on an FK violation (a profile removed between the two). No database.
 Run from the repo root:  python -m pytest backend/notifications/tests/test_broadcast_batch.py -q
 """
 
@@ -19,13 +19,24 @@ class UniqueViolation(psycopg2.IntegrityError):
     pgcode = "23505"
 
 
+PREFILTER = "SELECT user_id FROM profiles WHERE user_id = ANY(%s);"
+
+
 class FakeCursor:
-    def __init__(self, autocommit=False):
+    """Answers the profiles pre-filter: every requested user has a profile except those in `missing`."""
+    def __init__(self, autocommit=False, missing=()):
         self.connection = type("C", (), {"autocommit": autocommit})()
         self.statements = []
+        self.missing = set(missing)
+        self._rows = []
 
     def execute(self, sql, params=None):
         self.statements.append(" ".join(sql.split()))
+        if sql.startswith("SELECT user_id FROM profiles"):
+            self._rows = [(uid,) for uid in params[0] if uid not in self.missing]
+
+    def fetchall(self):
+        return self._rows
 
 
 @pytest.fixture
@@ -63,16 +74,22 @@ def test_happy_path_is_one_batch_insert(env):
     assert template.count("FALSE") == 1 and template.count("%s") == len(rows[0])
     assert [r[1] for r in rows] == ["u1", "u2", "u3"]
     assert len({r[0] for r in rows}) == 3  # distinct ids
-    assert cur.statements == ["SAVEPOINT sp_broadcast_batch;", "RELEASE SAVEPOINT sp_broadcast_batch;"]
+    assert cur.statements == [PREFILTER, "SAVEPOINT sp_broadcast_batch;", "RELEASE SAVEPOINT sp_broadcast_batch;"]
 
 
-def test_missing_profile_falls_back_and_skips_only_those_users(env):
-    env["batch_error"] = FKViolation("insert or update violates foreign key constraint")
-    env["missing"] = {"ghost"}
-    cur = FakeCursor()
+def test_users_without_a_profile_are_skipped_before_the_batch(env):
+    cur = FakeCursor(missing={"ghost"})
     assert broadcast(cur, ["u1", "ghost", "u2"]) == 2  # same count as the old per-user loop
+    assert [r[1] for r in env["batches"][0][1]] == ["u1", "u2"] and env["single"] == []
+
+
+def test_profile_removed_after_the_prefilter_falls_back_and_skips_only_those_users(env):
+    env["batch_error"] = FKViolation("insert or update violates foreign key constraint")
+    env["missing"] = {"ghost"}  # passed the pre-filter, then lost its profile before the INSERT
+    cur = FakeCursor()
+    assert broadcast(cur, ["u1", "ghost", "u2"]) == 2
     assert env["single"] == ["u1", "ghost", "u2"]
-    assert cur.statements == ["SAVEPOINT sp_broadcast_batch;", "ROLLBACK TO SAVEPOINT sp_broadcast_batch;"]
+    assert cur.statements == [PREFILTER, "SAVEPOINT sp_broadcast_batch;", "ROLLBACK TO SAVEPOINT sp_broadcast_batch;"]
 
 
 @pytest.mark.parametrize("err", [UniqueViolation("dup"), RuntimeError("db down")])
@@ -94,7 +111,7 @@ def test_empty_recipient_list_does_nothing(env):
 def test_autocommit_cursor_uses_no_savepoint(env):
     cur = FakeCursor(autocommit=True)
     assert broadcast(cur, ["u1"]) == 1
-    assert cur.statements == []
+    assert cur.statements == [PREFILTER]
 
 
 def test_single_and_batch_rows_have_identical_shape(monkeypatch):

@@ -4,6 +4,7 @@ Collector Registry
 Central discovery and instantiation registry for GPU telemetry collectors.
 """
 
+import os
 from typing import Dict, List, Optional
 try:
     from gpu_health.core.collector import BaseGpuCollector
@@ -18,8 +19,8 @@ class CollectorRegistry:
 
     def __init__(self):
         self._collectors: Dict[str, BaseGpuCollector] = {}
-        # Pre-register core collectors
-        self.register(MockGpuCollector())
+        # Pre-register core collectors (runtime mock fleet mirrors the 5 marketplace GPUs)
+        self.register(MockGpuCollector(include_test_fixtures=False))
         self.register(NvidiaGpuCollector())
 
     def register(self, collector: BaseGpuCollector) -> None:
@@ -37,15 +38,44 @@ class CollectorRegistry:
         """List registered collector keys."""
         return list(self._collectors.keys())
 
+    @staticmethod
+    def _has_real_website_gpu_provider() -> Optional[bool]:
+        """
+        Inspect Inferxe's ProviderRegistry to see whether any real (non-mock) cloud GPU
+        provider is enabled. Returns None if providers package is unavailable (standalone use).
+        """
+        try:
+            from providers.registry import get_registry
+            enabled = get_registry().enabled_providers()
+            return any(getattr(p, "provider_id", "").lower() != "mock" for p in enabled)
+        except Exception:
+            return None
+
     def get_preferred_collector(self) -> BaseGpuCollector:
         """
-        Return live hardware collector if available (e.g. nvidia),
-        otherwise fall back to mock collector for local test/dev environments.
+        Select the active GPU collector:
+        1. Honor explicit GPU_HEALTH_COLLECTOR ('nvidia' or 'mock') if configured.
+        2. Check whether the website has a real GPU provider enabled:
+           - If the website only uses mock providers (no real provider configured),
+             use MockGpuCollector so the dashboard mirrors mock cloud GPUs instead of laptop hardware.
+           - Otherwise (or when used standalone), try live hardware (nvidia) first, falling back to mock.
         """
+        configured = (os.getenv("GPU_HEALTH_COLLECTOR") or "auto").strip().lower()
+        if configured == "mock":
+            return self._collectors.get("mock", MockGpuCollector(include_test_fixtures=False))
+        if configured == "nvidia":
+            nvidia = self._collectors.get("nvidia")
+            if nvidia and nvidia.is_available():
+                return nvidia
+
+        has_real_provider = self._has_real_website_gpu_provider()
+        if has_real_provider is False:
+            return self._collectors.get("mock", MockGpuCollector(include_test_fixtures=False))
+
         nvidia = self._collectors.get("nvidia")
         if nvidia and nvidia.is_available():
             return nvidia
-        return self._collectors.get("mock", MockGpuCollector())
+        return self._collectors.get("mock", MockGpuCollector(include_test_fixtures=False))
 
 
 # Global singleton registry

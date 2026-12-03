@@ -10,7 +10,7 @@
 
 import { loadBackendEnv } from '../auth/envLoader.js'
 import { assertExternalTargetAllowed, isTestRun } from '../lib/testSafety.js'
-import { isLocalMockSupabaseEnabled, LOCAL_MOCK_SUPABASE_URL } from '../lib/supabase.js'
+import { isLocalMockSupabaseEnabled, getLocalMockSupabaseUrl } from '../lib/supabase.js'
 import { isAdminDevFallbackEnabled } from '../auth/adminSessionStore.js'
 import {
   recordSessionHeartbeat,
@@ -32,6 +32,7 @@ const ACTIVITY_ACTIVE_THRESHOLD_MS =
 
 // In-memory active multi-session registry: Map<customerSubOrEmail, Map<sessionId, lastSeenTimestampMs>>
 const activeCustomerSessions = new Map()
+const MAX_SESSIONS_PER_CUSTOMER = 20
 
 export function registerCustomerSession(customerKey, sessionId, extra = {}) {
   if (!customerKey || !sessionId) return
@@ -39,7 +40,12 @@ export function registerCustomerSession(customerKey, sessionId, extra = {}) {
   if (!activeCustomerSessions.has(cleanKey)) {
     activeCustomerSessions.set(cleanKey, new Map())
   }
-  activeCustomerSessions.get(cleanKey).set(String(sessionId).trim(), Date.now())
+  const sessions = activeCustomerSessions.get(cleanKey)
+  const id = String(sessionId).trim()
+  sessions.delete(id) // re-insert so Map order is least-recently-seen first
+  sessions.set(id, Date.now())
+  // session_id is client-chosen: cap per customer so a heartbeat loop with fresh ids cannot grow the map forever
+  if (sessions.size > MAX_SESSIONS_PER_CUSTOMER) sessions.delete(sessions.keys().next().value)
 
   // Persist to SQLite for restart survival
   try {
@@ -128,9 +134,12 @@ export function cleanExpiredSessions(olderThanMs = 24 * 60 * 60 * 1000) {
   } catch {}
 }
 
+// Expired sessions were only ever removed by a test, so the registry and the SQLite rows grew for the process lifetime.
+setInterval(() => cleanExpiredSessions(), 60 * 60 * 1000).unref()
+
 function getSupabaseConfig() {
   const useMock = isLocalMockSupabaseEnabled()
-  const url = (useMock ? LOCAL_MOCK_SUPABASE_URL : (process.env.SUPABASE_URL || '')).trim()
+  const url = (useMock ? getLocalMockSupabaseUrl() : (process.env.SUPABASE_URL || '')).trim()
   const key = (
     useMock
       ? 'local-mock-service-key'
@@ -599,10 +608,40 @@ export async function upsertCustomerProfile({
   }
 
   // Return only what the database confirms it stored (never the request payload): a PATCH matching no row
-  // or an unreadable response is a failed sync.
+  // or an unreadable response is a failed sync. PostgREST may return a one-element array
+  // (Accept: application/json) or a single object (Accept: application/vnd.pgrst.object+json).
   const data = await res.json().catch(() => null)
-  const savedRow = Array.isArray(data) ? data[0] : null
+  const savedRow = Array.isArray(data)
+    ? data[0]
+    : (data && typeof data === 'object' ? data : null)
   if (!savedRow?.user_id || savedRow.user_id !== cognito_sub) {
+    if (!isTestRun() && (isAdminDevFallbackEnabled() || isLocalMockSupabaseEnabled())) {
+      try {
+        registerOrUpdateCustomer({
+          cognito_sub,
+          full_name: cleanFullName,
+          email: cleanEmail,
+          phone_number,
+          organization: cleanOrg,
+          role: 'customer',
+          account_status: profileStatus,
+          isLogin,
+        })
+      } catch (localErr) {
+        console.warn('[supabaseCustomerService] Local SQLite customer save warning:', localErr.message)
+      }
+      return {
+        cognito_sub,
+        full_name: cleanFullName,
+        email: cleanEmail,
+        username,
+        role: 'customer',
+        account_status: profileStatus,
+        status: profileStatus,
+        organization: cleanOrg || 'Personal Workspace',
+        organization_id: null,
+      }
+    }
     throw new Error('Supabase did not return the saved customer profile.')
   }
   return formatCustomerRecord(savedRow)

@@ -1,4 +1,5 @@
 import { getSession } from './authStore'
+import { sessionAuthHeaders } from './sessionAuth'
 
 export type CustomerApiRecord = Record<string, unknown>
 
@@ -38,7 +39,7 @@ async function customerRequest(path: string, init: RequestInit = {}): Promise<Cu
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.token}`,
+      ...sessionAuthHeaders(session.token),
       ...init.headers,
     },
   })
@@ -161,10 +162,11 @@ export async function getCustomerStorageUrl(
   bucket: 'profile-avatars' | 'notebook-files' | 'inference-outputs' | 'model-artifacts',
   path: string,
   action: 'upload' | 'download',
+  sizeBytes?: number, // required for uploads: the server checks it against the 500 MB limit and the quota
 ): Promise<{ signedUrl: string; token: string | null; path: string }> {
   const result = await customerRequest('/api/customer/storage/signed-url', {
     method: 'POST',
-    body: JSON.stringify({ bucket, path, action }),
+    body: JSON.stringify({ bucket, path, action, ...(action === 'upload' ? { size_bytes: sizeBytes } : {}) }),
   })
   if (typeof result.signed_url !== 'string' || typeof result.path !== 'string') {
     throw new Error('The server returned an invalid storage URL response.')

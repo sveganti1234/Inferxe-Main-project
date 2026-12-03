@@ -14,20 +14,25 @@ services:
         value: "10000"
       - key: NODE_ENV
         value: production
+      # Marks the Python services as production: the provider registry then refuses the mock provider and
+      # test mode can never be honoured. NODE_ENV alone is not read by the Python services.
+      - key: INFERXE_ENV
+        value: production
       - key: INFERENCE_PORT
         value: "8001"
       - key: NOTIFICATIONS_PORT
         value: "8002"
+      # Simulated inference answers only for local development; production fails visibly without NVIDIA_API_KEY.
       - key: INFERENCE_DEMO_MODE
-        value: "true"
+        value: "false"
+      # No real GPU provider is configured yet (real integration deferred). Empty = no provider, so launches fail
+      # honestly instead of creating simulated GPUs. Set "jarvislabs" once JARVISLABS_API_KEY/JARVISLABS_USER_ID exist.
       - key: GPU_PROVIDERS
-        value: "mock"
+        value: ""
       - key: WALLET_SELF_RECHARGE_ENABLED
         value: "false"
       - key: ADMIN_DEV_FALLBACK
         value: "false"
-      - key: ALLOW_VERCEL_PREVIEW_ORIGINS
-        value: "true"
       - key: FRONTEND_URL
         value: "https://inferxe-main-project-ouf1.vercel.app"
       - key: CORS_ALLOWED_ORIGINS
@@ -60,7 +65,7 @@ services:
         sync: false
       - key: NVIDIA_API_KEY
         sync: false
-      - key: ADMIN_EMAIL
-        sync: false
-      - key: ADMIN_PASSWORD
+      # Optional: an Ollama server (nomic-embed-text, qwen2.5:1.5b) for chatbot retrieval and answers. Unset, the
+      # container has no Ollama and the chatbot answers from its curated knowledge fallback only.
+      - key: OLLAMA_BASE_URL
         sync: false

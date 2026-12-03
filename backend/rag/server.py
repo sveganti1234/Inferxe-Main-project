@@ -254,6 +254,13 @@ def get_chroma_collection():
     return _collection
 
 
+# Prefixed to fixed answers given while document search is unavailable (no retrieval took place).
+OFFLINE_SUMMARY_NOTICE = (
+    "Document search is currently unavailable, so this is a fixed summary rather than an answer from "
+    "Inferxe's documentation. It may be out of date; please confirm on the pricing and documentation pages.\n\n"
+)
+
+
 # ── Ollama availability cache ─────────────────────────────────────────────────
 # A refused connection to a stopped Ollama costs ~2s per attempt on Windows (TCP retries), and every
 # chat request paid it. After a refused connection, skip Ollama for a short TTL; any successful call
@@ -617,6 +624,11 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
             )
             if user_id and not save_res.get("saved"):
                 rag_logger.error(f"Supabase persistence error for authenticated user {user_id}: {save_res.get('error')}")
+                if save_res.get("unavailable"):  # storage not configured (package or credentials missing): not a server bug
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Chat history storage is unavailable, so signed-in chat is temporarily disabled.",
+                    )
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Failed to persist chat history for authenticated user."  # cause is logged, not returned
@@ -753,36 +765,42 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
         return build_chat_response(OUT_OF_SCOPE_REFUSAL, False, "refusal_out_of_scope")
 
     # Step 4: Semantic Retrieval & Hybrid Ranking via ChromaDB
-    col = get_chroma_collection()
-    if col.count() == 0:
+    try:
+        col = get_chroma_collection()
+        store_empty = col.count() == 0
+    except Exception as store_err:  # vector store missing or broken: answer from the fallbacks below, never a 500
+        rag_logger.warning("Vector store unavailable (%s); answering from fallbacks.", type(store_err).__name__)
+        col, store_empty = None, True
+    if store_empty:
         # ChromaDB is empty (not yet populated with vectors).
         # Fall back instantly to our rich verified knowledge store (0ms latency, zero lag!)
         match = find_best_knowledge_match(user_query)
         if match:
             return build_chat_response(match["text"], True, "grounded_local_dataset", [SourceMetadata(source_file=match.get("source", "inferxe_base_qa.json"), category="verified_knowledge", doc_type="qa", pricing_type="none", distance=0.0)])
 
-    query_emb = get_query_embedding(user_query, timeout=2)
+    query_emb = get_query_embedding(user_query, timeout=2) if col is not None else None
     if not query_emb:
         # Graceful fallback to verified local knowledge store
         match = find_best_knowledge_match(user_query)
         if match:
             return build_chat_response(match["text"], True, "grounded_local_dataset", [SourceMetadata(source_file=match.get("source", "inferxe_base_qa.json"), category="verified_knowledge", doc_type="qa", pricing_type="none", distance=0.0)])
-            
+
+        # No knowledge-store match: the fixed summaries below are not retrieved from documents, so never report them as grounded.
         q_norm = user_query.lower()
         if any(w in q_norm for w in ["rate", "price", "cost", "pricing", "hourly", "inr", "₹", "$"]):
             ans = "Inferxe sovereign GPU rates:\n• NVIDIA L4 (24 GB): ₹60/hr\n• NVIDIA L40S (48 GB): ₹100/hr\n• NVIDIA H100 SXM5 (80 GB): ₹280/hr\nSpot routing provides up to 65% automatic discount with zero lock-in contracts."
-            return build_chat_response(ans, True, "grounded_local_dataset")
+            return build_chat_response(OFFLINE_SUMMARY_NOTICE + ans, False, "static_fallback_unverified")
         if any(w in q_norm for w in ["l4", "specs", "specification"]) and "l40" not in q_norm:
             ans = "The NVIDIA L4 is built on NVIDIA's Ada Lovelace architecture. It features 24 GB of GDDR6 memory with 300 GB/s bandwidth. Compute throughput delivers 485 FP8 TFLOPS and 242 FP16/BF16 Tensor TFLOPS at a low 72W TDP in a single-slot PCIe form factor."
-            return build_chat_response(ans, True, "grounded_local_dataset")
+            return build_chat_response(OFFLINE_SUMMARY_NOTICE + ans, False, "static_fallback_unverified")
         if "compare" in q_norm and "l4" in q_norm and "l40s" in q_norm:
             ans = "Both NVIDIA L4 and L40S are based on Ada Lovelace architecture:\n• Memory: L4 has 24 GB GDDR6 (300 GB/s); L40S has 48 GB GDDR6 with ECC (864 GB/s).\n• Compute: L4 delivers 485 FP8 / 242 FP16 TFLOPS; L40S delivers 1,466 FP8 / 733 FP16 TFLOPS (3x compute).\n• Power: L4 requires 72W; L40S requires 350W.\n• Pricing: On JarvisLabs, L4 is ₹41/hr on-demand vs ₹18/hr spot. L40S is ₹118/hr on-demand vs ₹61/hr spot. Inferxe marketplace retail rates are ₹60/hr for L4 and ₹100/hr for L40S."
-            return build_chat_response(ans, True, "grounded_local_dataset")
+            return build_chat_response(OFFLINE_SUMMARY_NOTICE + ans, False, "static_fallback_unverified")
         if any(w in q_norm for w in ["feature", "inferxe provide", "marketplace", "what is inferxe", "platform"]):
             ans = "Documented features of the Inferxe platform:\n1. GPU Marketplace Catalog: Discover and filter GPUs across sovereign Indian clouds and JarvisLabs.\n2. GPU Sizing Calculator: Calculates weights and KV cache memory to recommend the most cost-effective GPU.\n3. Simulated Wallet & Burn Rate: Tracks runtime spend, hourly burn rates, and low-balance warnings.\n4. Sovereign Indian Data Residency: Tier-IV datacenters in Navi Mumbai and Noida compliant with DPDP Act and MeitY.\n5. OpenAI-Compatible API: Drop-in SDK endpoint pointing base_url to https://api.inferxe.com/v1.\n6. Intermediary Orchestration: Intermediary software routing layer across heterogeneous GPU providers."
-            return build_chat_response(ans, True, "grounded_local_dataset")
+            return build_chat_response(OFFLINE_SUMMARY_NOTICE + ans, False, "static_fallback_unverified")
         ans = "I couldn't find verified information about that in the available documentation, so I don't want to guess. For assistance with Inferxe accounts, platform features, or GPU infrastructure, please visit https://inferxe.com or contact support@inferxe.com."
-        return build_chat_response(ans, True, "grounded_local_dataset")
+        return build_chat_response(ans, False, "rag_unavailable")
 
     col = get_chroma_collection()
     # Tenant isolation inside the vector search itself: other organizations' chunks and legacy vectors without

@@ -2,7 +2,7 @@
  * SSH Public Keys — Register and manage OpenSSH public keys for secure terminal pairing with GPU nodes.
  * Restored in accordance with customer portal reference design (media_1795414421427_3bc02d13.jpg).
  */
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   ArrowLeft,
   Copy,
@@ -17,6 +17,7 @@ import {
   createBackendSshKey,
   deleteBackendSshKey,
   fetchBackendSshKeys,
+  type BackendSshKey,
 } from '../../../lib/sshKeyService'
 import { announceNotificationsChanged } from '../data/serviceClients'
 import { getSection } from '../navigation'
@@ -32,54 +33,32 @@ export interface SshKeyItem {
   addedDate: string
 }
 
-export const SSH_STORAGE_KEY = 'inferxe_demo_ssh_keys_v1'
+// Browsers used to keep a demo key list here, shared by every account on the device. It is cleared on load.
+export const LEGACY_SSH_STORAGE_KEY = 'inferxe_demo_ssh_keys_v1'
 
-export const DEFAULT_DEMO_SSH_KEYS: SshKeyItem[] = [
-  {
-    id: 'ssh-1',
-    name: 'Workstation ed25519',
-    fingerprint: 'SHA256:7mP4e2x9...yK9',
-    publicKeySnippet: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO...',
-    publicKey:
-      'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO9w8z7Y6x5W4v3U2t1S0rQpOnMlKjIhGfEdCbA workstation@inferxe',
-    keyType: 'ssh-ed25519',
-    addedDate: '02 Oct 2026',
-  },
-  {
-    id: 'ssh-2',
-    name: 'CI/CD Deployer key',
-    fingerprint: 'SHA256:3aF8x11q...9wQ',
-    publicKeySnippet: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ...',
-    publicKey:
-      'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC8v1e4X7g8H9jK3mN5pQrStUvWxYz0123456789 deployer@inferxe-ci',
-    keyType: 'ssh-rsa',
-    addedDate: '08 Oct 2026',
-  },
-]
+const formatDate = (iso: string | undefined) =>
+  iso ? new Date(iso).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Recently'
 
-export function getLocalSshKeys(): SshKeyItem[] {
-  try {
-    const raw = localStorage.getItem(SSH_STORAGE_KEY)
-    if (!raw) return DEFAULT_DEMO_SSH_KEYS
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : DEFAULT_DEMO_SSH_KEYS
-  } catch {
-    return DEFAULT_DEMO_SSH_KEYS
+export function toSshKeyItem(k: BackendSshKey): SshKeyItem {
+  return {
+    id: k.id,
+    name: k.name,
+    fingerprint: k.fingerprint || 'SHA256:unknown',
+    publicKeySnippet: k.public_key.length > 40 ? `${k.public_key.slice(0, 38)}...` : k.public_key,
+    publicKey: k.public_key,
+    keyType: k.key_type || 'ssh',
+    addedDate: formatDate(k.created_at),
   }
-}
-
-export function saveLocalSshKeys(keys: SshKeyItem[]): void {
-  try {
-    localStorage.setItem(SSH_STORAGE_KEY, JSON.stringify(keys))
-  } catch {}
 }
 
 export default function SshKeysPage() {
   const section = getSection('ssh-keys')
   usePageMeta('SSH Public Keys · Inferxe', section.description)
 
-  const [keys, setKeys] = useState<SshKeyItem[]>(() => getLocalSshKeys())
-  const [loading, setLoading] = useState(false)
+  // The backend is the only source: deployments authorise exactly the keys it holds.
+  const [keys, setKeys] = useState<SshKeyItem[]>([])
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
 
   // Add Key Modal State
@@ -93,44 +72,30 @@ export default function SshKeysPage() {
   const [keyToDelete, setKeyToDelete] = useState<SshKeyItem | null>(null)
   const [deleting, setDeleting] = useState(false)
 
-  // Attempt sync with backend on mount
-  useEffect(() => {
-    let mounted = true
-    async function syncBackendKeys() {
-      setLoading(true)
-      try {
-        const res = await fetchBackendSshKeys()
-        if (!mounted) return
-        if (res.ok && res.keys && res.keys.length > 0) {
-          const mapped: SshKeyItem[] = res.keys.map((k) => ({
-            id: k.id,
-            name: k.name,
-            fingerprint: k.fingerprint || 'SHA256:unknown',
-            publicKeySnippet: k.public_key.length > 40 ? `${k.public_key.slice(0, 38)}...` : k.public_key,
-            publicKey: k.public_key,
-            keyType: k.key_type || 'ssh',
-            addedDate: k.created_at
-              ? new Date(k.created_at).toLocaleDateString('en-IN', {
-                  day: '2-digit',
-                  month: 'short',
-                  year: 'numeric',
-                })
-              : 'Recently',
-          }))
-          setKeys(mapped)
-          saveLocalSshKeys(mapped)
-        }
-      } catch {
-        // Fall back gracefully to local demo keys
-      } finally {
-        if (mounted) setLoading(false)
-      }
-    }
-    void syncBackendKeys()
-    return () => {
-      mounted = false
+  const loadKeys = useCallback(async (isCurrent: () => boolean = () => true) => {
+    setLoadState('loading')
+    setLoadError(null)
+    const res = await fetchBackendSshKeys()
+    if (!isCurrent()) return
+    if (res.ok) {
+      setKeys((res.keys ?? []).map(toSshKeyItem))
+      setLoadState('ready')
+    } else {
+      setLoadError(res.error || 'Your SSH keys could not be loaded.')
+      setLoadState('error')
     }
   }, [])
+
+  useEffect(() => {
+    try {
+      localStorage.removeItem(LEGACY_SSH_STORAGE_KEY)
+    } catch {}
+    let current = true
+    void loadKeys(() => current)
+    return () => {
+      current = false
+    }
+  }, [loadKeys])
 
   const handleCopy = async (item: SshKeyItem) => {
     try {
@@ -173,49 +138,15 @@ export default function SshKeysPage() {
     setSubmitting(true)
     setAddError(null)
 
-    // Attempt backend registration if active session
-    let backendKeyId: string | null = null
-    try {
-      const res = await createBackendSshKey(trimmedName, trimmedKey)
-      if (res.ok && res.data) {
-        backendKeyId = res.data.id
-      }
-    } catch {
-      // Continue with local storage registration
+    // Deployments read keys from the backend, so a key the backend rejected must not appear registered.
+    const res = await createBackendSshKey(trimmedName, trimmedKey)
+    if (!res.ok || !res.data) {
+      setAddError(res.error || 'The SSH key could not be registered. Please try again.')
+      setSubmitting(false)
+      return
     }
 
-    // Generate local representation
-    const keyType = trimmedKey.startsWith('ssh-ed25519')
-      ? 'ssh-ed25519'
-      : trimmedKey.startsWith('ssh-rsa')
-      ? 'ssh-rsa'
-      : trimmedKey.startsWith('ecdsa')
-      ? 'ecdsa'
-      : 'ssh'
-
-    const snippet = trimmedKey.length > 40 ? `${trimmedKey.slice(0, 38)}...` : trimmedKey
-    const id = backendKeyId || `ssh-${Date.now().toString().slice(-4)}`
-    const randomHash = Math.random().toString(36).substring(2, 10)
-    const fingerprint = `SHA256:${randomHash}...${randomHash.slice(-3)}`
-    const addedDate = new Date().toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    })
-
-    const newItem: SshKeyItem = {
-      id,
-      name: trimmedName,
-      fingerprint,
-      publicKeySnippet: snippet,
-      publicKey: trimmedKey,
-      keyType,
-      addedDate,
-    }
-
-    const updated = [newItem, ...keys]
-    setKeys(updated)
-    saveLocalSshKeys(updated)
+    setKeys((current) => [toSshKeyItem(res.data!), ...current.filter((k) => k.id !== res.data!.id)])
     announceNotificationsChanged()
     setSubmitting(false)
     setShowAddModal(false)
@@ -226,11 +157,14 @@ export default function SshKeysPage() {
     if (!keyToDelete) return
     setDeleting(true)
     try {
-      // Attempt backend deletion
-      await deleteBackendSshKey(keyToDelete.id).catch(() => {})
-      const updated = keys.filter((k) => k.id !== keyToDelete.id)
-      setKeys(updated)
-      saveLocalSshKeys(updated)
+      // A failed delete leaves the key authorised on the server, so it must not be reported as removed.
+      // notFound: the backend has no such key (already removed), so dropping it locally is correct.
+      const res = await deleteBackendSshKey(keyToDelete.id)
+      if (!res.ok && !res.notFound) {
+        setMessage({ tone: 'error', text: res.error || 'Failed to remove SSH key.' })
+        return
+      }
+      setKeys((current) => current.filter((k) => k.id !== keyToDelete.id))
       announceNotificationsChanged()
       setMessage({ tone: 'success', text: `Removed SSH key "${keyToDelete.name}".` })
     } catch {
@@ -254,7 +188,7 @@ export default function SshKeysPage() {
       <div className="cx-page-header">
         <div className="cx-page-header__main">
           <h1>SSH Public Keys</h1>
-          <p className="cx-page-header__desc">Configure demo SSH credentials for compute cluster access.</p>
+          <p className="cx-page-header__desc">Register the SSH public keys your GPU deployments accept.</p>
         </div>
         <div className="cx-page-header__actions">
           <ButtonLink to="/dashboard/app" variant="ghost" size="sm">
@@ -270,7 +204,7 @@ export default function SshKeysPage() {
           <p>Register public keys to enable secure terminal and container shell pairing with dedicated GPU nodes.</p>
         </div>
         <div className="cx-ssh-toolbar-actions">
-          {loading && <span className="cx-muted cx-ssh-syncing">Syncing...</span>}
+          {loadState === 'loading' && <span className="cx-muted cx-ssh-syncing">Loading…</span>}
           <Button variant="primary" size="sm" onClick={handleOpenAdd} className="cx-add-ssh-btn">
             <Plus size={15} /> Add Public SSH Key
           </Button>
@@ -291,7 +225,7 @@ export default function SshKeysPage() {
         </div>
         <div className="cx-ssh-notice__text">
           <strong>Sovereign Security Notice:</strong> Never upload private keys. Only public key pairs (e.g.,
-          id_ed25519.pub) are accepted. Public keys are stored locally in your browser demo session.
+          id_ed25519.pub) are accepted. Keys are stored with your Inferxe account.
         </div>
       </div>
 
@@ -304,7 +238,18 @@ export default function SshKeysPage() {
           </span>
         </div>
 
-        {keys.length === 0 ? (
+        {loadState === 'loading' && keys.length === 0 ? (
+          <p className="cx-muted cx-ssh-loading" role="status">
+            Loading your SSH keys…
+          </p>
+        ) : loadState === 'error' ? (
+          <div className="cx-alert cx-alert--error cx-ssh-load-error" role="alert">
+            <span>{loadError}</span>
+            <Button variant="secondary" size="sm" onClick={() => void loadKeys()}>
+              Retry
+            </Button>
+          </div>
+        ) : keys.length === 0 ? (
           <div className="cx-ssh-empty">
             <div className="cx-ssh-empty__icon" aria-hidden="true">
               <KeyRound size={26} />

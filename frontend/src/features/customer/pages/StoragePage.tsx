@@ -30,11 +30,13 @@ import {
 import { usePageMeta } from '../../../lib/hooks'
 import { CustomerApiError } from '../data/http'
 import {
+  DIRECT_UPLOAD_MAX_BYTES,
   createStorageFolder,
   deleteStorageItem,
   fetchStorageFiles,
   getStorageFileDownloadUrl,
   uploadStorageFile,
+  uploadStorageFileViaSignedUrl,
 } from '../data/serviceClients'
 import type { StorageUsage, WorkspaceFile } from '../data/types'
 import { getSection } from '../navigation'
@@ -266,21 +268,28 @@ export default function StoragePage() {
     }
     const file = selectedFile
     setUploadError(null)
-    setUploadPhase('reading')
-    setReadPercent(0)
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onprogress = (ev) => {
-          if (ev.lengthComputable && ev.total > 0) setReadPercent(Math.round((ev.loaded / ev.total) * 100))
-        }
-        reader.onload = () => resolve(String(reader.result).split(',')[1] || '')
-        reader.onerror = () => reject(new Error('Failed to read file contents.'))
-        reader.readAsDataURL(file)
-      })
-      setReadPercent(100)
-      setUploadPhase('uploading')
-      await uploadStorageFile(currentFolder, file.name, base64Data, file.type || 'application/octet-stream')
+      if (file.size > DIRECT_UPLOAD_MAX_BYTES) {
+        // Over the 16 KB customer API body limit: the file goes straight to Storage through a signed URL and is
+        // registered with the size Storage measured (needs migration 016; until then the server answers 503).
+        setUploadPhase('uploading')
+        await uploadStorageFileViaSignedUrl(currentFolder, file)
+      } else {
+        setUploadPhase('reading')
+        setReadPercent(0)
+        const base64Data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) setReadPercent(Math.round((ev.loaded / ev.total) * 100))
+          }
+          reader.onload = () => resolve(String(reader.result).split(',')[1] || '')
+          reader.onerror = () => reject(new Error('Failed to read file contents.'))
+          reader.readAsDataURL(file)
+        })
+        setReadPercent(100)
+        setUploadPhase('uploading')
+        await uploadStorageFile(currentFolder, file.name, base64Data, file.type || 'application/octet-stream')
+      }
       setUploadPhase('done')
       setFeedback({ tone: 'success', text: `File "${file.name}" uploaded successfully.` })
       await loadFiles(currentFolder, searchQuery)

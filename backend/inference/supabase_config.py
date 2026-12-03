@@ -67,8 +67,20 @@ def is_local_mock_supabase_enabled() -> bool:
     """Return True if local mock Supabase is enabled outside production/staging environments."""
     if os.getenv("INFERXE_LOCAL_MOCK_SUPABASE", "").strip() != "1":
         return False
+    return not is_non_local_environment()
+
+
+def is_non_local_environment() -> bool:
+    """True when any of INFERXE_ENV / APP_ENV / NODE_ENV marks this process as production or staging."""
     markers = [os.getenv("INFERXE_ENV"), os.getenv("APP_ENV"), os.getenv("NODE_ENV")]
-    return not any((m or "").strip().lower() in NON_LOCAL_ENVIRONMENTS for m in markers)
+    return any((m or "").strip().lower() in NON_LOCAL_ENVIRONMENTS for m in markers)
+
+
+def is_admin_dev_fallback_enabled() -> bool:
+    """ADMIN_DEV_FALLBACK is a local-development switch: ignored whenever the process is marked production/staging,
+    so a stray variable on a deployed host cannot turn failed checks into passes."""
+    flag = os.getenv("ADMIN_DEV_FALLBACK", "").strip().lower() in ("1", "true", "yes")
+    return flag and not is_non_local_environment()
 
 
 def _validate_supabase_url(raw_url: str) -> str:
@@ -99,7 +111,7 @@ def _validate_service_role_key(raw_key: str) -> str:
             "SUPABASE_SERVICE_ROLE_KEY is missing. Set SUPABASE_SERVICE_ROLE_KEY in backend/.env."
         )
 
-    is_dev_fallback = os.environ.get("ADMIN_DEV_FALLBACK", "").strip().lower() in ("1", "true", "yes")
+    is_dev_fallback = is_admin_dev_fallback_enabled()
     for prefix, reason in FORBIDDEN_TOKEN_PREFIXES:
         if cleaned.startswith(prefix):
             if prefix == "sb_publishable_" and is_dev_fallback:

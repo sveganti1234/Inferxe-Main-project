@@ -594,6 +594,19 @@ def verify_cognito_jwt(token: str) -> AuthenticatedUser:
 
 # Short-lived cache of profiles confirmed active (user_id -> monotonic expiry).
 _ACTIVE_PROFILE_CACHE: Dict[str, float] = {}
+
+_NON_LOCAL_ENVIRONMENTS = frozenset({"production", "prod", "staging"})
+
+
+def _dev_status_fallback_allowed() -> bool:
+    """Local development may skip the account-status check when no database is reachable, but never on a host
+    marked production/staging (INFERXE_ENV / APP_ENV / NODE_ENV): a stray flag there must not let suspended
+    accounts through. Same rule as the Node gates and inference.supabase_config.is_admin_dev_fallback_enabled."""
+    markers = (os.getenv("INFERXE_ENV"), os.getenv("APP_ENV"), os.getenv("NODE_ENV"))
+    if any((m or "").strip().lower() in _NON_LOCAL_ENVIRONMENTS for m in markers):
+        return False
+    return (os.getenv("INFERXE_LOCAL_MOCK_SUPABASE", "").strip() == "1"
+            or os.getenv("ADMIN_DEV_FALLBACK", "").strip().lower() in ("1", "true", "yes"))
 _ACTIVE_PROFILE_TTL_SECONDS = 60.0
 
 
@@ -603,7 +616,10 @@ def assert_profile_active(user: AuthenticatedUser) -> None:
 
     - Administrator session tokens (no customer profile) are not checked here.
     - Profile row exists with status != 'active' -> HTTP 403.
-    - No profile row                             -> allowed (profiles are created at sign-in sync).
+    - No profile row                             -> HTTP 403: the account never completed the console sign-in sync
+                                                    (POST /api/customer/sync), which checks the verified email and
+                                                    the account state. Wallet and deployment rows also reference
+                                                    profiles, so letting it through ended in a database error (500).
     - Database unavailable                       -> HTTP 503 (fail closed).
     """
     if user.claims.get("token_use") != "id":
@@ -621,22 +637,17 @@ def assert_profile_active(user: AuthenticatedUser) -> None:
                 cur.execute("SELECT status FROM profiles WHERE user_id = %s LIMIT 1;", (user.user_id,))
                 row = cur.fetchone()
         else:
-            row = None
-            try:
-                from backend.database.supabase_client import get_supabase_client
-                sb = get_supabase_client()
-                if sb:
-                    p_res = sb.table("profiles").select("status").eq("user_id", user.user_id).limit(1).execute()
-                    rows = p_res.data if hasattr(p_res, "data") else []
-                    if rows:
-                        row = rows[0]
-            except Exception:
-                pass
+            # Errors and a missing client fall through to the 503 below: a suspended account must not pass
+            # just because its status could not be read.
+            from backend.database.supabase_client import get_supabase_client
+            sb = get_supabase_client()
+            if not sb:
+                raise RuntimeError("Supabase client is not configured")
+            p_res = sb.table("profiles").select("status").eq("user_id", user.user_id).limit(1).execute()
+            rows = p_res.data if hasattr(p_res, "data") else []
+            row = rows[0] if rows else None
     except Exception as db_err:
-        if (
-            os.getenv("INFERXE_LOCAL_MOCK_SUPABASE", "").strip() == "1"
-            or os.getenv("ADMIN_DEV_FALLBACK", "").strip().lower() in ("1", "true", "yes")
-        ):
+        if _dev_status_fallback_allowed():
             logger.warning("Profile status lookup fallback in notifications: %s", db_err)
             _ACTIVE_PROFILE_CACHE[user.user_id] = now + _ACTIVE_PROFILE_TTL_SECONDS
             return
@@ -644,6 +655,11 @@ def assert_profile_active(user: AuthenticatedUser) -> None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Account status could not be verified. Please try again shortly.",
+        )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Finish signing in to the Inferxe console before using this feature.",
         )
     if row is not None:
         profile_status = row["status"] if isinstance(row, dict) else row[0]
@@ -655,17 +671,45 @@ def assert_profile_active(user: AuthenticatedUser) -> None:
             )
     _ACTIVE_PROFILE_CACHE[user.user_id] = now + _ACTIVE_PROFILE_TTL_SECONDS
 
+ADMIN_SESSION_COOKIE = "inferxe_admin_session"  # set HttpOnly by backend/auth/adminAuth.js (Path=/api, SameSite=Lax)
+ADMIN_CSRF_HEADER = "x-inferxe-admin"
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def admin_session_cookie_token(request: Optional[Request]) -> str:
+    """
+    The admin session token from the HttpOnly cookie, used when no Bearer token is sent. Only HS256 admin sessions
+    are accepted from the cookie (a Cognito token there is refused), and state-changing requests must also carry
+    `X-Inferxe-Admin: 1`: cross-site forms cannot send a custom header, and a cross-origin fetch that sets one
+    needs a CORS preflight the gateway refuses. SameSite=Lax already blocks cross-site POSTs; this is defense in depth.
+    """
+    token = ((request.cookies.get(ADMIN_SESSION_COOKIE) if request is not None else "") or "").strip()
+    if not token:
+        return ""
+    if request.method.upper() not in _SAFE_METHODS and request.headers.get(ADMIN_CSRF_HEADER) != "1":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Missing X-Inferxe-Admin header.")
+    try:
+        alg = jwt.get_unverified_header(token).get("alg")
+    except Exception:
+        raise _unauthorized("Invalid token structure.")
+    if alg != "HS256":
+        raise _unauthorized("Only administrator sessions are accepted from the session cookie.")
+    return token
+
+
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Security(security_bearer),
+    request: Request = None,
 ) -> AuthenticatedUser:
-    """FastAPI dependency for verifying authenticated customer or admin."""
-    if not credentials or not credentials.credentials:
+    """FastAPI dependency for verifying authenticated customer or admin (Bearer, else the admin session cookie)."""
+    token = credentials.credentials if credentials and credentials.credentials else admin_session_cookie_token(request)
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing Authorization header with Bearer token.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    user = verify_cognito_jwt(credentials.credentials)
+    user = verify_cognito_jwt(token)
     assert_profile_active(user)
     return user
 
@@ -708,6 +752,8 @@ def get_optional_user(
             token = parts[1]
         elif len(parts) == 1:
             token = parts[0]
+    else:
+        token = admin_session_cookie_token(request)
 
     if not token:
         return None

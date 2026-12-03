@@ -90,9 +90,9 @@ export const INTENTS = [
     id: 'policy',
     label: 'Policy',
     icon: Globe2,
-    quote: 'Run this model in India with a specified latency target.',
+    quote: 'Run this model in India, on sovereign capacity only.',
     detail:
-      'Region, residency and latency targets become routing constraints. The engine only considers placements that satisfy your policy.',
+      'Region, provider and sovereign-capacity rules become hard constraints. The engine only considers placements that satisfy your policy.',
     outcome: 'Placement that satisfies policy',
   },
 ] as const
@@ -262,45 +262,6 @@ export const FUTURE_SCOPE: { n: string; icon: LucideIcon; title: string; body: s
   { n: '10', icon: Microscope, title: 'Continuous benchmarking & quality evaluation', body: 'Continuously compare latency, cost and response quality across supported sources.' },
 ]
 
-/* ── Platform capabilities (DPR §5.2) ─────────────────── */
-export const CAPABILITIES: {
-  icon: LucideIcon
-  title: string
-  body: string
-  span?: 'wide' | 'tall'
-}[] = [
-  { icon: ListChecks, title: 'Requirement collector', body: 'Captures model, VRAM, context, concurrency, latency preference, budget and region in one structured workload profile.', span: 'wide' },
-  { icon: Brain, title: 'GPU recommendation engine', body: 'Maps workload characteristics to supported GPU configurations — deterministic compatibility first, scored ranking second.' },
-  { icon: Plug, title: 'Provider adapter', body: 'Isolates provider-specific API operations behind one contract: catalogue, capacity, lifecycle, errors.' },
-  { icon: ServerCog, title: 'Deployment manager', body: 'Creates, updates and stops GPU instances with explicit lifecycle states that prevent orphaned resources.', span: 'tall' },
-  { icon: Container, title: 'Model deployment service', body: 'Prepares Docker + vLLM serving configuration and model selection for Qwen, Llama and Mistral.' },
-  { icon: Terminal, title: 'Inference gateway', body: 'A controlled, authenticated and validated inference interface in front of every deployment.', span: 'wide' },
-  { icon: Wallet, title: 'Usage & cost tracker', body: 'Records request counts, TTFT, token usage and estimated cost where telemetry is available.' },
-  { icon: Activity, title: 'Monitoring', body: 'Application and inference health, resource metrics and operational alerts via Prometheus and Grafana.' },
-]
-
-/* ── Evaluation framework (DPR §7.5) ──────────────────── */
-export const CRITERIA: { name: string; weight: 'Mandatory' | 'High' | 'Medium'; body: string }[] = [
-  { name: 'GPU memory / model fit', weight: 'Mandatory', body: 'Model weights + KV cache + runtime overhead must fit.' },
-  { name: 'Security / compliance', weight: 'Mandatory', body: 'Credentials, isolation, encryption and data-handling controls.' },
-  { name: 'Performance', weight: 'High', body: 'Measured tokens/sec, prompt processing and concurrency.' },
-  { name: 'Cost', weight: 'High', body: 'Effective GPU-hour and estimated workload cost.' },
-  { name: 'Latency', weight: 'High', body: 'TTFT and response latency under representative load.' },
-  { name: 'Availability', weight: 'High', body: 'Provisioning success and current capacity.' },
-  { name: 'Reliability', weight: 'High', body: 'Failure rate, recovery and provider service stability.' },
-  { name: 'API / provisioning', weight: 'High', body: 'Automation capability and consistency of provider integration.' },
-  { name: 'Networking', weight: 'Medium', body: 'Model download, API access and distributed workloads.' },
-]
-
-export const ADAPTER_DUTIES = [
-  'Translate platform resource requests into provider-specific requests',
-  'Map platform GPU identifiers to provider resource identifiers',
-  'Attach provider credentials securely',
-  'Normalize provider responses into internal deployment/resource structures',
-  'Map provider errors into platform-standard errors',
-  'Stay generic enough for E2E, Yotta, Cyfuture or other future adapters',
-]
-
 export const BENCH_METRICS = [
   'Time-to-first-token (TTFT)',
   'End-to-end response latency',
@@ -312,13 +273,6 @@ export const BENCH_METRICS = [
   'Concurrent-request behaviour',
   'Request success / error rate',
   'Streaming responsiveness',
-]
-
-export const VLLM_POINTS = [
-  { icon: Rocket, title: 'High-throughput serving', body: 'vLLM is the inference runtime that serves the selected open model on the provisioned GPU.' },
-  { icon: Layers, title: 'Efficient request handling', body: 'Continuous batching and KV-cache management improve utilization when many requests are active.' },
-  { icon: Plug, title: 'OpenAI-compatible API', body: 'A standard request shape lets applications reach any deployed model the same way.' },
-  { icon: Activity, title: 'Observable by default', body: 'Serving health, latency, TTFT, throughput and errors are captured where telemetry is available.' },
 ]
 
 /* ── End-to-end workflow (DPR §5.3) ───────────────────── */

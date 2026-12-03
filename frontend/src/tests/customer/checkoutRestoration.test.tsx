@@ -263,4 +263,65 @@ describe('Customer Payment & Checkout Restoration (image6.png)', () => {
     expect(text).toContain('View in Orders & Cost History')
     expect(text).toContain('Reserve Another')
   })
+
+  it('shows an error and no receipt when the order is not created', async () => {
+    vi.spyOn(serviceClients, 'createOrder').mockRejectedValue(new Error('network down'))
+
+    await renderCheckout()
+
+    const payBtn = container.querySelector('.cx-checkout-pay-btn') as HTMLButtonElement
+    await act(async () => {
+      payBtn.click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 800))
+    })
+    await flush()
+
+    const text = container.textContent ?? ''
+    expect(text).not.toContain('Confirmed!')
+    expect(text).toContain('The order could not be created')
+    expect(payBtn.disabled).toBe(false) // the customer can retry
+  })
+
+  it('creates the order on a plain-HTTP page, where crypto.randomUUID does not exist', async () => {
+    const real = globalThis.crypto
+    vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) }) // what http://<LAN-IP> exposes
+    const createOrderSpy = vi.spyOn(serviceClients, 'createOrder').mockResolvedValue({ id: 'ord_1' })
+    try {
+      await renderCheckout()
+      const payBtn = container.querySelector('.cx-checkout-pay-btn') as HTMLButtonElement
+      await act(async () => {
+        payBtn.click()
+      })
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 800))
+      })
+      await flush()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(createOrderSpy).toHaveBeenCalledTimes(1)
+    expect(createOrderSpy.mock.calls[0][0].order_number).toMatch(/^ORD-[0-9A-F]{8}$/)
+    expect(container.textContent).toContain('Confirmed!')
+  })
+
+  it('shows an error and creates nothing when the browser has no secure random source', async () => {
+    vi.stubGlobal('crypto', {})
+    const createOrderSpy = vi.spyOn(serviceClients, 'createOrder').mockResolvedValue({ id: 'ord_1' })
+    try {
+      await renderCheckout()
+      const payBtn = container.querySelector('.cx-checkout-pay-btn') as HTMLButtonElement
+      await act(async () => {
+        payBtn.click()
+      })
+      await flush()
+      expect(createOrderSpy).not.toHaveBeenCalled()
+      expect(container.textContent).toContain('cannot generate a secure order number')
+      expect(container.textContent).not.toContain('Confirmed!')
+      expect(payBtn.disabled).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

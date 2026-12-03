@@ -5,6 +5,7 @@ import {
   type SuperadminGpuCluster,
   type SuperadminTelemetryData,
 } from './authStore'
+import { sessionAuthHeaders } from './sessionAuth'
 import type { GeoDistributionItem, NodeHealthStatus } from '../components/dashboard/SovereignNodesMap'
 import type { GpuModel } from '../components/dashboard/InteractivePriceHistoryChart'
 
@@ -94,7 +95,7 @@ function getAuthHeaders(): HeadersInit {
   return {
     'Content-Type': 'application/json',
     Accept: 'application/json',
-    ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
+    ...sessionAuthHeaders(session?.token),
   }
 }
 

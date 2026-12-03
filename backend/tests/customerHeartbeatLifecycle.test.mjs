@@ -1,5 +1,6 @@
 // @ts-nocheck
 import './support/networkGuard.mjs'  // test isolation guard: must stay the first import (tests/testSafety.test.mjs checks)
+import { sessionTokenFromSetCookie } from './support/adminSessionCookie.mjs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import test from 'node:test'
@@ -101,7 +102,7 @@ function createMockHttpServer(options = {}) {
       data = responseBody
     }
 
-    return { status: statusCode, headers, data }
+    return { status: statusCode, headers, data, sessionToken: sessionTokenFromSetCookie(headers['set-cookie']) }
   }
 }
 
@@ -309,14 +310,14 @@ test('9. Admin logout remains unchanged and functional', { skip: LIVE_SKIP }, as
   })
   assert.equal(loginRes.status, 200)
   assert.equal(loginRes.data.ok, true)
-  assert.ok(loginRes.data.token)
+  assert.ok(loginRes.sessionToken)
 
   // Verify token is valid
   const verifyRes = await dispatch({
     url: '/api/admin/verify',
     method: 'POST',
     headers: {
-      authorization: `Bearer ${loginRes.data.token}`,
+      authorization: `Bearer ${loginRes.sessionToken}`,
     },
   })
   assert.equal(verifyRes.status, 200)
@@ -328,7 +329,7 @@ test('9. Admin logout remains unchanged and functional', { skip: LIVE_SKIP }, as
     url: '/api/admin/logout',
     method: 'POST',
     headers: {
-      authorization: `Bearer ${loginRes.data.token}`,
+      authorization: `Bearer ${loginRes.sessionToken}`,
     },
   })
   assert.equal(logoutRes.status, 200)

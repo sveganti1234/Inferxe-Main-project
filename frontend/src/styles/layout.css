@@ -510,10 +510,10 @@ kbd {
   line-height: 0.86;
   white-space: nowrap;
   color: transparent;
-  background: linear-gradient(180deg, rgba(14, 165, 233, 0.28), rgba(14, 165, 233, 0.02) 85%);
+  background: linear-gradient(180deg, rgba(80, 227, 150, 0.26), rgba(80, 227, 150, 0.02) 85%);
   -webkit-background-clip: text;
   background-clip: text;
-  -webkit-text-stroke: 1px rgba(14, 165, 233, 0.18);
+  -webkit-text-stroke: 1px rgba(80, 227, 150, 0.2);
   pointer-events: none;
   user-select: none;
 }

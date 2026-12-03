@@ -115,7 +115,13 @@ def _normalize_optional_database_url(raw_url: str):
     return cleaned, True
 
 
-RAW_DATABASE_URL = os.getenv("DATABASE_URL", "")
+# Render sets only SUPABASE_DATABASE_URL (render.yaml); without this fallback GPU Health history went to an in-memory
+# SQLite database and was lost on every restart. Startup never changes a non-local schema (init_db).
+def configured_database_url(env=os.environ) -> str:
+    return env.get("DATABASE_URL", "") or env.get("SUPABASE_DATABASE_URL", "")
+
+
+RAW_DATABASE_URL = configured_database_url()
 DATABASE_URL, LEGACY_SQL_CONFIGURED = _normalize_optional_database_url(RAW_DATABASE_URL)
 
 Base = declarative_base()
@@ -132,6 +138,9 @@ def get_masked_url(url_str: str) -> str:
 
 
 # Initialize SQLAlchemy engine
+LOCAL_DB_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
 def create_app_engine(db_url: str = DATABASE_URL):
     effective_url, _ = _normalize_optional_database_url(db_url)
     connect_args = {}
@@ -146,6 +155,10 @@ def create_app_engine(db_url: str = DATABASE_URL):
         # Covers postgresql://, postgresql+psycopg2:// and postgresql+psycopg:// (plain postgresql:// is psycopg2).
         if db_url_parsed.get_driver_name() in ("psycopg2", "psycopg"):
             connect_args["connect_timeout"] = 5  # libpq option; other drivers name it differently
+            # Shared databases (Supabase) must be encrypted: libpq's default "prefer" silently falls back to
+            # plaintext. An explicit ?sslmode= in the URL still wins (e.g. a local test database).
+            if "sslmode" not in db_url_parsed.query and (db_url_parsed.host or "").strip("[]").lower() not in LOCAL_DB_HOSTS:
+                connect_args["sslmode"] = "require"
         # Legacy path only serves startup checks and /health, and shares the Supavisor
         # session-mode pool with the notifications service: hold at most one connection.
         engine_kwargs["pool_size"] = 1
@@ -261,10 +274,24 @@ def create_database_if_not_exists(db_url: str = DATABASE_URL) -> bool:
         return False
 
 
-def init_db(target_engine=None):
-    """Create all registered tables in the target database."""
+def is_local_database(eng) -> bool:
+    """SQLite or a PostgreSQL server on this machine. Anything else (Supabase) is shared and may hold production data."""
+    url = eng.url
+    return url.get_backend_name() == "sqlite" or (url.host or "").strip("[]").lower() in LOCAL_DB_HOSTS
+
+
+def init_db(target_engine=None, allow_remote=False):
+    """Create all registered tables in the target database.
+
+    Only local databases are changed unless allow_remote=True (the explicit `python -m inference.scripts.init_db`):
+    a developer's .env DATABASE_URL can point at the shared Supabase database, and service startup used to run
+    create_all there, adding ORM-shaped tables and duplicate indexes outside database/migrations."""
     eng = target_engine or engine
     if (target_engine is None or target_engine is engine) and not LEGACY_SQL_CONFIGURED:
+        return
+    if not allow_remote and not is_local_database(eng):
+        logger.info("Schema not changed: %s is not a local database. Apply database/migrations, or run "
+                    "`python -m inference.scripts.init_db` to create the tables deliberately.", eng.url.render_as_string(hide_password=True))
         return
     Base.metadata.create_all(bind=eng)
     protect_service_tables(eng, list(Base.metadata.tables))
