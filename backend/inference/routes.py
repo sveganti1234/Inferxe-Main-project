@@ -1579,6 +1579,32 @@ def list_gpu_offerings(service: GpuDeploymentService = Depends(get_gpu_deploymen
     return {"success": True, "count": len(offerings), "offerings": [o.model_dump(mode="json") for o in offerings]}
 
 
+@router.get(
+    "/gpu/providers",
+    summary="Registered GPU providers and capabilities",
+    description="Sanitized configuration statuses and supported capabilities per GPU provider (never exposes credentials).",
+)
+def list_gpu_providers(service: GpuDeploymentService = Depends(get_gpu_deployment_service)):
+    try:
+        providers = service.list_provider_statuses()
+    except ProviderError as err:
+        raise _gpu_http_error(err)
+    return {"success": True, "count": len(providers), "providers": providers}
+
+
+@router.get(
+    "/gpu/providers/health",
+    summary="Provider API connectivity health checks",
+    description="Checks upstream provider API connectivity and credential readiness (separate from GPU hardware health).",
+)
+def check_gpu_providers_health(service: GpuDeploymentService = Depends(get_gpu_deployment_service)):
+    try:
+        results = service.check_providers_health()
+    except ProviderError as err:
+        raise _gpu_http_error(err)
+    return {"success": True, "count": len(results), "providers": results}
+
+
 @router.post("/gpu/deployments", response_model=GpuDeploymentResponse, status_code=status.HTTP_201_CREATED,
              summary="Launch a GPU instance")
 def create_gpu_deployment(

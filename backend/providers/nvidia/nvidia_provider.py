@@ -8,7 +8,7 @@ _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[2])  # b
 if _GUARD_DIR not in _sys.path:
     _sys.path.append(_GUARD_DIR)
 from isolation_guard import load_dotenv  # noqa: E402  (tests never load the project .env: isolation_guard.py)
-import httpx
+import httpx2
 from openai import OpenAI
 
 
@@ -50,7 +50,7 @@ class NVIDIAProvider:
         self.client = OpenAI(
             base_url=base_url,
             api_key=api_key,
-            timeout=httpx.Timeout(60.0, connect=5.0),
+            timeout=httpx2.Timeout(60.0, connect=5.0),
             max_retries=1
         )
 
