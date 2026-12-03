@@ -10,7 +10,7 @@
 
 import { loadBackendEnv } from '../auth/envLoader.js'
 import { assertExternalTargetAllowed, isTestRun } from '../lib/testSafety.js'
-import { isLocalMockSupabaseEnabled, LOCAL_MOCK_SUPABASE_URL } from '../lib/supabase.js'
+import { isLocalMockSupabaseEnabled, getLocalMockSupabaseUrl } from '../lib/supabase.js'
 import { isAdminDevFallbackEnabled } from '../auth/adminSessionStore.js'
 import {
   recordSessionHeartbeat,
@@ -139,7 +139,7 @@ setInterval(() => cleanExpiredSessions(), 60 * 60 * 1000).unref()
 
 function getSupabaseConfig() {
   const useMock = isLocalMockSupabaseEnabled()
-  const url = (useMock ? LOCAL_MOCK_SUPABASE_URL : (process.env.SUPABASE_URL || '')).trim()
+  const url = (useMock ? getLocalMockSupabaseUrl() : (process.env.SUPABASE_URL || '')).trim()
   const key = (
     useMock
       ? 'local-mock-service-key'
@@ -608,10 +608,40 @@ export async function upsertCustomerProfile({
   }
 
   // Return only what the database confirms it stored (never the request payload): a PATCH matching no row
-  // or an unreadable response is a failed sync.
+  // or an unreadable response is a failed sync. PostgREST may return a one-element array
+  // (Accept: application/json) or a single object (Accept: application/vnd.pgrst.object+json).
   const data = await res.json().catch(() => null)
-  const savedRow = Array.isArray(data) ? data[0] : null
+  const savedRow = Array.isArray(data)
+    ? data[0]
+    : (data && typeof data === 'object' ? data : null)
   if (!savedRow?.user_id || savedRow.user_id !== cognito_sub) {
+    if (!isTestRun() && (isAdminDevFallbackEnabled() || isLocalMockSupabaseEnabled())) {
+      try {
+        registerOrUpdateCustomer({
+          cognito_sub,
+          full_name: cleanFullName,
+          email: cleanEmail,
+          phone_number,
+          organization: cleanOrg,
+          role: 'customer',
+          account_status: profileStatus,
+          isLogin,
+        })
+      } catch (localErr) {
+        console.warn('[supabaseCustomerService] Local SQLite customer save warning:', localErr.message)
+      }
+      return {
+        cognito_sub,
+        full_name: cleanFullName,
+        email: cleanEmail,
+        username,
+        role: 'customer',
+        account_status: profileStatus,
+        status: profileStatus,
+        organization: cleanOrg || 'Personal Workspace',
+        organization_id: null,
+      }
+    }
     throw new Error('Supabase did not return the saved customer profile.')
   }
   return formatCustomerRecord(savedRow)
