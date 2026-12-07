@@ -46,6 +46,11 @@
   gap: 14px;
   padding: clamp(16px, 2.4vw, 26px);
 }
+/* Shared glass surfaces paint a green spotlight when the pointer enters.
+   The chat panel stays flat. */
+.chat-panel::before {
+  content: none;
+}
 .chat-panel__bar {
   display: flex;
   align-items: center;
