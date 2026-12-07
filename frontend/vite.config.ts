@@ -42,9 +42,12 @@ export default defineConfig(({ command, mode }) => {
   const notificationsTarget = `http://127.0.0.1:${notificationsPort}`
   const inferenceTarget = `http://127.0.0.1:${inferencePort}`
   const authTarget = `http://127.0.0.1:${authPort}`
+  const llmPortalTarget = `http://127.0.0.1:${process.env.LLM_PORTAL_PORT || '8003'}`
 
   const apiProxy = {
     '/api/v1': { target: inferenceTarget, changeOrigin: true },
+    // LLM portal (part 2): its own service, separate from the GPU inference API above.
+    '/api/llm': { target: llmPortalTarget, changeOrigin: true },
     // Customer auth/profile sync is handled by Vite-mounted middleware (see authPlugin).
     // Keep this proxy only as a fallback for paths the middleware does not claim.
     '/api/customer': { target: authTarget, changeOrigin: true },

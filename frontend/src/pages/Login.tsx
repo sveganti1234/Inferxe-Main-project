@@ -16,6 +16,7 @@ import { Hub } from 'aws-amplify/utils'
 
 import { saveSession, loginAdminBackend, syncCustomerProfile, ensureFreshSession, getPortalRole } from '../lib/authStore'
 import { CUSTOMER_HOME_PATH } from '../features/customer/home'
+import { safeNextPath } from '../lib/signInNext'
 import {
   clearPendingVerification,
   loadPendingVerification,
@@ -164,6 +165,8 @@ function describeCognitoSignInError(err: unknown): string {
 export default function Login({ initialMode, modal = false }: LoginProps) {
   const location = useLocation()
   const navigate = useNavigate()
+  // A customer lands on the page they asked for (e.g. the LLM portal from the home page), else the console home.
+  const customerDestination = safeNextPath(new URLSearchParams(location.search).get('next')) ?? CUSTOMER_HOME_PATH
 
 
   // Determine mode from the current route
@@ -277,7 +280,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
     let active = true
     void ensureFreshSession().then((existing) => {
       if (active && existing?.token && getPortalRole(existing.user?.role) === 'customer') {
-        navigate(CUSTOMER_HOME_PATH, { replace: true })
+        navigate(customerDestination, { replace: true })
       }
     })
     return () => {
@@ -308,7 +311,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
           },
           expiresAt: (authSession.tokens?.idToken?.payload.exp as number) * 1000,
         })
-        navigate(CUSTOMER_HOME_PATH, { replace: true })
+        navigate(customerDestination, { replace: true })
       } catch (err) {
         if (active) {
           setError(err instanceof Error ? err.message : 'Federated sign-in could not be verified.')
@@ -396,7 +399,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
           },
           expiresAt: (authSession.tokens?.idToken?.payload.exp as number) * 1000,
         })
-        navigate(CUSTOMER_HOME_PATH, { replace: true })
+        navigate(customerDestination, { replace: true })
         return
       }
 
@@ -575,7 +578,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
           setPasswordChallengePending(false)
           setNewPassword('')
           setConfirmNewPassword('')
-          navigate(CUSTOMER_HOME_PATH, { replace: true })
+          navigate(customerDestination, { replace: true })
           return
         }
         if (!username || !password) {

@@ -1,0 +1,209 @@
+/* ── Inferxe LLM Portal (/llm): its own frame, separate from the admin and customer portals ── */
+.llm-app {
+  display: grid;
+  grid-template-columns: 252px minmax(0, 1fr);
+  min-height: 100vh;
+  color: var(--ink);
+}
+
+/* Sidebar */
+.llm-side {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 20px 14px 16px;
+  border-right: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.025);
+  backdrop-filter: blur(14px);
+}
+.llm-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 8px;
+  color: inherit;
+  text-decoration: none;
+}
+.llm-brand__tag {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--brand);
+}
+
+.llm-nav {
+  display: grid;
+  gap: 4px;
+}
+.llm-nav__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-m);
+  font-size: 0.92rem;
+  color: var(--ink-2);
+  text-decoration: none;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+.llm-nav__item svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.llm-nav__item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink);
+}
+.llm-nav__item.is-active {
+  background: color-mix(in srgb, var(--brand) 16%, transparent);
+  color: var(--ink);
+}
+.llm-nav__item.is-active svg {
+  color: var(--brand);
+}
+.llm-nav__item:focus-visible,
+.llm-side__link:focus-visible,
+.llm-brand:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.llm-side__foot {
+  margin-top: auto;
+  display: grid;
+  gap: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.llm-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 10px;
+  min-width: 0;
+}
+.llm-account__avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--brand) 22%, transparent);
+  color: var(--ink);
+  font-weight: 700;
+}
+.llm-account__text {
+  display: grid;
+  min-width: 0;
+}
+.llm-account__name {
+  font-size: 0.88rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.llm-account__text small {
+  font-size: 0.74rem;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.llm-side__link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: var(--r-m);
+  background: none;
+  font: inherit;
+  font-size: 0.86rem;
+  color: var(--ink-2);
+  text-decoration: none;
+  cursor: pointer;
+}
+.llm-side__link svg {
+  width: 16px;
+  height: 16px;
+}
+.llm-side__link:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink);
+}
+
+/* Main area */
+.llm-main {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: clamp(16px, 2.4vw, 24px);
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: clamp(20px, 3.4vw, 40px) clamp(16px, 3.4vw, 40px) 48px;
+}
+.llm-head {
+  display: grid;
+  gap: 6px;
+}
+.llm-head__title {
+  margin: 0;
+  font-size: clamp(1.6rem, 3vw, 2.1rem);
+  line-height: 1.15;
+}
+.llm-head__sub {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--ink-2);
+}
+
+/* Narrow screens: the sidebar becomes a top bar */
+@media (max-width: 860px) {
+  .llm-app {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .llm-side {
+    position: static;
+    height: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    padding: 12px 14px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .llm-brand {
+    flex-direction: row;
+    align-items: center;
+  }
+  .llm-nav {
+    display: flex;
+    flex: 1;
+  }
+  .llm-side__foot {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+    display: flex;
+    align-items: center;
+  }
+  .llm-account {
+    display: none;
+  }
+  .llm-side__link {
+    width: auto;
+  }
+}

@@ -7,6 +7,7 @@ import { Footer } from './components/layout/Footer'
 import { Navbar } from './components/layout/Navbar'
 import { Ambient, ScrollProgress } from './components/layout/Ambient'
 import { CommandPalette } from './components/layout/CommandPalette'
+import { isLlmPortalPath } from './features/llm/paths'
 // Loaded after first paint: the assistant (and its avatar library) is not needed to render a page.
 const GlobalBotCompanion = lazy(() =>
   import('./components/bot/GlobalBotCompanion').then((m) => ({ default: m.GlobalBotCompanion })),
@@ -38,6 +39,9 @@ const AdminKeyMonitoring = lazy(() => import('./pages/dashboard/AdminKeyMonitori
 const AdminNotificationsPage = lazy(() => import('./pages/dashboard/AdminNotificationsPage'))
 const CustomerVerdeloWorkspace = lazy(() => import('./components/dashboard/CustomerVerdeloWorkspace'))
 const CustomerApp = lazy(() => import('./features/customer/CustomerApp'))
+// LLM portal (part 2): a portal of its own, loaded only when /llm is opened.
+const LlmPortalApp = lazy(() => import('./features/llm/LlmPortalApp'))
+const LlmGuard = lazy(() => import('./features/llm/LlmGuard').then((m) => ({ default: m.LlmGuard })))
 const CustomerEntryRedirect = lazy(() => import('./features/customer/CustomerEntryRedirect'))
 const LegacyWorkspaceRedirect = lazy(() => import('./features/customer/LegacyWorkspaceRedirect'))
 const SuperadminOverview = lazy(() => import('./pages/dashboard/superadmin/SuperadminOverview'))
@@ -104,25 +108,41 @@ export default function App() {
   const location = useLocation()
   const navigate = useNavigate()
   const isDashboard = location.pathname.startsWith('/dashboard')
+  const isLlmPortal = isLlmPortalPath(location.pathname)
   // /login/callback: Cognito hosted-UI return URL (Login finishes the sign-in from ?code=); an alias of /login
   const isAuth = location.pathname === '/login' || location.pathname === '/login/callback' || location.pathname === '/signup' || location.pathname === '/forgot-password'
 
   // Sign-in, sign-up and reset open as a popup over the public page the visitor came from.
   // A direct visit, a refresh, or a redirect from a protected dashboard page has no such page, so it gets the full screen.
   const lastPublicPage = useRef<Location | null>(null)
-  if (isDashboard) lastPublicPage.current = null
+  if (isDashboard || isLlmPortal) lastPublicPage.current = null
   else if (!isAuth) lastPublicPage.current = location
   const background = isAuth ? lastPublicPage.current : null
   const closeAuthModal = useCallback(() => {
     if (background) navigate(`${background.pathname}${background.search}${background.hash}`)
   }, [background, navigate])
   // Load the sign-in form in the background on public pages, so the popup opens with it already rendered.
-  const onPublicPage = !isDashboard && !isAuth
+  const onPublicPage = !isDashboard && !isLlmPortal && !isAuth
   useEffect(() => {
     if (!onPublicPage) return
     const id = window.setTimeout(() => void loadLogin(), 1500)
     return () => window.clearTimeout(id)
   }, [onPublicPage])
+
+  if (isLlmPortal) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <ScrollManager />
+        <Suspense fallback={<PageFallback />}>
+          <LlmGuard>
+            <Routes location={location}>
+              <Route path="/llm/*" element={<LlmPortalApp />} />
+            </Routes>
+          </LlmGuard>
+        </Suspense>
+      </MotionConfig>
+    )
+  }
 
   if (isDashboard) {
     return (
