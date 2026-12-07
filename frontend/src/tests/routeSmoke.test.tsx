@@ -113,9 +113,23 @@ describe('lazy routes resolve inside their shells', () => {
     storeSession('customer')
     const ok = await renderApp('/llm', () => Boolean(host.querySelector('.llm-app')) && text().includes('LLM Portal'))
     expect(ok, '/llm: portal shell not rendered').toBe(true)
-    expect(host.querySelector('.llm-main h1')?.textContent).toBe('Chat')
+    expect(host.querySelector('.llm-main h1')?.textContent).toBe('Marketplace')
     expect(host.querySelector('.cx-app')).toBeNull() // not the customer console
     expect(host.querySelector('.nav')).toBeNull() // not the public site chrome
+  })
+
+  it.each([
+    ['/llm/playground', 'Playground'],
+    ['/llm/fine-tuning', 'Fine Tuning'],
+    ['/llm/models', 'Models'],
+    ['/llm/deployments', 'Deployments'],
+    ['/llm/secrets', 'Secrets'],
+    ['/llm/settings', 'Settings'],
+    ['/llm/audit-logs', 'Audit Logs'],
+  ])('LLM portal page %s', async (path, heading) => {
+    storeSession('customer')
+    const ok = await renderApp(path, () => host.querySelector('.llm-main h1')?.textContent === heading)
+    expect(ok, `${path}: "${heading}" not rendered`).toBe(true)
   })
 
   it('the LLM portal sends a visitor without a session to sign-in', async () => {

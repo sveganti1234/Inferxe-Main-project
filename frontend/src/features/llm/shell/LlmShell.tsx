@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
-import { ArrowLeft, LogOut } from 'lucide-react'
+import { ArrowLeft, LogOut, PanelLeft } from 'lucide-react'
 import { Logo } from '../../../components/Logo'
 import { getSession, performSignOut } from '../../../lib/authStore'
 import { LLM_NAV } from '../navigation'
@@ -9,6 +9,7 @@ import { LLM_PORTAL_PATH } from '../paths'
 /** The LLM portal frame: its own sidebar and account block, separate from the admin and customer portals. */
 export function LlmShell() {
   const [session, setSession] = useState(() => getSession())
+  const [collapsed, setCollapsed] = useState(false)
 
   useEffect(() => {
     const refresh = () => setSession(getSession())
@@ -23,19 +24,40 @@ export function LlmShell() {
   const name = session?.user.fullName || session?.user.email || 'Account'
 
   return (
-    <div className="llm-app">
+    <div className={`llm-app${collapsed ? ' is-collapsed' : ''}`}>
       <aside className="llm-side" aria-label="LLM portal">
-        <Link to={LLM_PORTAL_PATH} className="llm-brand" aria-label="Inferxe LLM portal">
-          <Logo />
-          <span className="llm-brand__tag">LLM Portal</span>
-        </Link>
+        <div className="llm-side__top">
+          <Link to={LLM_PORTAL_PATH} className="llm-brand" aria-label="Inferxe LLM portal">
+            <Logo />
+            <span className="llm-brand__tag">LLM Portal</span>
+          </Link>
+          <button
+            type="button"
+            className="llm-side__toggle"
+            onClick={() => setCollapsed((c) => !c)}
+            aria-pressed={collapsed}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            <PanelLeft aria-hidden />
+          </button>
+        </div>
 
         <nav className="llm-nav" aria-label="LLM portal pages">
-          {LLM_NAV.map(({ to, label, icon: Icon, end }) => (
-            <NavLink key={to} to={to} end={end} className={({ isActive }) => `llm-nav__item${isActive ? ' is-active' : ''}`}>
-              <Icon aria-hidden />
-              <span>{label}</span>
-            </NavLink>
+          {LLM_NAV.map((group, i) => (
+            <div key={i} className="llm-nav__group">
+              {group.map(({ to, label, icon: Icon, end }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={end}
+                  title={collapsed ? label : undefined}
+                  className={({ isActive }) => `llm-nav__item${isActive ? ' is-active' : ''}`}
+                >
+                  <Icon aria-hidden />
+                  <span className="llm-nav__label">{label}</span>
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
 

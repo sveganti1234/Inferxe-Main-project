@@ -22,7 +22,7 @@ from llm_portal.config import configured_models
 logger = logging.getLogger("inferxe.llm_portal.router")
 
 ROUTES = ("fast", "code", "reasoning")
-ROUTE_LABELS = {"fast": "Quick answer", "code": "Code", "reasoning": "Reasoning"}
+ROUTE_LABELS = {"fast": "Quick answer", "code": "Code", "reasoning": "Reasoning", "selected": "Your pick"}
 
 LONG_PROMPT_CHARS = 600
 

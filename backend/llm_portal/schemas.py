@@ -1,6 +1,6 @@
 """Request and response models for the LLM portal chat API."""
 
-from typing import Dict, List, Literal
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -23,8 +23,9 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    """A conversation; the server picks the model from the latest user message."""
+    """A conversation; the server picks the model from the latest user message unless `model` pins an allowed one."""
 
+    model: Optional[str] = Field(default=None, max_length=200, description="A model from GET /models; omit for automatic routing")
     messages: List[ChatMessage] = Field(..., min_length=1, max_length=CHAT_MAX_MESSAGES)
     max_tokens: int = Field(default=512, ge=1, le=CHAT_MAX_TOKENS)
     temperature: float = Field(default=0.3, ge=0.0, le=2.0)
@@ -47,7 +48,7 @@ class Usage(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     model: str = Field(..., description="Model that answered")
-    route: Literal["fast", "code", "reasoning"]
+    route: Literal["fast", "code", "reasoning", "selected"]
     route_label: str
     provider: str
     usage: Usage
@@ -58,3 +59,4 @@ class ChatModelsResponse(BaseModel):
     demo: bool
     default_model: str
     routes: Dict[str, str]
+    models: List[str] = Field(..., description="Every model the portal may use, default first")

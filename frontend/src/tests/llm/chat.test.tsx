@@ -23,12 +23,12 @@ async function flush(times = 5) {
   for (let i = 0; i < times; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
 }
 
-async function render() {
+async function render(model?: string) {
   host = document.createElement('div')
   document.body.appendChild(host)
   await act(async () => {
     root = createRoot(host)
-    root.render(<ChatPanel />)
+    root.render(<ChatPanel model={model} />)
   })
   await flush()
 }
@@ -125,6 +125,23 @@ describe('LLM portal chat', () => {
     mockFetch.mockResolvedValue(jsonResponse(200, { enabled: true, demo: true, default_model: 'org/fast', routes: ROUTES }))
     await render()
     expect(host.querySelector('[role="status"]')?.textContent).toContain('Demo mode')
+  })
+})
+
+describe('LLM portal chat pinned from the marketplace', () => {
+  it('sends the picked model with every message and hides the route cards', async () => {
+    const bodies: { model?: string }[] = []
+    mockFetch.mockImplementation(async (input, init) => {
+      if (String(input).endsWith('/models')) return jsonResponse(200, { enabled: true, demo: false, default_model: 'org/fast', routes: ROUTES, models: ['org/fast', 'org/thinker'] })
+      bodies.push(JSON.parse(String(init?.body)))
+      return jsonResponse(200, { reply: 'ok', model: 'org/thinker', route: 'selected', route_label: 'Your pick', provider: 'nvidia', usage: { total_tokens: 1 } })
+    })
+    await render('org/thinker')
+    expect(host.querySelector('.chat-routes')).toBeNull()
+    await type('hello')
+    await submit()
+    expect(bodies[0].model).toBe('org/thinker')
+    expect(host.textContent).toContain('Answered by org/thinker')
   })
 })
 

@@ -16,7 +16,8 @@ export interface ChatMessage {
 export interface ChatReply {
   reply: string
   model: string
-  route: ChatRoute
+  /** 'selected' when the customer pinned a model from the marketplace. */
+  route: ChatRoute | 'selected'
   routeLabel: string
   usage: { promptTokens: number; completionTokens: number; totalTokens: number }
 }
@@ -25,6 +26,9 @@ export interface ChatAvailability {
   enabled: boolean
   demo: boolean
   routes: Record<ChatRoute, string>
+  /** Every model the portal may use, default first. */
+  models: string[]
+  defaultModel: string
 }
 
 export const CHAT_MAX_MESSAGE_CHARS = 4000
@@ -59,7 +63,13 @@ export async function fetchChatAvailability(signal?: AbortSignal): Promise<ChatA
   }
   const data = await res.json().catch(() => null)
   if (!res.ok || !data) throw new ChatError(apiErrorDetail(data, 'The chat service is unavailable.'), res.status)
-  return { enabled: Boolean(data.enabled), demo: Boolean(data.demo), routes: data.routes }
+  return {
+    enabled: Boolean(data.enabled),
+    demo: Boolean(data.demo),
+    routes: data.routes,
+    models: Array.isArray(data.models) ? data.models : [],
+    defaultModel: data.default_model ?? '',
+  }
 }
 
 /** The conversation the server will accept: the most recent turns that fit its message and size limits. */
@@ -76,14 +86,15 @@ export function trimHistory(messages: ChatMessage[]): ChatMessage[] {
   return kept
 }
 
-export async function sendChat(messages: ChatMessage[], signal?: AbortSignal): Promise<ChatReply> {
+/** Without `model` the server routes each message; with one (from the marketplace) every reply comes from it. */
+export async function sendChat(messages: ChatMessage[], signal?: AbortSignal, model?: string): Promise<ChatReply> {
   const headers = await authHeaders()
   let res: Response
   try {
     res = await fetch(ENDPOINT, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...headers },
-      body: JSON.stringify({ messages: trimHistory(messages) }),
+      body: JSON.stringify({ messages: trimHistory(messages), ...(model ? { model } : {}) }),
       signal,
     })
   } catch (err) {

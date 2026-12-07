@@ -23,8 +23,9 @@ const ROUTE_INFO: Record<ChatRoute, { label: string; hint: string; icon: typeof 
 /**
  * The multi-model chat: route cards, conversation log and composer. It calls the LLM portal chat API with
  * the customer's session token and keeps the conversation only in component state.
+ * `model` pins every message to one model picked in the marketplace instead of routing.
  */
-export function ChatPanel() {
+export function ChatPanel({ model }: { model?: string }) {
   const [availability, setAvailability] = useState<ChatAvailability | null>(null)
   const [availabilityError, setAvailabilityError] = useState<string | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
@@ -67,7 +68,7 @@ export function ChatPanel() {
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const r = await sendChat(history.map(({ role, content }) => ({ role, content })), controller.signal)
+      const r = await sendChat(history.map(({ role, content }) => ({ role, content })), controller.signal, model)
       setTurns((t) => [...t, { role: 'assistant', content: r.reply, meta: r }])
     } catch (err) {
       setError(err instanceof ChatError ? err.message : 'The chat could not answer this message.')
@@ -97,6 +98,7 @@ export function ChatPanel() {
 
   return (
     <>
+      {!model && (
       <ul className="chat-routes" aria-label="How messages are routed">
         {(Object.keys(ROUTE_INFO) as ChatRoute[]).map((route) => {
           const { label, hint, icon: Icon } = ROUTE_INFO[route]
@@ -112,6 +114,7 @@ export function ChatPanel() {
           )
         })}
       </ul>
+      )}
 
       <div className="glass glass--deep chat-panel">
         <div className="chat-panel__bar">
@@ -136,7 +139,7 @@ export function ChatPanel() {
           {turns.length === 0 && !sending ? (
             <div className="chat-empty">
               <Bot aria-hidden />
-              <p className="muted">Try one of these — each goes to a different model.</p>
+              <p className="muted">{model ? 'Try one of these.' : 'Try one of these — each goes to a different model.'}</p>
               <div className="chat-empty__examples">
                 {(Object.keys(ROUTE_INFO) as ChatRoute[]).map((route) => (
                   <button key={route} type="button" className="chat-example" onClick={() => void send(ROUTE_INFO[route].example)} disabled={!!unavailable}>
@@ -175,7 +178,7 @@ export function ChatPanel() {
               </span>
               <div className="chat-msg__body">
                 <p className="chat-msg__text dim">
-                  <Loader2 className="spin" aria-hidden /> Choosing a model and thinking…
+                  <Loader2 className="spin" aria-hidden /> {model ? 'Thinking…' : 'Choosing a model and thinking…'}
                 </p>
               </div>
             </article>

@@ -223,3 +223,21 @@ def test_minute_budget_window():
     assert budget.acquire(2) is not None
     now[0] = 61.0
     assert budget.acquire(2) is None
+
+
+def test_marketplace_lists_allowed_models_default_first(client, provider):
+    assert client.get("/api/llm/chat/models").json()["models"] == ["org/fast", "org/coder", "org/thinker"]
+
+
+def test_chat_pinned_to_selected_model(client, provider):
+    res = client.post("/api/llm/chat", json={**BODY, "model": "org/thinker"})
+    assert res.status_code == 200, res.text
+    assert res.json()["model"] == "org/thinker"
+    assert res.json()["route"] == "selected"
+    assert provider.chat.call_args.kwargs["model"] == "org/thinker"
+
+
+def test_chat_refuses_model_outside_allowed_list(client, provider):
+    res = client.post("/api/llm/chat", json={**BODY, "model": "evil/arbitrary-model"})
+    assert res.status_code == 422
+    provider.chat.assert_not_called()

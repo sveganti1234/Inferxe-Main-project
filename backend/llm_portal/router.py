@@ -1,8 +1,8 @@
 """
 LLM portal chat API (signed-in customers only).
 
-  GET  /api/llm/chat/models   whether chat is available and which model serves each route
-  POST /api/llm/chat          send the conversation, get the reply plus the model that answered
+  GET  /api/llm/chat/models   whether chat is available, which model serves each route, and every allowed model
+  POST /api/llm/chat          send the conversation (optionally pinned to one allowed model), get the reply plus the model that answered
 
 Both endpoints need a verified Cognito sign-in (llm_portal.auth.require_user); anonymous callers get HTTP 401.
 Every request is bounded: at most CHAT_MAX_TOKENS output tokens, a capped conversation size (schemas.py), a
@@ -18,6 +18,7 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, Authenti
 from starlette.concurrency import run_in_threadpool
 
 from llm_portal import config
+from llm_portal.config import configured_models
 from llm_portal.auth import require_user
 from llm_portal.model_router import ROUTE_LABELS, choose_model, route_models
 from llm_portal.provider import get_provider
@@ -45,6 +46,7 @@ def chat_models() -> ChatModelsResponse:
         demo=demo,
         default_model=default,
         routes=mapping,
+        models=[default, *sorted(configured_models()[1] - {default})],
     )
 
 
@@ -52,6 +54,8 @@ def chat_models() -> ChatModelsResponse:
 async def chat(http_request: Request, request: ChatRequest) -> ChatResponse:
     if not config.chat_enabled():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The LLM portal chat is turned off on this server.")
+    if request.model is not None and request.model not in configured_models()[1]:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="That model is not available on this portal.")
 
     wait = _budget.acquire(config.per_minute_budget())
     if wait:
@@ -84,7 +88,10 @@ async def chat(http_request: Request, request: ChatRequest) -> ChatResponse:
 
 
 def _run_chat(request: ChatRequest) -> ChatResponse:
-    route, model = choose_model(request.messages[-1].content)
+    if request.model is not None:
+        route, model = "selected", request.model
+    else:
+        route, model = choose_model(request.messages[-1].content)
 
     try:
         provider = get_provider()
