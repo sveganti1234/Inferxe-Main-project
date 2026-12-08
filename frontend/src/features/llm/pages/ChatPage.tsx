@@ -1,7 +1,7 @@
 import { Link, useSearchParams } from 'react-router-dom'
 import { usePageMeta } from '../../../lib/hooks'
 import { ChatPanel } from '../components/ChatPanel'
-import { LLM_PATHS, LLM_PORTAL_PATH } from '../paths'
+import { LLM_PATHS } from '../paths'
 
 export default function ChatPage() {
   usePageMeta('Playground · LLM Portal', 'One chat where each message is routed to the model that fits it best.')
@@ -14,7 +14,7 @@ export default function ChatPage() {
         {model ? (
           <p className="llm-head__sub">
             Every message goes to <code>{model}</code>. <Link to={LLM_PATHS.playground}>Switch to automatic routing</Link> or{' '}
-            <Link to={LLM_PORTAL_PATH}>pick another model</Link>.
+            <Link to={LLM_PATHS.models}>pick another model</Link>.
           </p>
         ) : (
           <p className="llm-head__sub">One chat where each message is routed to the model that fits it best. Every reply shows which model answered.</p>

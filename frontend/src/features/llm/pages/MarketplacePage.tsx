@@ -9,7 +9,7 @@ const ROUTE_LABELS: Record<ChatRoute, string> = { fast: 'Quick answers', code: '
 
 /** The models this portal offers (the operator's allow-list), each one a click away from a pinned chat. */
 export default function MarketplacePage() {
-  usePageMeta('Marketplace · LLM Portal', 'Browse the models available on Inferxe and chat with any of them.')
+  usePageMeta('Models · LLM Portal', 'Browse the models available on Inferxe and chat with any of them.')
   const [data, setData] = useState<ChatAvailability | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -30,7 +30,7 @@ export default function MarketplacePage() {
   return (
     <>
       <header className="llm-head">
-        <h1 className="llm-head__title">Marketplace</h1>
+        <h1 className="llm-head__title">Models</h1>
         <p className="llm-head__sub">Every model available on this portal. Pick one to chat with it directly, or let the Playground route each message for you.</p>
       </header>
 

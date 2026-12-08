@@ -4,7 +4,7 @@
  * service (/api/llm), not the GPU inference API.
  */
 import { Navigate, Route, Routes } from 'react-router-dom'
-import { Box, KeyRound, Rocket, ScrollText, SlidersVertical } from 'lucide-react'
+import { BookOpen, ChartColumn, KeyRound, LayoutDashboard, LifeBuoy, Wallet, Waypoints } from 'lucide-react'
 import './styles/llm.css'
 import './styles/chat.css'
 import { LlmShell } from './shell/LlmShell'
@@ -21,28 +21,36 @@ export default function LlmPortalApp() {
   return (
     <Routes>
       <Route element={<LlmShell />}>
-        <Route index element={<MarketplacePage />} />
+        <Route
+          index
+          element={<PlannedPage title="Overview" icon={LayoutDashboard} sub="Your inference activity and account summary." empty="No inference activity yet." />}
+        />
+        <Route path={sub(LLM_PATHS.models)} element={<MarketplacePage />} />
         <Route path={sub(LLM_PATHS.playground)} element={<ChatPage />} />
         <Route
-          path={sub(LLM_PATHS.fineTuning)}
-          element={<PlannedPage title="Fine Tuning" icon={SlidersVertical} sub="Adapt a marketplace model to your own data." empty="You have no fine-tuning jobs." />}
+          path={sub(LLM_PATHS.routing)}
+          element={<PlannedPage title="Routing" icon={Waypoints} sub="Auto routing and your provider preferences." empty="No routing preferences set." />}
         />
         <Route
-          path={sub(LLM_PATHS.models)}
-          element={<PlannedPage title="Models" icon={Box} sub="Your own models: fine-tuned results and models you upload." empty="You have no models yet." />}
+          path={sub(LLM_PATHS.apiKeys)}
+          element={<PlannedPage title="API Keys" icon={KeyRound} sub="One key for every model and provider on Inferxe." empty="You have no API keys." />}
         />
         <Route
-          path={sub(LLM_PATHS.deployments)}
-          element={<PlannedPage title="Deployments" icon={Rocket} sub="Dedicated endpoints serving a model for your applications." empty="You have no deployments." />}
+          path={sub(LLM_PATHS.usage)}
+          element={<PlannedPage title="Usage & Analytics" icon={ChartColumn} sub="Token consumption, cost and performance by model and provider." empty="No usage recorded yet." />}
         />
         <Route
-          path={sub(LLM_PATHS.secrets)}
-          element={<PlannedPage title="Secrets" icon={KeyRound} sub="API keys and credentials your deployments and fine-tuning jobs use." empty="You have no secrets stored." />}
+          path={sub(LLM_PATHS.billing)}
+          element={<PlannedPage title="Billing" icon={Wallet} sub="Credits, per-token pricing and transactions." empty="No transactions yet." />}
+        />
+        <Route
+          path={sub(LLM_PATHS.docs)}
+          element={<PlannedPage title="Documentation" icon={BookOpen} sub="API integration and SDK guides." empty="Documentation is being written." />}
         />
         <Route path={sub(LLM_PATHS.settings)} element={<SettingsPage />} />
         <Route
-          path={sub(LLM_PATHS.auditLogs)}
-          element={<PlannedPage title="Audit Logs" icon={ScrollText} sub="A record of who did what in your LLM portal account." empty="No activity has been recorded." />}
+          path={sub(LLM_PATHS.support)}
+          element={<PlannedPage title="Support" icon={LifeBuoy} sub="Get help with the LLM portal." empty="Support requests are not open yet." />}
         />
         <Route path="*" element={<Navigate to={LLM_PORTAL_PATH} replace />} />
       </Route>
