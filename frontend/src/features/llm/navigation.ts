@@ -22,7 +22,7 @@ export const LLM_NAV: LlmNavItem[][] = [
     { to: LLM_PATHS.secrets, label: 'Secrets', icon: KeyRound },
   ],
   [
-    { to: LLM_PATHS.settings, label: 'Settings', icon: Settings },
+    { to: LLM_PATHS.settings, label: 'Settings & Account', icon: Settings },
     { to: LLM_PATHS.auditLogs, label: 'Audit Logs', icon: ScrollText },
   ],
 ]

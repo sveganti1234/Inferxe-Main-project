@@ -21,7 +21,6 @@ import { ProviderMarquee } from '../components/visuals/ProviderMarquee'
 import { INDIA_PROVIDERS, PROBLEMS } from '../data/content'
 import { GPUS } from '../data/gpus'
 import { usePageMeta } from '../lib/hooks'
-import { LLM_PORTAL_LOGIN_PATH } from '../features/llm/paths'
 
 function Hero() {
   const leadRef = useRef<HTMLDivElement>(null)
@@ -113,10 +112,7 @@ function Hero() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.75, delay: 0.28, ease: [0.22, 1, 0.36, 1] }}
         >
-          <LinkButton to={LLM_PORTAL_LOGIN_PATH} size="lg" arrow className="hero__cta-primary">
-            Sign in to LLM Portal
-          </LinkButton>
-          <LinkButton to="/signup" variant="glass" size="lg" className="hero__cta-secondary">
+          <LinkButton to="/signup" size="lg" arrow className="hero__cta-primary">
             Create an account
           </LinkButton>
           <LinkButton to="/how-it-works" variant="glass" size="lg" className="hero__cta-secondary">

@@ -52,7 +52,6 @@ function validateEnvironment() {
       'Missing backend/.env. Using default local environment values.',
     )
   }
-
   if (frontendEnv) {
     try {
       assertNoFrontendSupabaseSecrets(frontendEnv)

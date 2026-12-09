@@ -114,6 +114,8 @@ describe('lazy routes resolve inside their shells', () => {
     const ok = await renderApp('/llm', () => Boolean(host.querySelector('.llm-app')) && text().includes('LLM Portal'))
     expect(ok, '/llm: portal shell not rendered').toBe(true)
     expect(host.querySelector('.llm-main h1')?.textContent).toBe('Marketplace')
+    expect(host.querySelector('.llm-topbar')).not.toBeNull()
+    expect(host.querySelector('.llm-search')).not.toBeNull()
     expect(host.querySelector('.cx-app')).toBeNull() // not the customer console
     expect(host.querySelector('.nav')).toBeNull() // not the public site chrome
   })

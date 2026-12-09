@@ -5,10 +5,6 @@ import { ChevronDown, ExternalLink, PanelLeftClose, PanelLeftOpen, X } from 'luc
 import { LogoMark } from '../../../components/Logo'
 import { CONSOLE_SECTIONS, NAV_GROUPS, getSection, sectionForPath, sectionHref, type ConsoleSection } from '../navigation'
 import type { ConsoleSignals } from './useConsoleSignals'
-import { useCustomerWorkspace } from '../data/WorkspaceContext'
-import { fetchWorkspaceBudget } from '../data/serviceClients'
-import { useAsyncResource } from '../data/useAsyncResource'
-import { formatCurrency, selectLedger, selectMonthSpend, selectPlan } from '../data/selectors'
 
 const ACTIVE_SPRING = { type: 'spring', stiffness: 420, damping: 36, mass: 0.9 } as const
 const HOVER_SPRING = { type: 'spring', stiffness: 500, damping: 40, opacity: { duration: 0.12 } } as const
@@ -66,39 +62,7 @@ function useCollapsedGroups(activeGroup: NavGroup | null) {
 
 const groupDomId = (group: NavGroup) => `cx-nav-group-${group.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
 
-/**
- * Monthly spend limit: the budget the customer saved (8002 /api/workspace/settings) against this
- * month's completed wallet debits. Budgets and debits are INR. No budget → "No spending limit set".
- */
-function SpendLimitCard({ organizationName }: { organizationName: string | null }) {
-  const { workspace } = useCustomerWorkspace()
-  const budget = useAsyncResource(fetchWorkspaceBudget, { cacheKey: 'workspace-budget' })
-  const spent = workspace ? selectMonthSpend(selectLedger(workspace), 'INR') : null
-  const tier = workspace ? selectPlan(workspace).tier : null
-  const sub = [organizationName, tier].filter(Boolean).join(' · ')
-  const budgetData = budget.state.status !== 'error' ? budget.state.data : null
-  const limit = budgetData ? budgetData.monthlyBudget : null
-  const pct = limit && spent !== null ? Math.min(100, Math.round((spent / limit) * 100)) : null
-  const head =
-    budget.state.status === 'error' || limit === null ? 'No spending limit set' : !budgetData ? '…' : formatCurrency(limit, 'INR')
-  return (
-    <div className="cx-quota">
-      <div className="cx-quota__head">
-        <span>Monthly spend limit</span>
-        <strong className={limit === null || budget.state.status === 'error' ? 'cx-quota__none' : undefined}>{head}</strong>
-      </div>
-      {pct !== null ? <div className="cx-quota__bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></div> : null}
-      <div className="cx-quota__meta">
-        <span>{spent === null ? '—' : `${formatCurrency(spent, 'INR')} spent this month`}</span>
-        {pct !== null ? <span>{pct}% used</span> : null}
-      </div>
-      {sub ? <div className="cx-quota__sub">{sub}</div> : null}
-    </div>
-  )
-}
-
 export function CustomerSidebar({
-  organizationName,
   account,
   signals,
   rail,
@@ -109,8 +73,6 @@ export function CustomerSidebar({
   onNavigate,
   closeButtonRef,
 }: {
-  /** Shown in the spend-limit card (the organization is also on the Settings page). */
-  organizationName: string | null
   account: { name: string; email: string | null; initials: string } | null
   signals: ConsoleSignals
   rail: boolean
@@ -242,7 +204,6 @@ export function CustomerSidebar({
       </nav>
 
       <div className="cx-sidebar__footer">
-        <SpendLimitCard organizationName={organizationName} />
         <div className="cx-service" role="status" title={showRail ? undefined : inference.text} {...railTip(inference.text)}>
           <span className={`cx-dot ${inference.dot}`} aria-hidden="true" />
           <span className="cx-service__text">{inference.text}</span>

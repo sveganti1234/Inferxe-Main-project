@@ -1,4 +1,6 @@
 import type { LucideIcon } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { usePageMeta } from '../../../lib/hooks'
 import { LinkButton } from '../../../components/ui/Button'
 import { LLM_PORTAL_PATH } from '../paths'
@@ -18,19 +20,39 @@ interface Props {
 export default function PlannedPage({ title, sub, icon: Icon, empty }: Props) {
   usePageMeta(`${title} · LLM Portal`, sub)
   return (
-    <>
-      <header className="llm-head">
-        <h1 className="llm-head__title">{title}</h1>
-        <p className="llm-head__sub">{sub}</p>
+    <div className="llm-page">
+      <header className="llm-page-header">
+        <div className="llm-page-header__main">
+          <h1 className="llm-page-header__title">{title}</h1>
+          <p className="llm-page-header__sub">{sub}</p>
+        </div>
+        <Link to={LLM_PORTAL_PATH} className="llm-backlink">
+          <ArrowLeft size={15} aria-hidden /> Back to overview
+        </Link>
       </header>
-      <div className="glass llm-empty">
-        <Icon aria-hidden />
-        <strong>{empty}</strong>
-        <p className="dim">This part of the LLM portal is coming soon. Meanwhile, browse the marketplace and try models in the Playground.</p>
-        <LinkButton to={LLM_PORTAL_PATH} size="sm" variant="glass">
-          Open the marketplace
-        </LinkButton>
-      </div>
-    </>
+
+      <section className="llm-panel llm-page-card" aria-labelledby="llm-planned-title">
+        <header className="llm-page-card__head">
+          <div>
+            <h2 id="llm-planned-title" className="llm-page-card__title">
+              <Icon size={17} aria-hidden /> {title}
+            </h2>
+            <p className="llm-page-card__sub">{sub}</p>
+          </div>
+          <span className="llm-pill">Coming soon</span>
+        </header>
+
+        <div className="llm-empty llm-empty--inline">
+          <Icon aria-hidden />
+          <strong>{empty}</strong>
+          <p className="dim">
+            This part of the LLM portal is coming soon. Meanwhile, browse the marketplace and try models in the Playground.
+          </p>
+          <LinkButton to={LLM_PORTAL_PATH} size="sm" arrow className="llm-panel__cta">
+            Open the marketplace
+          </LinkButton>
+        </div>
+      </section>
+    </div>
   )
 }

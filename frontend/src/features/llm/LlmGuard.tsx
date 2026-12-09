@@ -15,7 +15,7 @@ export function LlmGuard({ children }: { children: ReactNode }) {
     let active = true
 
     const evaluate = async () => {
-      // An explicit sign-out already redirects to /login once it finishes; do not race it with a second redirect.
+      // An explicit sign-out already redirects to / once it finishes; do not race it with a second redirect.
       if (authStore.isSigningOutRedirect?.()) {
         if (active) setState('checking')
         return

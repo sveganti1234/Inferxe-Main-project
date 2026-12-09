@@ -20,7 +20,7 @@ export function CustomerGuard({ children }: CustomerGuardProps) {
 
     const evaluate = async () => {
       // Explicit sign-out via performSignOut() already calls window.location.replace('/login') once it finishes.
-      // Avoid triggering a simultaneous React Router <Navigate to="/login"> that would mount and reload /login twice.
+      // Avoid racing an in-flight sign-out redirect (home) with a simultaneous React Router navigate.
       if (authStore.isSigningOutRedirect?.()) {
         if (active) setAuthState('checking')
         return
