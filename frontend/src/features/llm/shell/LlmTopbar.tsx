@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import type { ConsoleTheme } from '../../customer/shell/useConsoleTheme'
 import { LLM_NAV } from '../navigation'
-import { LLM_PATHS, LLM_PORTAL_PATH } from '../paths'
+import { LLM_PATHS } from '../paths'
 
 const MENU_MOTION = {
   initial: { opacity: 0, scale: 0.96, y: -6 },
@@ -25,10 +25,10 @@ const MENU_MOTION = {
   exit: { opacity: 0, scale: 0.97, y: -4, transition: { duration: 0.12, ease: [0.4, 0, 1, 1] } },
 } as const
 
-const GROUP_LABELS = ['Browse', 'Train', 'Workspace', 'Account'] as const
+const GROUP_LABELS = ['Browse', 'Account'] as const
 
 const QUICK_ACTIONS = [
-  { to: LLM_PORTAL_PATH, label: 'Open the marketplace', hint: 'Browse models on this portal', icon: ShoppingBag },
+  { to: LLM_PATHS.models, label: 'Browse models', hint: 'Browse models on this portal', icon: ShoppingBag },
   { to: LLM_PATHS.playground, label: 'Open the playground', hint: 'Chat with Auto or a pinned model', icon: FlaskConical },
   { to: LLM_PATHS.settings, label: 'Open settings & account', hint: 'Profile, password and security', icon: Settings2 },
 ] as const

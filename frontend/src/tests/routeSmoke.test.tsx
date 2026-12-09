@@ -113,7 +113,7 @@ describe('lazy routes resolve inside their shells', () => {
     storeSession('customer')
     const ok = await renderApp('/llm', () => Boolean(host.querySelector('.llm-app')) && text().includes('LLM Portal'))
     expect(ok, '/llm: portal shell not rendered').toBe(true)
-    expect(host.querySelector('.llm-main h1')?.textContent).toBe('Marketplace')
+    expect(host.querySelector('.llm-main h1')?.textContent).toBe('Overview')
     expect(host.querySelector('.llm-topbar')).not.toBeNull()
     expect(host.querySelector('.llm-search')).not.toBeNull()
     expect(host.querySelector('.cx-app')).toBeNull() // not the customer console
@@ -121,13 +121,15 @@ describe('lazy routes resolve inside their shells', () => {
   })
 
   it.each([
-    ['/llm/playground', 'Playground'],
-    ['/llm/fine-tuning', 'Fine Tuning'],
     ['/llm/models', 'Models'],
-    ['/llm/deployments', 'Deployments'],
-    ['/llm/secrets', 'Secrets'],
-    ['/llm/settings', 'Settings'],
-    ['/llm/audit-logs', 'Audit Logs'],
+    ['/llm/playground', 'Playground'],
+    ['/llm/routing', 'Routing'],
+    ['/llm/api-keys', 'API Keys'],
+    ['/llm/usage', 'Usage & Analytics'],
+    ['/llm/billing', 'Billing'],
+    ['/llm/docs', 'Documentation'],
+    ['/llm/settings', 'User Profile & Organization'],
+    ['/llm/support', 'Support'],
   ])('LLM portal page %s', async (path, heading) => {
     storeSession('customer')
     const ok = await renderApp(path, () => host.querySelector('.llm-main h1')?.textContent === heading)

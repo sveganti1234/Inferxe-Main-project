@@ -1,4 +1,16 @@
-import { Box, FlaskConical, KeyRound, Rocket, ScrollText, Settings, ShoppingBag, SlidersVertical, type LucideIcon } from 'lucide-react'
+import {
+  BookOpen,
+  Box,
+  ChartColumn,
+  FlaskConical,
+  KeyRound,
+  LayoutDashboard,
+  LifeBuoy,
+  Settings,
+  Wallet,
+  Waypoints,
+  type LucideIcon,
+} from 'lucide-react'
 import { LLM_PATHS, LLM_PORTAL_PATH } from './paths'
 
 export interface LlmNavItem {
@@ -12,17 +24,17 @@ export interface LlmNavItem {
 /** The portal's pages, in sidebar groups (a divider between groups). Add a page here and in LlmPortalApp.tsx. */
 export const LLM_NAV: LlmNavItem[][] = [
   [
-    { to: LLM_PORTAL_PATH, label: 'Marketplace', icon: ShoppingBag, end: true },
-    { to: LLM_PATHS.playground, label: 'Playground', icon: FlaskConical },
-  ],
-  [{ to: LLM_PATHS.fineTuning, label: 'Fine Tuning', icon: SlidersVertical }],
-  [
+    { to: LLM_PORTAL_PATH, label: 'Overview', icon: LayoutDashboard, end: true },
     { to: LLM_PATHS.models, label: 'Models', icon: Box },
-    { to: LLM_PATHS.deployments, label: 'Deployments', icon: Rocket },
-    { to: LLM_PATHS.secrets, label: 'Secrets', icon: KeyRound },
+    { to: LLM_PATHS.playground, label: 'Playground', icon: FlaskConical },
+    { to: LLM_PATHS.routing, label: 'Routing', icon: Waypoints },
+    { to: LLM_PATHS.apiKeys, label: 'API Keys', icon: KeyRound },
+    { to: LLM_PATHS.usage, label: 'Usage & Analytics', icon: ChartColumn },
+    { to: LLM_PATHS.billing, label: 'Billing', icon: Wallet },
+    { to: LLM_PATHS.docs, label: 'Documentation', icon: BookOpen },
   ],
   [
     { to: LLM_PATHS.settings, label: 'Settings & Account', icon: Settings },
-    { to: LLM_PATHS.auditLogs, label: 'Audit Logs', icon: ScrollText },
+    { to: LLM_PATHS.support, label: 'Support', icon: LifeBuoy },
   ],
 ]

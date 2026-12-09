@@ -3,15 +3,17 @@
  * without pulling the portal into their bundles.
  */
 export const LLM_PORTAL_PATH = '/llm'
-/** The portal index (/llm) is the model marketplace; the other pages live under it. */
+/** The portal index (/llm) is the overview; the other pages live under it. */
 export const LLM_PATHS = {
-  playground: `${LLM_PORTAL_PATH}/playground`,
-  fineTuning: `${LLM_PORTAL_PATH}/fine-tuning`,
   models: `${LLM_PORTAL_PATH}/models`,
-  deployments: `${LLM_PORTAL_PATH}/deployments`,
-  secrets: `${LLM_PORTAL_PATH}/secrets`,
+  playground: `${LLM_PORTAL_PATH}/playground`,
+  routing: `${LLM_PORTAL_PATH}/routing`,
+  apiKeys: `${LLM_PORTAL_PATH}/api-keys`,
+  usage: `${LLM_PORTAL_PATH}/usage`,
+  billing: `${LLM_PORTAL_PATH}/billing`,
+  docs: `${LLM_PORTAL_PATH}/docs`,
   settings: `${LLM_PORTAL_PATH}/settings`,
-  auditLogs: `${LLM_PORTAL_PATH}/audit-logs`,
+  support: `${LLM_PORTAL_PATH}/support`,
 } as const
 
 /** The sign-in screen that returns the visitor to the LLM portal afterwards. */

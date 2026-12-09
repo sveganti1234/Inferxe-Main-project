@@ -17,7 +17,7 @@ export default function ChatPage() {
             <p className="llm-page-header__sub">
               Every message goes to <code>{model}</code>.{' '}
               <Link to={LLM_PATHS.playground}>Switch to automatic routing</Link> or{' '}
-              <Link to={LLM_PORTAL_PATH}>pick another model</Link>.
+              <Link to={LLM_PATHS.models}>pick another model</Link>.
             </p>
           ) : (
             <p className="llm-page-header__sub">
