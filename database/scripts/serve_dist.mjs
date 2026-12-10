@@ -5,7 +5,8 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 
-const [distDir, port, gatewayPort] = process.argv.slice(2)
+const [distArg, port, gatewayPort] = process.argv.slice(2)
+const distDir = path.resolve(distArg) // absolute, so the path-safety check below compares like with like
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.json': 'application/json', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.webp': 'image/webp' }
 

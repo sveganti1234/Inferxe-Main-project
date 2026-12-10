@@ -368,6 +368,8 @@ export interface StorageUsage {
   available_bytes: number
   total_files: number
   quota_percent: number
+  /** Largest single upload the server accepts (50 MB in development, 500 MB in production). */
+  max_upload_bytes?: number
 }
 
 export interface StorageListingResponse {

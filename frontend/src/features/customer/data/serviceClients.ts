@@ -415,7 +415,7 @@ export async function uploadStorageFileViaSignedUrl(folderPath: string, file: Fi
   }
   if (!stored.ok) {
     throw stored.status === 413
-      ? new CustomerApiError('bad_request', 'File exceeds the 500 MB upload limit.', 413)
+      ? new CustomerApiError('bad_request', 'File exceeds the storage upload size limit.', 413)
       : new CustomerApiError(kindForStatus(stored.status), 'Upload to storage failed. Please try again.', stored.status)
   }
 

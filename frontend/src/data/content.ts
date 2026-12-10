@@ -39,6 +39,14 @@ import {
   Bot,
   ScanSearch,
   Route,
+  Send,
+  UserRound,
+  Users,
+  FolderLock,
+  LockKeyhole,
+  Compass,
+  Search,
+  RotateCcw,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -367,21 +375,102 @@ export const STACK: { cat: string; tech: string; role: string }[] = [
 ]
 
 /* ── Security, trust, risk (DPR §6.7, §11) ────────────── */
-export const SECURITY_CONTROLS: { icon: LucideIcon; title: string; body: string }[] = [
-  { icon: KeyRound, title: 'Managed secrets', body: 'Provider credentials and deployment secrets never live in source code — environment variables or secret management, with rotation.' },
-  { icon: Fingerprint, title: 'Managed identity', body: 'Customer sign-in uses AWS Cognito; administrator sign-in is verified server-side by the Inferxe auth service.' },
-  { icon: Network, title: 'Isolated inference endpoints', body: 'vLLM is never exposed as a public unauthenticated service — the backend is the controlled interface to the model.' },
-  { icon: Gauge, title: 'Rate limits & quotas', body: 'Request limits protect both the platform and GPU spend from abuse or accidental spikes.' },
-  { icon: ScanSearch, title: 'Input validation', body: 'Request size and parameters are validated before anything is forwarded to a model.' },
-  { icon: FileSearch, title: 'Audit trail', body: 'Provisioning, lifecycle, security and operational events recorded for traceability.' },
+/* ── Security & trust page ──
+   Every statement below was checked against the platform code (2 Dec 2026). `status` says where each stands:
+   'live'    in place in the platform;
+   'partial' in place for part of what the card describes (the card says which part);
+   'rollout' built, and switched on by a pending database update (see docs/MIGRATION_EXECUTION_PLAN.md).
+   Keep claims to what is verified: no certification, encryption-at-rest or retention guarantee is made. */
+export type SecurityStatus = 'live' | 'partial' | 'rollout'
+export const SECURITY_STATUS_LABEL: Record<SecurityStatus, string> = {
+  live: 'In place',
+  partial: 'Partial',
+  rollout: 'Rolling out',
+}
+
+export const SECURITY_CONTROLS: { icon: LucideIcon; title: string; body: string; detail: string; status: SecurityStatus }[] = [
+  { icon: KeyRound, title: 'Managed secrets', status: 'live', detail: 'Secrets set per environment, never committed',
+    body: 'Service keys and database credentials live in the hosting platform’s secret settings, never in source code. The website build refuses to bundle server keys.' },
+  { icon: Fingerprint, title: 'Managed identity', status: 'live', detail: 'Customer · admin · super admin',
+    body: 'Customers sign in with AWS Cognito, and every request’s token is checked for signature, issuer, audience and expiry. Administrator sessions are checked against the database each time and can be revoked at once.' },
+  { icon: Network, title: 'Isolated inference endpoints', status: 'live', detail: 'One public gateway; internal services stay private',
+    body: 'Model and GPU-health services listen only inside the server. A single public gateway is the way in, and inference calls need an Inferxe API key.' },
+  { icon: Gauge, title: 'Rate limits & quotas', status: 'live', detail: '20 sign-ins/min · 120 inference/min · 10 GB storage',
+    body: 'Requests are limited per API key and per network address, so a burst or a forged token cannot exhaust the platform. Storage has a per-customer quota enforced on the server.' },
+  { icon: ScanSearch, title: 'Input validation', status: 'live', detail: 'Schemas · file types · safe paths · size caps',
+    body: 'Size, type and format are checked before a request reaches a model or the database. Uploaded knowledge documents are screened for prompt-injection text and refused if they contain it.' },
+  { icon: FileSearch, title: 'Audit trail', status: 'partial', detail: 'Who · what · when · from which address',
+    body: 'Administrator sign-ins, failed and blocked attempts, account changes, key revocations and blocked role violations are recorded. Broader operational logging is planned.' },
 ]
 
-export const PRIVACY_POINTS = [
-  'Store only the minimum necessary user-query information.',
-  'Define logging and retention rules for assistant requests.',
-  'Encrypt data and apply access control to prompts and responses.',
-  'Define deletion rules — avoid unnecessary prompt/response storage.',
-  'Region-aware controls and compliance assessment for data residency.',
+export const PRIVACY_CARDS: { icon: LucideIcon; title: string; body: string; status: SecurityStatus }[] = [
+  { icon: UserRound, title: 'Your data stays yours', status: 'live',
+    body: 'Every customer query is scoped to the identity in your verified sign-in, never to an ID sent by the browser. Database tables have row-level security, and browsers cannot query them directly.' },
+  { icon: Users, title: 'Organization-level access', status: 'rollout',
+    body: 'Knowledge documents are either public or limited to one organization, and the assistant only searches public documents and those of your verified organization. Organization document listings switch on with a pending database update.' },
+  { icon: FolderLock, title: 'Secure files and storage', status: 'partial',
+    body: 'Files sit under your own storage path, and download links expire within five minutes. Measuring large uploads in storage itself, instead of trusting the browser, switches on with a pending database update.' },
+  { icon: LockKeyhole, title: 'Protected in transit', status: 'live',
+    body: 'The website and API are served over HTTPS, and database connections require TLS. Browsers also get headers that block framing and content-type sniffing.' },
+]
+
+export const PRIVACY_PENDING = [
+  'Retention and deletion rules for prompts and responses.',
+  'Encryption at rest relies on our hosting providers’ defaults and has not been independently assessed.',
+  'Region-aware data residency and a compliance assessment are on the roadmap. No certification is claimed.',
+]
+
+/** NIST Cybersecurity Framework 2.0 functions, used as a reference structure only (no certification). */
+export const CSF_FUNCTIONS: { icon: LucideIcon; name: string; body: string; evidence: string; risks: string[] }[] = [
+  { icon: Compass, name: 'Govern', risks: ['R-14', 'R-09'], body: 'Every identified risk has an owner, a likelihood, an impact and a mitigation.', evidence: '15 risks scored' },
+  { icon: Search, name: 'Identify', risks: ['R-12', 'R-10'], body: 'Data flows, services and the database schema are documented and rebuilt from versioned migrations.', evidence: 'Schema reference' },
+  { icon: ShieldCheck, name: 'Protect', risks: ['R-04', 'R-11'], body: 'Verified sign-in, role checks, row-level security, rate limits and input validation.', evidence: 'Six layers above' },
+  { icon: Radar, name: 'Detect', risks: ['R-10', 'R-05'], body: 'Security events are recorded, and health checks watch the gateway, services and GPUs.', evidence: 'Audit + health checks' },
+  { icon: Zap, name: 'Respond', risks: ['R-11', 'R-03'], body: 'Sessions and API keys can be revoked at once; suspended accounts lose access on their next request.', evidence: 'Instant revocation' },
+  { icon: RotateCcw, name: 'Recover', risks: ['R-13', 'R-02'], body: 'Each database change ships with a rollback step and is rehearsed on a disposable copy first.', evidence: 'Recovery checklist' },
+]
+
+export const ACCESS_ROLES: { role: string; body: string }[] = [
+  { role: 'Customer', body: 'Their own workspace, files, keys, wallet and deployments. Every query is filtered to their verified identity.' },
+  { role: 'Admin', body: 'Operates the platform: customers, GPU health and notifications. Cannot manage other administrators.' },
+  { role: 'Super admin', body: 'Manages administrator accounts, keys and audit logs. Roles come from the database, never from token claims.' },
+]
+
+export const ACCESS_CONTROLS: { title: string; body: string; status: SecurityStatus; tags?: string[] }[] = [
+  { title: 'API-key scopes', status: 'rollout', tags: ['inference', 'volumes:read', 'volumes:write'],
+    body: 'Keys are stored as SHA-256 hashes and shown once, when created. Per-key scopes switch on with a pending database update; until then every key is limited to inference.' },
+  { title: 'Session security', status: 'live',
+    body: 'Administrator sessions live in an HttpOnly, Secure, SameSite cookie that page scripts cannot read. Changes made with it need an extra header, and signing out revokes the session on the server.' },
+  { title: 'Organization boundaries', status: 'rollout',
+    body: 'Organization documents are visible only to that organization’s members, and the organization is resolved on the server, never taken from the request.' },
+]
+
+/** The stages an inference request passes through, in order. Each point is checked against backend/inference. */
+export const REQUEST_FLOW: { icon: LucideIcon; title: string; summary: string; points: string[] }[] = [
+  { icon: Fingerprint, title: 'Authentication', summary: 'Verify the caller and session.',
+    points: ['Inferxe API key checked against its stored hash', 'Sign-in tokens checked for signature, issuer, audience and expiry', 'Suspended accounts refused'] },
+  { icon: ScanSearch, title: 'Validation', summary: 'Check the request before anything runs.',
+    points: ['Prompt must be non-empty text within size limits', 'Model and settings checked before any provider call', 'Uploaded documents screened for prompt-injection text'] },
+  { icon: Route, title: 'Routing', summary: 'One controlled gateway.',
+    points: ['A single public gateway; internal services stay private', 'Rate limits per key and per address', 'Limited concurrent slots; overflow is asked to retry'] },
+  { icon: Cpu, title: 'Inference', summary: 'Run on the selected provider.',
+    points: ['Called server to server, never from the browser', 'The provider key stays on the server', 'The provider receives the prompt and generation settings'] },
+  { icon: Send, title: 'Response', summary: 'Return the result through Inferxe.',
+    points: ['Provider replies checked; malformed ones are refused', 'Usage recorded as model, tokens, latency and cost, without the prompt text', 'Returned to you over HTTPS'] },
+]
+
+/** Platform areas and the roles that reach them, as enforced today (ACCESS_ROLES describes the same split). */
+export type AccessRole = 'customer' | 'admin' | 'superadmin'
+export const ACCESS_AREAS: { console: string; area: string; roles: AccessRole[] }[] = [
+  { console: 'Customer console', area: 'Own workspace & deployments', roles: ['customer'] },
+  { console: 'Customer console', area: 'Own files & storage', roles: ['customer'] },
+  { console: 'Customer console', area: 'Own API keys', roles: ['customer'] },
+  { console: 'Customer console', area: 'Own wallet', roles: ['customer'] },
+  { console: 'Admin console', area: 'Customers', roles: ['admin', 'superadmin'] },
+  { console: 'Admin console', area: 'GPU health', roles: ['admin', 'superadmin'] },
+  { console: 'Admin console', area: 'Notifications', roles: ['admin', 'superadmin'] },
+  { console: 'Admin console', area: 'Administrator accounts', roles: ['superadmin'] },
+  { console: 'Admin console', area: 'Audit logs', roles: ['superadmin'] },
 ]
 
 export interface Risk {

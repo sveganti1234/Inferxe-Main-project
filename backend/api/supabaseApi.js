@@ -7,6 +7,7 @@ import {
 import { authenticateCognitoRequest, readCustomerJsonBody, sendCustomerJson } from '../auth/customerAuth.js'
 import { extractAdminTokenFromRequest, verifyAdminSession, verifyAdminToken } from '../auth/adminAuth.js'
 import { getSupabaseAdminClient } from '../lib/supabase.js'
+import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
 
@@ -447,7 +448,19 @@ async function getInferenceRequestStats(supabase) {
 }
 
 const DEFAULT_STORAGE_QUOTA_BYTES = 10 * 1024 * 1024 * 1024 // 10 GB
-const MAX_SINGLE_UPLOAD_BYTES = 500 * 1024 * 1024 // 500 MB
+const PRODUCTION_MAX_UPLOAD_BYTES = 500 * 1024 * 1024 // 500 MB (unchanged)
+const DEVELOPMENT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024 // 50 MB: the development Supabase project's Free-plan upload limit
+
+/** Largest single upload. Development (INFERXE_ENV=development or INFERXE_DEVELOPMENT_SUPABASE_REF set, the same
+ * test as the production guard) gets 50 MB; everything else, including production (render.yaml), keeps 500 MB.
+ * Read per request so it follows the environment the server was started with. */
+export function maxSingleUploadBytes(env = process.env) {
+  return isProductionGuardActive(env) ? DEVELOPMENT_MAX_UPLOAD_BYTES : PRODUCTION_MAX_UPLOAD_BYTES
+}
+
+function uploadLimitError(limit) {
+  return `File size exceeds the maximum upload limit of ${Math.round(limit / (1024 * 1024))} MB.`
+}
 
 function sanitizeStorageFileName(rawName) {
   if (typeof rawName !== 'string') return ''
@@ -495,6 +508,7 @@ async function calculateCustomerStorageUsage(supabase, userId) {
     available_bytes: availableBytes,
     total_files: totalFiles,
     quota_percent: quotaPercent,
+    max_upload_bytes: maxSingleUploadBytes(), // the browser shows and pre-checks this; the server enforces it
   }
 }
 
@@ -1263,8 +1277,9 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         return sendJson(res, 400, { ok: false, error: 'File content must be provided in content or content_base64.' })
       }
 
-      if (buffer.length > MAX_SINGLE_UPLOAD_BYTES) {
-        return sendJson(res, 400, { ok: false, error: 'File size exceeds maximum upload limit of 500 MB.' })
+      const maxUpload = maxSingleUploadBytes()
+      if (buffer.length > maxUpload) {
+        return sendJson(res, 400, { ok: false, error: uploadLimitError(maxUpload) })
       }
 
       return await withCustomerStorageLock(claims.sub, async () => {
@@ -1348,8 +1363,9 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         await storage.remove([storagePath]).catch(() => {})
         return sendJson(res, status, { ok: false, error })
       }
-      if (sizeBytes > MAX_SINGLE_UPLOAD_BYTES) {
-        return discard(413, 'File size exceeds maximum upload limit of 500 MB.')
+      const maxUpload = maxSingleUploadBytes()
+      if (sizeBytes > maxUpload) {
+        return discard(413, uploadLimitError(maxUpload))
       }
       // Measured from storage, so it already includes this object and anything uploaded but never registered.
       if ((await trustedStorageUsedBytes(supabase, claims.sub)) > DEFAULT_STORAGE_QUOTA_BYTES) {
@@ -1527,8 +1543,9 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         if (!Number.isSafeInteger(declared) || declared <= 0) {
           return sendJson(res, 400, { ok: false, error: 'size_bytes (the file size in bytes) is required for uploads.' })
         }
-        if (declared > MAX_SINGLE_UPLOAD_BYTES) {
-          return sendJson(res, 413, { ok: false, error: 'File size exceeds maximum upload limit of 500 MB.' })
+        const maxUpload = maxSingleUploadBytes()
+        if (declared > maxUpload) {
+          return sendJson(res, 413, { ok: false, error: uploadLimitError(maxUpload) })
         }
         if ((await trustedStorageUsedBytes(supabase, claims.sub)) + declared > DEFAULT_STORAGE_QUOTA_BYTES) {
           return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })

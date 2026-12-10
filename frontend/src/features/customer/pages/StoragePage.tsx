@@ -59,7 +59,9 @@ import {
 } from './storageBrowser'
 import '../styles/storage.css'
 
-const MAX_UPLOAD_BYTES = 500 * 1024 * 1024 // 500 MB client-side cap (unchanged)
+// Used only until the server reports its limit (usage.max_upload_bytes: 50 MB in development, 500 MB in production);
+// the server enforces the limit either way.
+const FALLBACK_MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 const SEARCH_DEBOUNCE_MS = 300
 
 type UploadPhase = 'idle' | 'reading' | 'uploading' | 'done' | 'error'
@@ -98,6 +100,7 @@ export default function StoragePage() {
   // Data
   const [files, setFiles] = useState<WorkspaceFile[]>([])
   const [usage, setUsage] = useState<StorageUsage | null>(null)
+  const maxUploadBytes = usage?.max_upload_bytes ?? FALLBACK_MAX_UPLOAD_BYTES
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<CustomerApiError | null>(null)
   const requestRef = useRef<AbortController | null>(null)
@@ -222,7 +225,7 @@ export default function StoragePage() {
 
   // ── Upload ──
   const validateFile = (file: File): string | null => {
-    if (file.size > MAX_UPLOAD_BYTES) return 'File exceeds the 500 MB upload limit.'
+    if (file.size > maxUploadBytes) return `File exceeds the ${formatBytes(maxUploadBytes)} upload limit.`
     if (usage && usage.available_bytes < file.size) return 'Not enough available storage quota for this file.'
     return null
   }
@@ -812,7 +815,7 @@ export default function StoragePage() {
                 </span>
                 <strong>{zoneDragging ? 'Drop file to select it' : 'Drag and drop a file, or click to browse'}</strong>
                 <small>
-                  Up to 500 MB per file{usage ? ` · ${formatBytes(usage.available_bytes)} available` : ''}
+                  Up to {formatBytes(maxUploadBytes)} per file{usage ? ` · ${formatBytes(usage.available_bytes)} available` : ''}
                 </small>
               </div>
 

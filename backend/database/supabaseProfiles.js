@@ -1,5 +1,6 @@
 import { isNonLocalEnvironment } from '../lib/supabase.js'
 import { assertExternalTargetAllowed } from '../lib/testSafety.js'
+import { assertRestUrlAllowed } from '../lib/productionGuard.js'
 
 function profileFromCognitoClaims(claims) {
   const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : ''
@@ -46,6 +47,7 @@ export async function upsertCognitoProfile(
   }
 
   const baseUrl = new URL(supabaseUrl)
+  assertRestUrlAllowed(baseUrl.href, 'Supabase profile sync') // always, even with an injected fetch
   // Injected fetch implementations (test doubles) never touch the network; the real fetch is guarded.
   if (fetchImpl === globalThis.fetch) assertExternalTargetAllowed(baseUrl, 'Supabase profile sync')
   if (!['http:', 'https:'].includes(baseUrl.protocol)) {
