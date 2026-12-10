@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
 import { ensureFreshSession } from '../../lib/authStore'
 import { ChatPanel } from '../../features/llm/components/ChatPanel'
 import { trimHistory, type ChatMessage } from '../../features/llm/data/chatClient'
@@ -28,7 +29,11 @@ async function render(model?: string) {
   document.body.appendChild(host)
   await act(async () => {
     root = createRoot(host)
-    root.render(<ChatPanel model={model} />)
+    root.render(
+      <MemoryRouter>
+        <ChatPanel model={model} />
+      </MemoryRouter>,
+    )
   })
   await flush()
 }
@@ -82,7 +87,8 @@ describe('LLM portal chat', () => {
       })
     })
     await render()
-    expect(host.textContent).toContain('org/coder')
+    expect(host.querySelector('.llm-playground')).not.toBeNull()
+    expect(host.textContent).toContain('Try a prompt to get started')
 
     await type('hello')
     await submit()
@@ -137,7 +143,7 @@ describe('LLM portal chat pinned from the marketplace', () => {
       return jsonResponse(200, { reply: 'ok', model: 'org/thinker', route: 'selected', route_label: 'Your pick', provider: 'nvidia', usage: { total_tokens: 1 } })
     })
     await render('org/thinker')
-    expect(host.querySelector('.chat-routes')).toBeNull()
+    expect(host.textContent).toContain('org/thinker')
     await type('hello')
     await submit()
     expect(bodies[0].model).toBe('org/thinker')

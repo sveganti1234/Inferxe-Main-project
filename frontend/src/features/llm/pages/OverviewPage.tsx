@@ -43,11 +43,11 @@ export default function OverviewPage() {
   const hasCredits = wallet.state === 'ready' && wallet.value.balance > 0
 
   return (
-    <>
-      <header className="llm-head llm-head--actions">
-        <div>
-          <h1 className="llm-head__title">Overview</h1>
-          <p className="llm-head__sub">Your inference activity and account summary.</p>
+    <div className="llm-page llm-overview-page">
+      <header className="llm-page-header llm-overview-page__head">
+        <div className="llm-page-header__main">
+          <h1 className="llm-page-header__title">Overview</h1>
+          <p className="llm-page-header__sub">Your inference activity and account summary.</p>
         </div>
         <div className="ov-actions">
           <LinkButton to={LLM_PATHS.apiKeys} size="sm" variant="glass" icon={<KeyRound aria-hidden />}>
@@ -59,7 +59,7 @@ export default function OverviewPage() {
         </div>
       </header>
 
-      <section className="glass ov-card" aria-labelledby="ov-start">
+      <section className="glass ov-card llm-page-card" aria-labelledby="ov-start">
         <h2 id="ov-start" className="ov-card__title">Get started</h2>
         <ol className="ov-steps">
           <Step done={hasCredits} title="Add credits" text="Requests are paid from your prepaid ₹ wallet.">
@@ -115,24 +115,26 @@ export default function OverviewPage() {
         <EmptyStat label="Requests this month" />
       </section>
 
-      <section className="glass ov-card" aria-labelledby="ov-chart">
+      <section className="glass ov-card llm-page-card" aria-labelledby="ov-chart">
         <h2 id="ov-chart" className="ov-card__title">Spend and tokens per day</h2>
         <Empty icon={<ChartColumn aria-hidden />} text="No usage yet. Your daily spend and tokens will appear here." />
       </section>
 
-      <section className="glass ov-card" aria-labelledby="ov-models">
-        <h2 id="ov-models" className="ov-card__title">Top models</h2>
-        <Empty icon={<ListOrdered aria-hidden />} text="No requests yet. Your most-used models, with tokens, cost and latency, will appear here." />
-      </section>
+      <div className="ov-split">
+        <section className="glass ov-card llm-page-card" aria-labelledby="ov-models">
+          <h2 id="ov-models" className="ov-card__title">Top models</h2>
+          <Empty icon={<ListOrdered aria-hidden />} text="No requests yet. Your most-used models, with tokens, cost and latency, will appear here." />
+        </section>
 
-      <section className="glass ov-card" aria-labelledby="ov-recent">
-        <div className="ov-card__head">
-          <h2 id="ov-recent" className="ov-card__title">Recent requests</h2>
-          <Link to={LLM_PATHS.usage}>View all →</Link>
-        </div>
-        <Empty icon={<ScrollText aria-hidden />} text="No requests yet. Each API call will be listed with its model, provider, tokens, cost and status." />
-      </section>
-    </>
+        <section className="glass ov-card llm-page-card" aria-labelledby="ov-recent">
+          <div className="ov-card__head">
+            <h2 id="ov-recent" className="ov-card__title">Recent requests</h2>
+            <Link to={LLM_PATHS.usage}>View all →</Link>
+          </div>
+          <Empty icon={<ScrollText aria-hidden />} text="No requests yet. Each API call will be listed with its model, provider, tokens, cost and status." />
+        </section>
+      </div>
+    </div>
   )
 }
 

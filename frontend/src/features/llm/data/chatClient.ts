@@ -86,15 +86,33 @@ export function trimHistory(messages: ChatMessage[]): ChatMessage[] {
   return kept
 }
 
+export interface ChatSendOptions {
+  /** Pin every reply to this allow-listed model; omit for automatic routing. */
+  model?: string
+  maxTokens?: number
+  temperature?: number
+}
+
 /** Without `model` the server routes each message; with one (from the marketplace) every reply comes from it. */
-export async function sendChat(messages: ChatMessage[], signal?: AbortSignal, model?: string): Promise<ChatReply> {
+export async function sendChat(
+  messages: ChatMessage[],
+  signal?: AbortSignal,
+  options: ChatSendOptions = {},
+): Promise<ChatReply> {
   const headers = await authHeaders()
+  const maxTokens = options.maxTokens
+  const temperature = options.temperature
   let res: Response
   try {
     res = await fetch(ENDPOINT, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...headers },
-      body: JSON.stringify({ messages: trimHistory(messages), ...(model ? { model } : {}) }),
+      body: JSON.stringify({
+        messages: trimHistory(messages),
+        ...(options.model ? { model: options.model } : {}),
+        ...(typeof maxTokens === 'number' ? { max_tokens: maxTokens } : {}),
+        ...(typeof temperature === 'number' ? { temperature } : {}),
+      }),
       signal,
     })
   } catch (err) {
