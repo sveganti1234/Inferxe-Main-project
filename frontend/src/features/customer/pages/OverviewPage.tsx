@@ -49,10 +49,10 @@ const isAnnouncement = (type: string | null | undefined) => /ANNOUNCEMENT|MAINTE
 const isLowWallet = (level: string | null) => !!level && level.toUpperCase() !== 'NORMAL'
 
 const QUICK_ACTIONS = [
-  { id: 'gpus', icon: <Cpu size={18} />, label: 'GPU marketplace', hint: 'Browse listed capacity' },
-  { id: 'models', icon: <Calculator size={18} />, label: 'Compare GPUs', hint: 'Weights, KV cache and fit' },
-  { id: 'api-keys', icon: <KeyRound size={18} />, label: 'API keys', hint: 'Authenticate your requests' },
-  { id: 'billing', icon: <Wallet size={18} />, label: 'Billing & wallet', hint: 'Balance and transactions' },
+  { to: '/dashboard/app/gpus', icon: <Cpu size={18} />, label: 'GPU marketplace', hint: 'Browse listed capacity' },
+  { to: '/llm/models', icon: <Calculator size={18} />, label: 'LLM catalog', hint: 'Weights, KV cache and fit' },
+  { to: '/dashboard/app/api-keys', icon: <KeyRound size={18} />, label: 'API keys', hint: 'Authenticate your requests' },
+  { to: '/dashboard/app/billing', icon: <Wallet size={18} />, label: 'Billing & wallet', hint: 'Balance and transactions' },
 ] as const
 
 export default function OverviewPage() {
@@ -320,7 +320,7 @@ export default function OverviewPage() {
       {/* ── Quick actions ── */}
       <div className="cx-grid cx-grid--4 cx-section">
         {QUICK_ACTIONS.map((a) => (
-          <Link key={a.id} className="cx-plan" to={sectionHref(getSection(a.id))}>
+          <Link key={a.to} className="cx-plan" to={a.to}>
             <span className="cx-plan__icon" aria-hidden="true">{a.icon}</span>
             <span className="cx-plan__text">
               <strong>{a.label}</strong>

@@ -133,8 +133,8 @@ export const FAQ: FaqEntry[] = [
     category: 'Inference & models',
     question: 'Are the models in the LLM catalog available to run?',
     answer:
-      'No. The LLM catalog is a reference catalogue of open-weight model specifications plus a GPU memory estimator. It does not show what Inferxe is serving, and it shows no prices or availability.',
-    links: [{ label: 'LLM catalog', to: 'models' }],
+      'No. The LLM catalog lives in the LLM portal. It is a reference catalogue of open-weight model specifications plus a GPU memory estimator. It does not show what Inferxe is serving, and it shows no prices or availability.',
+    links: [{ label: 'LLM catalog', to: '/llm/models' }],
   },
   {
     id: 'estimator',

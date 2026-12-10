@@ -12,7 +12,6 @@ import {
   Activity,
   BellRing,
   Bookmark,
-  BrainCircuit,
   CreditCard,
   Cpu,
   FlaskConical,
@@ -38,7 +37,6 @@ export type Availability = 'live' | 'reference' | 'simulated' | 'unavailable'
 
 export type SectionId =
   | 'overview'
-  | 'models'
   | 'gpus'
   | 'playground'
   | 'deployments'
@@ -90,17 +88,6 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     description: 'Your account, services and recent activity at a glance.',
     availabilityNote: 'Built from your live workspace data.',
     capabilities: ['Account and organization status', 'Wallet balance and recent activity', 'Inference usage summary from real requests'],
-  },
-  {
-    id: 'models',
-    label: 'LLM Catalog',
-    path: 'models',
-    icon: BrainCircuit,
-    group: 'Compute & AI',
-    availability: 'reference',
-    description: 'Explore open-weight LLMs and estimate the GPU memory they need.',
-    availabilityNote: 'Reference specifications only — not live availability or pricing.',
-    capabilities: ['Searchable reference catalogue of open-weight models', 'VRAM and GPU-fit estimator', 'Side-by-side model comparison'],
   },
   {
     id: 'gpus',

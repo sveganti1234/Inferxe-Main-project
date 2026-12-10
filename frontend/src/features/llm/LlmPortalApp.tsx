@@ -9,7 +9,7 @@ import './styles/llm.css'
 import './styles/chat.css'
 import { LlmShell } from './shell/LlmShell'
 import ChatPage from './pages/ChatPage'
-import MarketplacePage from './pages/MarketplacePage'
+import ModelsPage from './pages/ModelsPage'
 import SettingsPage from './pages/SettingsPage'
 import PlannedPage from './pages/PlannedPage'
 import { LLM_PATHS, LLM_PORTAL_PATH } from './paths'
@@ -25,7 +25,7 @@ export default function LlmPortalApp() {
           index
           element={<PlannedPage title="Overview" icon={LayoutDashboard} sub="Your inference activity and account summary." empty="No inference activity yet." />}
         />
-        <Route path={sub(LLM_PATHS.models)} element={<MarketplacePage />} />
+        <Route path={sub(LLM_PATHS.models)} element={<ModelsPage />} />
         <Route path={sub(LLM_PATHS.playground)} element={<ChatPage />} />
         <Route
           path={sub(LLM_PATHS.routing)}

@@ -562,6 +562,11 @@
   width: 100%;
   padding-left: clamp(20px, 3vw, 36px);
   padding-right: clamp(20px, 3vw, 36px);
+  padding-bottom: 56px;
+}
+.llm-main:has(.llm-models-host) {
+  /* Catalog is tall (cards + estimator + fit table); never clip inside main */
+  overflow: visible;
 }
 .llm-head {
   position: relative;
@@ -902,6 +907,122 @@
   margin: 0;
   color: var(--ink);
   overflow-wrap: anywhere;
+}
+
+/* LLM catalog (Models): full customer catalog chrome inside the LLM portal stage.
+   Nested .cx-app normally locks to 100vh + overflow:hidden (console shell). That clipped
+   the lower cards, estimator and fit table here — grow with content; .llm-scroll scrolls. */
+.llm-app .llm-models-host.cx-app {
+  min-height: 0 !important;
+  height: auto !important;
+  max-height: none !important;
+  padding: 0 !important;
+  overflow: visible !important;
+  background: transparent;
+  color: var(--cx-text);
+  isolation: auto;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.llm-app .llm-models-host.cx-app::before,
+.llm-app .llm-models-host.cx-app::after {
+  content: none;
+  display: none;
+}
+.llm-app .llm-models-host .llm-models-content.cx-content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: none;
+  flex: none;
+  min-height: 0;
+  height: auto;
+  margin: 0;
+  padding: 0 0 56px;
+  overflow: visible;
+  background: transparent;
+}
+/* Keep catalog typography/controls on console tokens (portal !important rules stop at the host) */
+.llm-app .llm-models-host h1,
+.llm-app .llm-models-host .cx-title {
+  color: var(--cx-text) !important;
+}
+.llm-app .llm-models-host .cx-subtitle,
+.llm-app .llm-models-host .cx-muted,
+.llm-app .llm-models-host .cx-footnote {
+  color: var(--cx-text-3) !important;
+}
+.llm-app .llm-models-host .cx-input,
+.llm-app .llm-models-host .cx-select {
+  color: var(--cx-text) !important;
+  background: var(--cx-input-bg) !important;
+  border: 1px solid var(--cx-border-2) !important;
+  box-shadow: none !important;
+}
+.llm-app .llm-models-host .cx-btn--primary {
+  color: var(--cx-accent-ink) !important;
+  background: var(--cx-accent) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+.llm-app .llm-models-host .cx-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* GPU memory estimator: stop cramming 4 controls + long precision pills into one row */
+.llm-app .llm-models-host .llm-calc-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px 20px;
+  align-items: start;
+  margin-bottom: 22px;
+}
+.llm-app .llm-models-host .llm-calc-controls__precision {
+  grid-column: 1 / -1;
+  max-width: 520px;
+}
+.llm-app .llm-models-host .llm-calc-controls .cx-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  max-width: 360px;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  flex-wrap: nowrap;
+}
+.llm-app .llm-models-host .llm-calc-controls .cx-seg__opt {
+  flex: none;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+.llm-app .llm-models-host .llm-calc-controls .cx-field__hint {
+  margin-top: 8px;
+  color: var(--cx-text-3);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+.llm-app .llm-models-host .cx-membar-wrap {
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.llm-app .llm-models-host .cx-fit-summary {
+  margin-top: 4px;
+}
+@media (max-width: 900px) {
+  .llm-app .llm-models-host .llm-calc-controls {
+    grid-template-columns: 1fr;
+  }
+  .llm-app .llm-models-host .llm-calc-controls__precision {
+    max-width: none;
+  }
 }
 
 /* Shared feature page layout (Settings, Marketplace, Playground, planned pages) */

@@ -197,8 +197,8 @@ describe('Shell controls', () => {
     const crumbs = () => [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
     expect(crumbs()).toEqual(['General', 'Overview'])
     act(() => root!.unmount()); root = null; document.body.replaceChildren()
-    await render('/dashboard/app/models')
-    expect(crumbs()).toEqual(['Compute & AI', 'LLM Catalog'])
+    await render('/dashboard/app/gpus')
+    expect(crumbs()).toEqual(['Compute & AI', 'GPU Marketplace'])
     act(() => root!.unmount()); root = null; document.body.replaceChildren()
     await render('/dashboard/app/billing')
     expect(crumbs()).toEqual(['Orders & Billing', 'Billing & Wallet'])
@@ -212,7 +212,7 @@ describe('Shell controls', () => {
     }))
     expect(groups).toEqual([
       { label: 'General', items: ['Overview'] },
-      { label: 'Compute & AI', items: ['LLM Catalog', 'GPU Marketplace', 'Inference Playground', 'Deployments', 'Wishlist', 'Workspace storage'] },
+      { label: 'Compute & AI', items: ['GPU Marketplace', 'Inference Playground', 'Deployments', 'Wishlist', 'Workspace storage'] },
       { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Usage & Analytics', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
       { label: 'Developer & Support', items: ['API Keys', 'SSH Keys & Notebooks', 'Notifications', 'Chatbot & Help'] },
       { label: 'Settings', items: ['Profile & Settings', 'Workspace Settings'] },
@@ -240,10 +240,10 @@ describe('Shell controls', () => {
     expect(compute.getAttribute('aria-expanded')).toBe('true')
     await click(compute)
     expect(compute.getAttribute('aria-expanded')).toBe('false')
-    expect(document.querySelector('a[href="/dashboard/app/models"]')).toBeNull()
+    expect(document.querySelector('a[href="/dashboard/app/gpus"]')).toBeNull()
     await click(compute)
     expect(compute.getAttribute('aria-expanded')).toBe('true')
-    expect(document.querySelector('a[href="/dashboard/app/models"]')).not.toBeNull()
+    expect(document.querySelector('a[href="/dashboard/app/gpus"]')).not.toBeNull()
 
     // The active link stays highlighted.
     expect(document.querySelector('a[href="/dashboard/app/billing"]')?.getAttribute('aria-current')).toBe('page')

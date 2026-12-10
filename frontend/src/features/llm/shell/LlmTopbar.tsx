@@ -28,7 +28,7 @@ const MENU_MOTION = {
 const GROUP_LABELS = ['Browse', 'Account'] as const
 
 const QUICK_ACTIONS = [
-  { to: LLM_PATHS.models, label: 'Browse models', hint: 'Browse models on this portal', icon: ShoppingBag },
+  { to: LLM_PATHS.models, label: 'Browse models', hint: 'Open-weight catalog and GPU fit estimator', icon: ShoppingBag },
   { to: LLM_PATHS.playground, label: 'Open the playground', hint: 'Chat with Auto or a pinned model', icon: FlaskConical },
   { to: LLM_PATHS.settings, label: 'Open settings & account', hint: 'Profile, password and security', icon: Settings2 },
 ] as const

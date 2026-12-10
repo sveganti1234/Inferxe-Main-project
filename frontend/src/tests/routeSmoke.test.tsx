@@ -116,12 +116,12 @@ describe('lazy routes resolve inside their shells', () => {
     expect(host.querySelector('.llm-main h1')?.textContent).toBe('Overview')
     expect(host.querySelector('.llm-topbar')).not.toBeNull()
     expect(host.querySelector('.llm-search')).not.toBeNull()
-    expect(host.querySelector('.cx-app')).toBeNull() // not the customer console
+    expect(host.querySelector('.cx-layout')).toBeNull() // not the customer console shell
     expect(host.querySelector('.nav')).toBeNull() // not the public site chrome
   })
 
   it.each([
-    ['/llm/models', 'Models'],
+    ['/llm/models', 'LLM catalog'],
     ['/llm/playground', 'Playground'],
     ['/llm/routing', 'Routing'],
     ['/llm/api-keys', 'API Keys'],

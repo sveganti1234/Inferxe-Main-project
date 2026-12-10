@@ -8,6 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { ensureFreshSession, getSession } from '../../lib/authStore'
 import CustomerApp from '../../features/customer/CustomerApp'
+import LlmPortalApp from '../../features/llm/LlmPortalApp'
 import type { CustomerWorkspace } from '../../features/customer/data/types'
 import { emptyWorkspace, jsonResponse, workspaceEnvelope } from './fixtures'
 import { preloadCustomerPages } from './preloadPages'
@@ -122,18 +123,34 @@ async function setValue(el: HTMLInputElement | HTMLTextAreaElement, value: strin
 }
 const pending = () => new Promise<Response>(() => {})
 
-/* ── Models ── */
+async function renderLlm(path: string) {
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  await act(async () => {
+    root = createRoot(host)
+    root.render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/llm/*" element={<LlmPortalApp />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+  })
+  await flush()
+}
+
+/* ── Models (LLM portal catalog) ── */
 describe('Models page', () => {
   it('shows the reference catalogue, clearly labelled, with no prices or availability', async () => {
-    await render('/dashboard/app/models')
+    await renderLlm('/llm/models')
     expect(text()).toMatch(/reference/i)
     expect(document.querySelectorAll('[role="listitem"]').length).toBeGreaterThan(3)
-    expect(pageText()).not.toMatch(/₹|\$\s?\d/)
+    expect(document.querySelector('.llm-main')?.textContent ?? '').not.toMatch(/₹|\$\s?\d/)
     expect(text()).not.toMatch(/roadmap|coming soon/i)
   })
 
   it('searches, shows an empty state, and clears', async () => {
-    await render('/dashboard/app/models')
+    await renderLlm('/llm/models')
     const search = byLabel('Search models') as HTMLInputElement
     await setValue(search, 'zzzz-nothing')
     expect(text()).toContain('No models match your search')
@@ -142,7 +159,7 @@ describe('Models page', () => {
   })
 
   it('compares up to three models and opens the estimator', async () => {
-    await render('/dashboard/app/models')
+    await renderLlm('/llm/models')
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label$="to comparison"]')]
     for (const b of buttons.slice(0, 4)) await click(b)
     expect(document.querySelectorAll('.cx-model button[aria-label$="from comparison"]').length).toBe(3) // 4th is refused
@@ -152,9 +169,9 @@ describe('Models page', () => {
     expect(text()).toContain('Reference GPU configurations')
   })
 
-  it('makes no requests beyond the shell’s own', async () => {
-    await render('/dashboard/app/models')
-    expect(calls().every((c) => c.startsWith('GET /api/customer/workspace') || c.startsWith('GET /api/notifications') || c.startsWith('GET /api/v1/health') || c.startsWith('GET /api/workspace/settings'))).toBe(true)
+  it('makes no network requests for the static catalogue', async () => {
+    await renderLlm('/llm/models')
+    expect(calls()).toEqual([])
   })
 })
 
@@ -444,7 +461,7 @@ describe('Help page and assistant', () => {
   })
 
   it('no longer shows the “being rebuilt” preview for any section', async () => {
-    for (const p of ['models', 'gpus', 'playground', 'deployments', 'help']) {
+    for (const p of ['gpus', 'playground', 'deployments', 'help']) {
       await render(`/dashboard/app/${p}`)
       expect(text()).not.toContain('being rebuilt')
       act(() => root!.unmount())

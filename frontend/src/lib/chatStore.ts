@@ -73,7 +73,7 @@ export const LLM_QUICK_PROMPTS = [
 function isLlmContextPath(pathname: string): boolean {
   return (
     isLlmPortalPath(pathname) ||
-    pathname.startsWith('/dashboard/app/models') ||
+    pathname.startsWith('/llm/models') ||
     pathname.startsWith('/dashboard/app/playground') ||
     pathname.startsWith('/dashboard/app/api-keys') ||
     pathname.startsWith('/dashboard/app/usage') ||
