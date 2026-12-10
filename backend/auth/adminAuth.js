@@ -69,11 +69,15 @@ const TRUSTED_ORIGINS = [
 ]
 
 function getAllowedOrigins() {
+  const vitePort = String(process.env.VITE_DEV_PORT || '').trim()
+  const viteOrigins = vitePort && vitePort !== '5173'
+    ? [`http://localhost:${vitePort}`, `http://127.0.0.1:${vitePort}`]
+    : []
   const extra = (process.env.ADMIN_ALLOWED_ORIGINS || '')
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean)
-  return [...new Set([...TRUSTED_ORIGINS, ...extra])]
+  return [...new Set([...TRUSTED_ORIGINS, ...viteOrigins, ...extra])]
 }
 
 /**

@@ -58,3 +58,42 @@ def test_broken_vector_store_falls_back_instead_of_500(monkeypatch):
     resp = asyncio.run(server.chat_endpoint(server.ChatRequest(message="What is the hourly price of a GPU on Inferxe?")))
     r = resp if isinstance(resp, dict) else resp.dict()
     assert r["grounded"] is False and r["status"] == "static_fallback_unverified"
+
+
+def test_ollama_provider_failure_never_reports_grounded_local_dataset(monkeypatch):
+    """When vector retrieval succeeds but Ollama/LLM generation fails, never pretend it is a grounded AI reply."""
+    import chromadb
+    from chromadb.config import Settings
+
+    client = chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False))
+    col = client.create_collection(name="offline_llm_fail_test", metadata={"hnsw:space": "cosine"})
+    vec = server._local_hash_embed("NVIDIA L4 specifications 24 GB GDDR6")
+    col.add(
+        ids=["l4_1"],
+        embeddings=[vec],
+        documents=["NVIDIA L4 has 24 GB GDDR6 VRAM and 72W TDP."],
+        metadatas=[{
+            "visibility": "public",
+            "organization_id": "",
+            "security_version": 1,
+            "source_file": "dataset_1_nvidia_gpu_hardware_specs.json",
+            "category": "gpu_hardware",
+            "doc_type": "qa",
+            "pricing_type": "none",
+            "title": "NVIDIA L4",
+        }],
+    )
+    monkeypatch.setattr(server, "get_chroma_collection", lambda: col)
+    monkeypatch.setattr(server, "get_query_embedding", lambda q, timeout=10: vec)
+    monkeypatch.setattr(server, "save_chat_history", lambda **k: {"saved": True})
+
+    def _fail_router(**_kwargs):
+        raise server.LlmProviderUnavailableError("Ollama stopped")
+
+    monkeypatch.setattr(server, "route_chat_completion", _fail_router)
+    resp = asyncio.run(server.chat_endpoint(server.ChatRequest(message="What are the specifications of NVIDIA L4?")))
+    r = resp if isinstance(resp, dict) else resp.model_dump()
+    assert r["grounded"] is False
+    assert r["status"] == "llm_unavailable"
+    assert r["sources"] == []
+    assert r["response"] == server.LLM_UNAVAILABLE_MESSAGE

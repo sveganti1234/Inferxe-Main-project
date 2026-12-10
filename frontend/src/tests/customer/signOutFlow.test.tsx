@@ -82,7 +82,7 @@ async function renderApp(path: string) {
 const text = () => host.textContent ?? ''
 
 describe('console sign-out', () => {
-  it('runs the real Cognito sign-out, destroys the stored session and sends the browser to /login', async () => {
+  it('runs the real Cognito sign-out, destroys the stored session and sends the browser home', async () => {
     storeCustomerSession()
     await renderApp('/dashboard/app')
     expect(host.querySelector('.cx-app')).not.toBeNull()
@@ -97,8 +97,8 @@ describe('console sign-out', () => {
     expect(localStorage.getItem(SESSION_KEY)).toBeNull() // application session destroyed
     expect(getSession()).toBeNull()
     expect(replaceSpy).toHaveBeenCalledTimes(1)
-    expect(replaceSpy).toHaveBeenCalledWith('/login') // replace(): the console is not left in history as the current entry
-    expect(text()).not.toContain('Sign in to Inferxe') // guard does not mount /login before window.location.replace('/login') runs
+    expect(replaceSpy).toHaveBeenCalledWith('/') // home: sign-in is only via Get started
+    expect(text()).not.toContain('Sign in to Inferxe') // guard does not mount /login before window.location.replace('/') runs
   })
 
   it('makes the protected console inaccessible afterwards and does not restore a session on its own', async () => {

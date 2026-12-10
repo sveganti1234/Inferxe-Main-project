@@ -80,7 +80,7 @@ export default function Developers() {
             <LinkButton to="/dashboard/app/api-keys" arrow>
               Get API Key
             </LinkButton>
-            <LinkButton to="/dashboard/app/models" variant="glass">
+            <LinkButton to="/llm/models" variant="glass">
               Explore Models
             </LinkButton>
           </div>

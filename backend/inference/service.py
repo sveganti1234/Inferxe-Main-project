@@ -1,4 +1,4 @@
-﻿"""
+"""
 Inference orchestration service.
 Bridges authenticated customer requests to the existing NVIDIA Nemotron provider
 and persists execution telemetry to Supabase (`inference_requests`).
@@ -11,8 +11,9 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, Optional, Tuple
+from typing import Any, FrozenSet, Optional, Tuple
 
+import httpx
 from fastapi import HTTPException, status
 from openai import (
     APIConnectionError,
@@ -29,11 +30,13 @@ from inference.supabase_telemetry import (
     get_telemetry_repository,
     sanitize_diagnostic_text,
 )
+from providers.llm_router import price_usage, resolve_gateway_model
 from providers.nvidia.nvidia_provider import NVIDIAProvider, configured_models
 
 logger = logging.getLogger("inferxe.service")
 
 DEFAULT_MODEL = "nvidia/nemotron-3.5-bolt-e4b"
+DEFAULT_OLLAMA_MODEL = "qwen2.5:1.5b"
 _INTEGER_TOKEN_RE = re.compile(r"^[0-9]+$")
 
 
@@ -42,10 +45,75 @@ def nvidia_key_configured() -> bool:
     return bool(key) and "your-key-here" not in key
 
 
-def demo_inference_enabled() -> bool:
-    """Simulated inference is used only when INFERENCE_DEMO_MODE is on AND no real NVIDIA key is set."""
-    flag = (os.getenv("INFERENCE_DEMO_MODE") or "").strip().lower() in ("1", "true", "yes", "on")
+def inference_ollama_enabled() -> bool:
+    """Local Ollama inference mode when opted in and no NVIDIA API key is configured."""
+    flag = (os.getenv("INFERENCE_OLLAMA_ENABLED") or "").strip().lower() in ("1", "true", "yes", "on")
     return flag and not nvidia_key_configured()
+
+
+def inference_configured_models() -> Tuple[str, FrozenSet[str]]:
+    """Return (default_model, allowed_models) for the active inference backend."""
+    if inference_ollama_enabled():
+        default = (os.getenv("INFERENCE_OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL).strip()
+        extra = {m.strip() for m in (os.getenv("INFERENCE_OLLAMA_ALLOWED_MODELS") or "").split(",") if m.strip()}
+        return default, frozenset({default} | extra)
+    return configured_models()
+
+
+def demo_inference_enabled() -> bool:
+    """Simulated inference is used only when INFERENCE_DEMO_MODE is on AND no real or Ollama provider is active."""
+    flag = (os.getenv("INFERENCE_DEMO_MODE") or "").strip().lower() in ("1", "true", "yes", "on")
+    return flag and not nvidia_key_configured() and not inference_ollama_enabled()
+
+
+class OllamaInferenceProvider:
+    """Local Ollama provider implementing the same .generate() contract as NVIDIAProvider."""
+
+    def __init__(self):
+        self.model = (os.getenv("INFERENCE_OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL).strip()
+        self.base_url = (os.getenv("OLLAMA_BASE_URL") or "http://127.0.0.1:11434").strip().rstrip("/")
+        try:
+            timeout_s = max(5.0, float(os.getenv("INFERENCE_OLLAMA_TIMEOUT_SECONDS") or "60"))
+        except ValueError:
+            timeout_s = 60.0
+        self.client = httpx.Client(timeout=httpx.Timeout(timeout_s, connect=5.0))
+
+    def generate(
+        self,
+        prompt: str,
+        max_tokens: int = 300,
+        temperature: float = 0.2,
+        model: Optional[str] = None,
+    ) -> dict:
+        target_model = (model or self.model).strip()
+        resp = self.client.post(
+            f"{self.base_url}/api/chat",
+            json={
+                "model": target_model,
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+                "keep_alive": "15m",
+                "options": {
+                    "num_predict": max_tokens,
+                    "temperature": temperature,
+                },
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        msg = data.get("message") or {}
+        content = str(msg.get("content") or "").strip()
+        if not content:
+            raise ValueError("Ollama returned an empty response")
+        return {
+            "provider": "ollama",
+            "model": str(data.get("model") or target_model).strip(),
+            "content": content,
+            "usage": {
+                "prompt_tokens": max(0, int(data.get("prompt_eval_count") or 0)),
+                "completion_tokens": max(0, int(data.get("eval_count") or 0)),
+            },
+        }
 
 
 class DemoProvider:
@@ -79,7 +147,7 @@ class InferenceService:
 
     def __init__(
         self,
-        provider: Optional[NVIDIAProvider] = None,
+        provider: Optional[Any] = None,
         telemetry_repo: Optional[SupabaseTelemetryRepository] = None,
     ):
         # Lazy initialization or injected dependencies for testing
@@ -88,11 +156,18 @@ class InferenceService:
         self._init_lock = threading.Lock()
 
     @property
-    def provider(self) -> NVIDIAProvider:
+    def provider(self) -> Any:
         if self._provider is None:
             with self._init_lock:
                 if self._provider is None:
-                    self._provider = DemoProvider() if demo_inference_enabled() else NVIDIAProvider()
+                    if nvidia_key_configured():
+                        self._provider = NVIDIAProvider()
+                    elif inference_ollama_enabled():
+                        self._provider = OllamaInferenceProvider()
+                    elif demo_inference_enabled():
+                        self._provider = DemoProvider()
+                    else:
+                        self._provider = NVIDIAProvider()
         return self._provider
 
     @property
@@ -321,11 +396,27 @@ class InferenceService:
         # Model selection: honour a requested model only if the operator enabled it; unknown models
         # are rejected before any provider call (the provider used to ignore request.model entirely).
         requested_model = (getattr(request, "model", None) or "").strip()
-        default_model, allowed_models = configured_models()
-        if requested_model and requested_model not in allowed_models:
+        default_model, allowed_models = inference_configured_models()
+        active_provider_name = (
+            "ollama"
+            if inference_ollama_enabled()
+            else ("demo" if demo_inference_enabled() else "nvidia")
+        )
+        # "<provider>/<model>" ids (groq/, openrouter/, gemini/, cerebras/) go to that provider's adapter.
+        gateway = resolve_gateway_model(requested_model) if requested_model else None
+        if gateway is not None:
+            gateway_adapter, gateway_upstream_model = gateway
+            active_provider_name = gateway_adapter.provider_id
+            if not gateway_adapter.is_available():
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"Provider '{active_provider_name}' is not enabled on this server.",
+                )
+        elif requested_model and requested_model not in allowed_models:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Unsupported model '{requested_model[:100]}'. Supported models: {', '.join(sorted(allowed_models))}.",
+                detail=f"Unsupported model '{requested_model[:100]}'. Supported models: {', '.join(sorted(allowed_models))}"
+                " (other providers: GET /api/v1/inference/models).",
             )
         model_override = requested_model if requested_model and requested_model != default_model else None
 
@@ -333,7 +424,7 @@ class InferenceService:
         # a 503 with a generic message, not a 422 echoing server config, and no request was attempted,
         # so no telemetry row is written.
         try:
-            provider = self.provider
+            provider = None if gateway is not None else self.provider
         except ValueError as e:
             logger.error("Inference provider is not configured: %s", sanitize_diagnostic_text(e))
             raise HTTPException(
@@ -346,13 +437,24 @@ class InferenceService:
             fallback_model = model_override or self._resolve_model_name(request, provider=provider)
             inference_attempted = True
 
-            # Call existing NVIDIA provider directly
-            result = provider.generate(
-                prompt=validated_prompt,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                **({"model": model_override} if model_override else {}),
-            )
+            if gateway is not None:
+                result = gateway_adapter.chat_complete(
+                    messages=[{"role": "user", "content": validated_prompt}],
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    model=gateway_upstream_model,
+                )
+                # Report and bill under the gateway id the customer chose (upstream ids drop the prefix).
+                if isinstance(result, dict):
+                    result["model"] = requested_model
+            else:
+                # Call existing NVIDIA provider directly
+                result = provider.generate(
+                    prompt=validated_prompt,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    **({"model": model_override} if model_override else {}),
+                )
 
             # Parse & validate provider payload inside exception/telemetry protection
             (
@@ -378,7 +480,7 @@ class InferenceService:
                     request_id=request_id,
                     telemetry_repo=telemetry_repo,
                     api_key=api_key,
-                    provider_name="nvidia",
+                    provider_name=active_provider_name,
                     model=fallback_model,
                     status="failed",
                     prompt_tokens=0,
@@ -402,7 +504,7 @@ class InferenceService:
                     request_id=request_id,
                     telemetry_repo=telemetry_repo,
                     api_key=api_key,
-                    provider_name="nvidia",
+                    provider_name=active_provider_name,
                     model=fallback_model,
                     status="failed",
                     prompt_tokens=0,
@@ -414,9 +516,9 @@ class InferenceService:
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Upstream model rate limit reached. Please try again shortly.",
             )
-        except APITimeoutError as e:
+        except (APITimeoutError, httpx.TimeoutException, TimeoutError) as e:
             logger.error(
-                "NVIDIA upstream timeout (%s): %s",
+                "Upstream inference timeout (%s): %s",
                 type(e).__name__,
                 sanitize_diagnostic_text(e),
             )
@@ -426,7 +528,7 @@ class InferenceService:
                     request_id=request_id,
                     telemetry_repo=telemetry_repo,
                     api_key=api_key,
-                    provider_name="nvidia",
+                    provider_name=active_provider_name,
                     model=fallback_model,
                     status="timeout",
                     prompt_tokens=0,
@@ -436,7 +538,7 @@ class InferenceService:
                 )
             raise HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                detail="Upstream NVIDIA model inference request timed out.",
+                detail="Upstream model inference request timed out.",
             )
         except AuthenticationError:
             logger.critical("NVIDIA provider upstream authentication failed. Verify server NVIDIA_API_KEY.")
@@ -446,7 +548,7 @@ class InferenceService:
                     request_id=request_id,
                     telemetry_repo=telemetry_repo,
                     api_key=api_key,
-                    provider_name="nvidia",
+                    provider_name=active_provider_name,
                     model=fallback_model,
                     status="failed",
                     prompt_tokens=0,
@@ -458,9 +560,9 @@ class InferenceService:
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Inference service provider authentication error.",
             )
-        except (APIConnectionError, APIStatusError) as e:
+        except (APIConnectionError, APIStatusError, httpx.RequestError, httpx.HTTPStatusError, ConnectionError, OSError) as e:
             logger.error(
-                "NVIDIA provider communication error (%s): %s",
+                "Upstream provider communication error (%s): %s",
                 type(e).__name__,
                 sanitize_diagnostic_text(e),
             )
@@ -470,7 +572,7 @@ class InferenceService:
                     request_id=request_id,
                     telemetry_repo=telemetry_repo,
                     api_key=api_key,
-                    provider_name="nvidia",
+                    provider_name=active_provider_name,
                     model=fallback_model,
                     status="failed",
                     prompt_tokens=0,
@@ -496,7 +598,7 @@ class InferenceService:
                         request_id=request_id,
                         telemetry_repo=telemetry_repo,
                         api_key=api_key,
-                        provider_name="nvidia",
+                        provider_name=active_provider_name,
                         model=fallback_model,
                         status="failed",
                         prompt_tokens=0,
@@ -520,7 +622,7 @@ class InferenceService:
                     request_id=request_id,
                     telemetry_repo=telemetry_repo,
                     api_key=api_key,
-                    provider_name="nvidia",
+                    provider_name=active_provider_name,
                     model=fallback_model,
                     status="failed",
                     prompt_tokens=0,
@@ -562,6 +664,8 @@ class InferenceService:
                 completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
             ),
+            latency_ms=latency_ms,
+            cost=price_usage(model_name, prompt_tokens, completion_tokens)["customer_cost"],
         )
 
     def _record_telemetry(
@@ -586,11 +690,20 @@ class InferenceService:
             organization_id = getattr(api_key, "organization_id", None) if api_key is not None else None
             deployment_id = getattr(api_key, "deployment_id", None) if api_key is not None else None
 
+            billing = price_usage(model, prompt_tokens, completion_tokens)
+            # `cost` is the customer price (provider cost + Inferxe commission), INR; provider cost is logged.
             cost = calculate_inference_cost(
                 model_name=model,
                 input_tokens=prompt_tokens,
                 output_tokens=completion_tokens,
+                explicit_cost=billing["customer_cost"],
             )
+            if billing["priced"]:
+                logger.info(
+                    "billing provider=%s model=%s tokens=%d+%d provider_cost_inr=%.8f commission_inr=%.8f customer_cost_inr=%.8f",
+                    provider_name, model, prompt_tokens, completion_tokens,
+                    billing["provider_cost"], billing["commission"], billing["customer_cost"],
+                )
 
             repo.record_inference_request(
                 request_id=request_id,

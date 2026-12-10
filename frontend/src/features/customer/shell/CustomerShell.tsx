@@ -27,13 +27,14 @@ function readRail(): boolean {
   }
 }
 
+/** Sign out and return to the public home page. Sign-in is only offered via Get started. */
 export async function signOutToLogin(): Promise<void> {
   if (typeof authStore.performSignOut === 'function') {
-    await authStore.performSignOut('/login')
+    await authStore.performSignOut('/')
     return
   }
   await authStore.signOutCurrentUser()
-  window.location.replace('/login')
+  window.location.replace('/')
 }
 
 export function CustomerShell() {
@@ -172,7 +173,6 @@ export function CustomerShell() {
       </a>
       <div className={`cx-layout${rail ? ' is-rail' : ''}`}>
         <CustomerSidebar
-          organizationName={profile?.organization?.name ?? null}
           account={profile ? { name: profile.displayName, email: profile.email, initials: profile.initials } : null}
           signals={signals}
           rail={rail}

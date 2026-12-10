@@ -11,12 +11,13 @@ Distinguishes between:
 """
 
 import os
+import subprocess
 import sys
 import json
 import csv
 import re
 import hashlib
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Optional, Tuple
 
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -52,6 +53,55 @@ class DatasetIngester:
             "errors": []
         }
 
+    def _resolve_dataset_file(self, *candidates: str) -> Optional[str]:
+        search_roots = [
+            self.dataset_dir,
+            os.path.join(self.dataset_dir, "hardware"),
+            os.path.join(self.dataset_dir, "pricing"),
+            os.path.join(self.dataset_dir, "models"),
+            os.path.join(self.dataset_dir, "knowledge"),
+            CONFIG_DIR,
+        ]
+        for rel in candidates:
+            for root in search_roots:
+                p = os.path.join(root, rel)
+                if os.path.exists(p):
+                    return p
+        return None
+
+    @staticmethod
+    def _infer_domain_section(cleaned: str, metadata: Dict[str, Any]) -> str:
+        explicit = str(metadata.get("domain_section") or "").strip()
+        if explicit in {"gpu_marketplace", "llm_marketplace", "platform_general"}:
+            return explicit
+        route = str(metadata.get("route") or "").lower()
+        cat = str(metadata.get("category") or "").lower()
+        src = str(metadata.get("source_file") or "").lower()
+        if route.startswith("/llm") or "llm_gateway" in src or cat in {
+            "llm_portal", "llm_gateway", "llm_playground", "inference_api", "inference_engines",
+        }:
+            return "llm_marketplace"
+        if cat in {
+            "authentication", "payment_and_billing", "data_sovereignty", "payments_inr",
+            "wallet_rules", "superadmin_rbac", "platform_architecture", "security_policies",
+            "tenant_isolation", "support_sla", "taxation_invoices", "startup_grants",
+            "website_overview", "website_page", "guardrail_policy", "guardrails_safety",
+        }:
+            return "platform_general"
+        if any(k in cat for k in (
+            "gpu", "pricing", "hardware", "vram", "model_sizing", "llm_sizing",
+            "ssh", "spot", "instance", "console", "interactive_card", "troubleshooting",
+            "competitor", "cluster", "network", "docker", "terminal", "jupyter",
+            "benchmark", "diffusion", "video_audio", "finetuning", "provider",
+        )):
+            return "gpu_marketplace"
+        low = cleaned.lower()
+        if "/llm" in low or "/api/llm/" in low or "llm portal" in low or "llm gateway" in low:
+            return "llm_marketplace"
+        if "gpu" in low or "vram" in low or "h100" in low or "l40s" in low:
+            return "gpu_marketplace"
+        return "platform_general"
+
     def add_chunk(self, content: str, metadata: Dict[str, Any]):
         cleaned = clean_text(content)
         if len(cleaned) < 35:
@@ -63,18 +113,21 @@ class DatasetIngester:
             return
         self.seen_hashes.add(h)
 
-        cat = metadata.get("category", "general")
+        normalized_meta = dict(metadata or {})
+        normalized_meta["domain_section"] = self._infer_domain_section(cleaned, normalized_meta)
+
+        cat = normalized_meta.get("category", "general")
         self.report["category_counts"][cat] = self.report["category_counts"].get(cat, 0) + 1
 
         self.chunks.append({
             "id": f"chunk_{cat}_{len(self.chunks)+1}_{h[:8]}",
             "content": cleaned,
-            "metadata": metadata
+            "metadata": normalized_meta
         })
 
     def process_gpu_hardware_specs(self):
-        filepath = os.path.join(self.dataset_dir, "dataset_1_nvidia_gpu_hardware_specs.json")
-        if not os.path.exists(filepath):
+        filepath = self._resolve_dataset_file("dataset_1_nvidia_gpu_hardware_specs.json")
+        if not filepath:
             return
         
         with open(filepath, "r", encoding="utf-8") as f:
@@ -110,8 +163,8 @@ class DatasetIngester:
         self.report["processed_files"].append("dataset_1_nvidia_gpu_hardware_specs.json")
 
     def process_gpu_cloud_pricing(self):
-        filepath = os.path.join(self.dataset_dir, "dataset_2_gpu_cloud_pricing.json")
-        if not os.path.exists(filepath):
+        filepath = self._resolve_dataset_file("dataset_2_gpu_cloud_pricing.json")
+        if not filepath:
             return
 
         with open(filepath, "r", encoding="utf-8") as f:
@@ -151,38 +204,40 @@ class DatasetIngester:
         self.report["processed_files"].append("dataset_2_gpu_cloud_pricing.json")
 
     def process_model_gpu_compatibility(self):
-        filepath = os.path.join(self.dataset_dir, "dataset_3_llm_model_gpu_compatibility.json")
-        if not os.path.exists(filepath):
+        filepath = self._resolve_dataset_file("dataset_3_llm_model_gpu_compatibility.json")
+        if not filepath:
             return
 
         with open(filepath, "r", encoding="utf-8") as f:
             data = json.load(f)
 
         for item in data:
-            model = item.get("model_name", "LLM")
+            model = item.get("model_id") or item.get("model_name") or "LLM"
+            params_b = item.get("parameters_billion") or item.get("parameter_count") or "N/A"
+            prec = item.get("precision") or item.get("precision_format") or "N/A"
             text = (
                 f"LLM MODEL WORKLOAD & GPU SIZING COMPATIBILITY:\n"
-                f"Model: {model} (Parameters: {item.get('parameter_count', 'N/A')})\n"
-                f"Precision / Quantization: {item.get('precision_format', 'N/A')}\n"
-                f"Weights Memory Required: {item.get('weights_memory_gb', 'N/A')} GB\n"
-                f"KV-Cache Memory Requirement: {item.get('kv_cache_memory_per_token_mb', 'N/A')} MB/token (4K context ~{item.get('kv_cache_memory_4k_context_gb', 'N/A')} GB, 16K context ~{item.get('kv_cache_memory_16k_context_gb', 'N/A')} GB)\n"
-                f"Recommended Single GPU: {item.get('recommended_single_gpu', 'N/A')}\n"
-                f"Recommended Multi-GPU Cluster: {item.get('recommended_multi_gpu_cluster', 'N/A')}\n"
-                f"Minimum VRAM Required: {item.get('min_vram_gb', 'N/A')} GB\n"
-                f"Serving Architecture Notes: {item.get('serving_notes', 'vLLM continuous batching recommended')}"
+                f"Model: {model} (Parameters: {params_b}B)\n"
+                f"Precision / Quantization: {prec}\n"
+                f"Weights Memory Required: {item.get('weights_vram_gb', item.get('weights_memory_gb', 'N/A'))} GB\n"
+                f"KV-Cache Memory Requirement: {item.get('kv_cache_8k_batch1_gb', item.get('kv_cache_memory_per_token_mb', 'N/A'))} GB (8k batch 1)\n"
+                f"Recommended Single GPU: {item.get('recommended_gpu_single_stream', item.get('recommended_single_gpu', 'N/A'))}\n"
+                f"Recommended High Concurrency: {item.get('recommended_gpu_high_concurrency', item.get('recommended_multi_gpu_cluster', 'N/A'))}\n"
+                f"Minimum VRAM Required: {item.get('total_vram_required_gb', item.get('min_vram_gb', 'N/A'))} GB"
             )
             self.add_chunk(text, {
                 "source_file": "dataset_3_llm_model_gpu_compatibility.json",
                 "category": "llm_sizing",
                 "model_name": model,
+                "title": f"Model Sizing: {model}",
                 "doc_type": "model_compatibility",
                 "pricing_type": "none"
             })
         self.report["processed_files"].append("dataset_3_llm_model_gpu_compatibility.json")
 
     def process_inference_benchmarks(self):
-        filepath = os.path.join(self.dataset_dir, "dataset_4_inference_benchmarks_and_token_economics.json")
-        if not os.path.exists(filepath):
+        filepath = self._resolve_dataset_file("dataset_4_inference_benchmarks_and_token_economics.json")
+        if not filepath:
             return
 
         with open(filepath, "r", encoding="utf-8") as f:
@@ -209,8 +264,8 @@ class DatasetIngester:
         self.report["processed_files"].append("dataset_4_inference_benchmarks_and_token_economics.json")
 
     def process_qa_knowledge_base(self):
-        filepath = os.path.join(self.dataset_dir, "dataset_5_chatbot_grounding_qa_knowledge_base.jsonl")
-        if not os.path.exists(filepath):
+        filepath = self._resolve_dataset_file("dataset_5_chatbot_grounding_qa_knowledge_base.jsonl")
+        if not filepath:
             return
 
         with open(filepath, "r", encoding="utf-8") as f:
@@ -236,8 +291,8 @@ class DatasetIngester:
         self.report["processed_files"].append("dataset_5_chatbot_grounding_qa_knowledge_base.jsonl")
 
     def process_inferxe_curated_knowledge(self):
-        filepath = os.path.join(self.dataset_dir, "inferxe_filtered_curated_knowledge.json")
-        if not os.path.exists(filepath):
+        filepath = self._resolve_dataset_file("inferxe_filtered_curated_knowledge.json")
+        if not filepath:
             return
 
         with open(filepath, "r", encoding="utf-8") as f:
@@ -382,8 +437,8 @@ class DatasetIngester:
         self.report["processed_files"].append("inferxe_filtered_curated_knowledge.json")
 
     def process_jarvislabs_instances_and_pricing(self):
-        filepath = os.path.join(self.dataset_dir, "jarvislabs_gpu_instances_and_pricing.json")
-        if not os.path.exists(filepath):
+        filepath = self._resolve_dataset_file("jarvislabs_gpu_instances_and_pricing.json")
+        if not filepath:
             return
 
         with open(filepath, "r", encoding="utf-8") as f:
@@ -423,8 +478,8 @@ class DatasetIngester:
 
     def process_jarvislabs_features_and_faqs(self):
         # 1. products and features
-        p1 = os.path.join(self.dataset_dir, "jarvislabs_products_and_features.json")
-        if os.path.exists(p1):
+        p1 = self._resolve_dataset_file("jarvislabs_products_and_features.json")
+        if p1:
             with open(p1, "r", encoding="utf-8") as f:
                 items = json.load(f)
             for it in items:
@@ -444,8 +499,8 @@ class DatasetIngester:
             self.report["processed_files"].append("jarvislabs_products_and_features.json")
 
         # 2. faqs and recommendations
-        p2 = os.path.join(self.dataset_dir, "jarvislabs_ai_faqs_and_model_recommendations.json")
-        if os.path.exists(p2):
+        p2 = self._resolve_dataset_file("jarvislabs_ai_faqs_and_model_recommendations.json")
+        if p2:
             with open(p2, "r", encoding="utf-8") as f:
                 items = json.load(f)
             for it in items:
@@ -531,8 +586,8 @@ class DatasetIngester:
         self.report["processed_files"].append("extracted_dpr_text.txt")
 
     def process_guardrails_and_policies(self):
-        filepath = os.path.join(self.dataset_dir, "chatbot_guardrail_config.json")
-        if not os.path.exists(filepath):
+        filepath = self._resolve_dataset_file("chatbot_guardrail_config.json")
+        if not filepath:
             return
 
         with open(filepath, "r", encoding="utf-8") as f:
@@ -570,8 +625,168 @@ class DatasetIngester:
         self.process_guardrails_and_policies()
         self.process_inferxe_website_knowledge()
         self.process_5000_customer_qa()
+        self.process_llm_gateway_qa()
+        self.process_frontend_docs_ts()
         self.save()
         self.sync_documents_to_supabase()
+
+    def process_llm_gateway_qa(self):
+        filepath = self._resolve_dataset_file("inferxe_llm_gateway_qa.jsonl")
+        if not filepath:
+            return
+
+        added = 0
+        with open(filepath, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                q = obj.get("question", "").strip()
+                a = obj.get("answer", "").strip()
+                if not (q and a):
+                    continue
+                title = obj.get("title", "Inferxe LLM Portal & Gateway")
+                route = obj.get("route", "/llm")
+                cat = obj.get("category", "llm_gateway")
+                src = obj.get("verified_source", route)
+                text = (
+                    f"INFERXE LLM PORTAL & GATEWAY Q&A ({title}):\n"
+                    f"Route: {route}\n"
+                    f"Question: {q}\n"
+                    f"Answer: {a}\n"
+                    f"Source: {src}"
+                )
+                self.add_chunk(text, {
+                    "source_file": "inferxe_llm_gateway_qa.jsonl",
+                    "category": cat,
+                    "domain_section": obj.get("domain_section", "llm_marketplace"),
+                    "route": route,
+                    "title": title,
+                    "doc_type": "llm_gateway_qa",
+                    "pricing_type": "none",
+                })
+                added += 1
+        print(f"  -> Ingesting {added} LLM Gateway & Portal Q&A chunks from inferxe_llm_gateway_qa.jsonl...")
+        self.report["processed_files"].append("inferxe_llm_gateway_qa.jsonl")
+
+    def process_frontend_docs_ts(self):
+        repo_root = os.path.abspath(os.path.join(BASE_DIR, "../.."))
+        docs_ts = os.path.join(repo_root, "frontend", "src", "data", "docs.ts")
+        if not os.path.exists(docs_ts):
+            return
+
+        docs_url = "file:///" + docs_ts.replace("\\", "/")
+        node_script = (
+            f"import({json.dumps(docs_url)}).then(m => {{"
+            "console.log(JSON.stringify({pages: m.DOC_PAGES || [], groups: m.DOC_GROUPS || []}));"
+            "});"
+        )
+        try:
+            proc = subprocess.run(
+                ["node", "--experimental-strip-types", "--no-warnings", "-e", node_script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+            )
+            if proc.returncode != 0 or not proc.stdout.strip():
+                self.report["errors"].append(f"docs.ts extraction failed: {proc.stderr.strip()}")
+                return
+            payload = json.loads(proc.stdout)
+        except Exception as exc:
+            self.report["errors"].append(f"docs.ts extraction error: {exc}")
+            return
+
+        pages = payload.get("pages", [])
+        groups = payload.get("groups", [])
+        docs_domain_map = {
+            "inference-api": "llm_marketplace",
+            "api-keys": "llm_marketplace",
+            "choosing-a-gpu": "gpu_marketplace",
+            "ssh-keys": "gpu_marketplace",
+            "quick-start": "platform_general",
+            "console-overview": "platform_general",
+            "billing": "platform_general",
+            "faq": "platform_general",
+            "support": "platform_general",
+        }
+
+        added = 0
+        for page in pages:
+            slug = page.get("slug", "")
+            page_title = page.get("title", slug)
+            lead = page.get("lead", "")
+            route = f"/docs#{slug}" if slug else "/docs"
+            domain_section = docs_domain_map.get(slug, "platform_general")
+            for sec in page.get("sections", []):
+                sec_title = sec.get("title", "")
+                lines = [
+                    f"INFERXE DOCUMENTATION ({page_title} — {sec_title}):",
+                    f"Route: {route}",
+                    f"Overview: {lead}",
+                ]
+                for blk in sec.get("blocks", []):
+                    if isinstance(blk, dict):
+                        if "p" in blk:
+                            lines.append(blk["p"])
+                        elif "note" in blk:
+                            lines.append(f"Note: {blk['note']}")
+                        elif "list" in blk and isinstance(blk["list"], list):
+                            for li in blk["list"]:
+                                lines.append(f"- {li}")
+                        elif "code" in blk:
+                            lang = blk.get("lang", "")
+                            title_prefix = f" ({blk['title']})" if blk.get("title") else ""
+                            lines.append(f"Code Example{title_prefix} [{lang}]:\n{blk['code']}")
+                        elif "table" in blk and isinstance(blk["table"], dict):
+                            head = " | ".join(blk["table"].get("head", []))
+                            rows = [" | ".join(r) for r in blk["table"].get("rows", [])]
+                            if head:
+                                lines.append(f"Table: {head}")
+                            lines.extend(rows)
+                content = "\n".join(lines)
+                self.add_chunk(content, {
+                    "source_file": "frontend/src/data/docs.ts",
+                    "category": f"docs_{slug or 'general'}",
+                    "domain_section": domain_section,
+                    "page": page_title,
+                    "route": route,
+                    "title": f"Docs: {page_title} — {sec_title}",
+                    "doc_type": "official_docs",
+                    "pricing_type": "none",
+                })
+                added += 1
+
+        soon_items = []
+        for grp in groups:
+            for it in grp.get("items", []):
+                if it.get("soon"):
+                    soon_items.append(f"{it.get('title', '')} (/docs#{it.get('slug', '')})")
+        if soon_items:
+            soon_text = (
+                "INFERXE DOCUMENTATION ROADMAP & UNAVAILABLE SECTIONS:\n"
+                "Route: /docs\n"
+                "The following documentation guides are explicitly marked 'Soon' (greyed out, no page implemented yet — do NOT describe them as currently available): "
+                + ", ".join(soon_items)
+                + "."
+            )
+            self.add_chunk(soon_text, {
+                "source_file": "frontend/src/data/docs.ts",
+                "category": "docs_availability",
+                "domain_section": "platform_general",
+                "route": "/docs",
+                "title": "Docs: Feature Availability & Soon Badges",
+                "doc_type": "official_docs",
+                "pricing_type": "none",
+            })
+            added += 1
+
+        print(f"  -> Ingesting {added} documentation chunks from frontend/src/data/docs.ts...")
+        self.report["processed_files"].append("frontend/src/data/docs.ts")
 
     def process_5000_customer_qa(self):
         candidate_paths = [

@@ -14,8 +14,9 @@ import inspect
 import logging
 import threading
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Generator, List, Optional, Tuple
 
 from inference.supabase_deployments import (
     DeploymentConflictError,
@@ -24,7 +25,7 @@ from inference.supabase_deployments import (
 )
 from providers.base import BaseGpuProvider, ProviderError, ProviderInstanceNotFoundError, ProviderTimeoutError
 from providers.registry import ProviderRegistry, get_registry
-from providers.types import ContainerConfig, GpuOffering, InstanceStatusEnum, ProvisionRequest
+from providers.types import DEFAULT_SERVING_IMAGE, ContainerConfig, GpuOffering, InstanceStatusEnum, ProvisionRequest
 
 logger = logging.getLogger("inferxe.gpu_deployments")
 
@@ -78,15 +79,21 @@ def _status_fields(new_status: str, row: Dict[str, Any]) -> Dict[str, Any]:
     return fields
 
 
+@dataclass
+class _KeyLockEntry:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    waiters: int = 0
+
+
 class _KeyLockPool:
     """Ref-counted per-key mutexes so concurrent retries with the same idempotency key serialize without leaking memory."""
 
     def __init__(self) -> None:
         self._guard = threading.Lock()
-        self._locks: Dict[Tuple[str, str], List[Any]] = {}
+        self._locks: Dict[Tuple[str, str], _KeyLockEntry] = {}
 
     @contextlib.contextmanager
-    def acquire(self, user_id: str, key: Optional[str]) -> Iterator[None]:
+    def acquire(self, user_id: str, key: Optional[str]) -> Generator[None, None, None]:
         if not key:
             yield
             return
@@ -94,10 +101,10 @@ class _KeyLockPool:
         with self._guard:
             entry = self._locks.get(slot_key)
             if entry is None:
-                entry = [threading.Lock(), 0]
+                entry = _KeyLockEntry()
                 self._locks[slot_key] = entry
-            entry[1] += 1
-            lock = entry[0]
+            entry.waiters += 1
+            lock = entry.lock
         try:
             with lock:
                 yield
@@ -105,8 +112,8 @@ class _KeyLockPool:
             with self._guard:
                 current = self._locks.get(slot_key)
                 if current is not None:
-                    current[1] -= 1
-                    if current[1] <= 0:
+                    current.waiters -= 1
+                    if current.waiters <= 0:
                         self._locks.pop(slot_key, None)
 
 
@@ -131,14 +138,20 @@ class GpuDeploymentService:
     def _run(self, coro, provider_id: str = ""):
         try:
             return asyncio.run(asyncio.wait_for(coro, self.provider_timeout))
-        except (asyncio.TimeoutError, TimeoutError):
+        except (asyncio.TimeoutError):
             raise ProviderTimeoutError(
                 f"Provider did not respond within {self.provider_timeout:.0f}s", provider_id=provider_id
             ) from None
 
-    # ── Catalogue ──────────────────────────────────────────────────────────────────────────────────────
+    # ── Catalogue & Provider Status ────────────────────────────────────────────────────────────────────
     def list_offerings(self) -> List[GpuOffering]:
         return self._run(self.registry.list_offerings())
+
+    def list_provider_statuses(self):
+        return [s.model_dump(mode="json") for s in self.registry.list_provider_statuses()]
+
+    def check_providers_health(self):
+        return [r.model_dump(mode="json") for r in self._run(self.registry.check_all_providers_health())]
 
     # ── Create ─────────────────────────────────────────────────────────────────────────────────────────
     @staticmethod
@@ -155,7 +168,7 @@ class GpuDeploymentService:
     ) -> None:
         """Reject reusing an idempotency key for a different workload or hardware configuration."""
         meta = existing.get("metadata") or {}
-        if bool(notebook) != (meta.get("workload") == "notebook"):
+        if notebook != (meta.get("workload") == "notebook"):
             detail = (
                 "This idempotency key is already used by a deployment that is not a notebook."
                 if notebook
@@ -273,7 +286,7 @@ class GpuDeploymentService:
         if keys and not provider.supports_ssh_keys:
             raise DeploymentRequestError(f"Provider '{provider.provider_id}' does not support SSH keys yet.")
 
-        deployment_id = str(uuid.UUID(str(deployment_id))) if deployment_id else str(uuid.uuid4())
+        deployment_id = str(uuid.UUID(deployment_id)) if deployment_id else str(uuid.uuid4())
         req_provider = provider_id.strip().lower() if isinstance(provider_id, str) and provider_id.strip() else None
         req_region = region.strip() if isinstance(region, str) and region.strip() else None
         row = {
@@ -284,8 +297,12 @@ class GpuDeploymentService:
             "gpu_model": offer.name,
             "region": offer.region,
             "status": "provisioning",
-            "hourly_rate": offer.hourly_price_inr,
-            "currency": "INR",
+            "hourly_rate": (
+                offer.hourly_price_inr
+                if offer.hourly_price_inr is not None
+                else (offer.hourly_price_usd if offer.hourly_price_usd is not None else (offer.original_price or 0.0))
+            ),
+            "currency": "INR" if offer.hourly_price_inr is not None else (offer.original_currency or "USD"),
             "provider_id": provider.provider_id,
             "idempotency_key": idempotency_key,
             "metadata": {
@@ -330,11 +347,9 @@ class GpuDeploymentService:
             pricing_type=offer.pricing_type,
             region_preference=offer.region,
             ssh_public_keys=[k.public_key for k in keys],
-            **({
-                "container_image": container.image,
-                "env_vars": dict(container.env_vars),
-                "service_ports": list(container.service_ports),
-            } if container is not None else {}),
+            container_image=container.image if container is not None else DEFAULT_SERVING_IMAGE,
+            env_vars=dict(container.env_vars) if container is not None else {},
+            service_ports=list(container.service_ports) if container is not None else [],
         )
         try:
             handle = self._run(provider.provision_instance(request), provider.provider_id)
@@ -471,7 +486,8 @@ class GpuDeploymentService:
         """Atomically update a row only if its status still matches `expected_statuses`."""
         updater = getattr(self.repo, "update_if_status", None)
         if callable(updater):
-            return updater(user_id, deployment_id, expected_statuses, fields)
+            res = updater(user_id, deployment_id, expected_statuses, fields)
+            return res  # type: ignore[return-value]
         current = self.repo.get(user_id, deployment_id)
         if current is None or current.get("status") not in expected_statuses:
             return None

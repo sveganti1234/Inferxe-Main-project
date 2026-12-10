@@ -1,12 +1,18 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { ChevronDown, LogOut, Menu, Search, X } from 'lucide-react'
+import { ArrowRight, ChevronDown, LogOut, Menu, Search, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { NAV } from '../../data/site'
 import { Logo } from '../Logo'
-import { LinkButton } from '../ui/Button'
 import { getSession, performSignOut } from '../../lib/authStore'
 import { CUSTOMER_HOME_PATH } from '../../features/customer/home'
+import { LLM_PORTAL_LOGIN_PATH } from '../../features/llm/paths'
+
+const GPU_PORTAL_LOGIN_PATH = `/login?next=${encodeURIComponent(CUSTOMER_HOME_PATH)}`
+const GET_STARTED_PORTALS = [
+  { to: GPU_PORTAL_LOGIN_PATH, label: 'GPU Portal' },
+  { to: LLM_PORTAL_LOGIN_PATH, label: 'LLM Portal' },
+] as const
 
 export function Navbar() {
   const [scrolled, setScrolled] = useState(false)
@@ -141,10 +147,45 @@ export function Navbar() {
               </button>
             </>
           ) : (
-            // One entry point: the sign-up screen links to sign-in for existing users.
-            <LinkButton to="/signup" size="sm" arrow className="nav__cta">
-              Get started
-            </LinkButton>
+            <div
+              className="nav__cta-wrap"
+              onMouseEnter={() => hoverOpen('get-started')}
+              onMouseLeave={hoverClose}
+              onFocus={() => hoverOpen('get-started')}
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) hoverClose()
+              }}
+            >
+              <button
+                type="button"
+                className={`btn btn--primary btn--sm nav__cta ${open === 'get-started' ? 'is-open' : ''}`}
+                aria-expanded={open === 'get-started'}
+                aria-haspopup="true"
+                onClick={() => setOpen(open === 'get-started' ? null : 'get-started')}
+              >
+                <span>Get started</span>
+                <ArrowRight className="arrow" aria-hidden />
+              </button>
+              <AnimatePresence>
+                {open === 'get-started' && (
+                  <motion.div
+                    className="nav__cta-panel"
+                    role="menu"
+                    aria-label="Choose a portal"
+                    initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  >
+                    {GET_STARTED_PORTALS.map((item) => (
+                      <Link key={item.to} to={item.to} className="nav__cta-item" role="menuitem">
+                        {item.label}
+                      </Link>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           )}
           <button className="nav__burger" aria-label={mobile ? 'Close menu' : 'Open menu'} aria-expanded={mobile} onClick={() => setMobile((v) => !v)}>
             {mobile ? <X /> : <Menu />}
@@ -186,9 +227,14 @@ export function Navbar() {
                   </button>
                 </>
               ) : (
-                <LinkButton to="/signup" block size="lg" arrow className="mt-2" onClick={() => setMobile(false)}>
-                  Get started
-                </LinkButton>
+                <div className="mnav__group mt-2">
+                  <span className="mnav__label">Get started</span>
+                  {GET_STARTED_PORTALS.map((item) => (
+                    <Link key={item.to} to={item.to} className="mnav__link" onClick={() => setMobile(false)}>
+                      {item.label}
+                    </Link>
+                  ))}
+                </div>
               )}
             </div>
           </motion.div>

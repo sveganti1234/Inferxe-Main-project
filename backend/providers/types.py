@@ -115,12 +115,12 @@ class GpuOffering(BaseModel):
     name: str = Field(..., description="Human-readable GPU name, e.g. 'NVIDIA H100 SXM5'")
     provider_id: str = Field(..., description="Provider identifier, e.g. 'jarvislabs', 'mock'")
     vram_gb: int = Field(..., description="Total VRAM in Gigabytes")
-    memory_bandwidth_gbps: float = Field(..., description="Memory bandwidth in GB/s")
-    architecture: str = Field(..., description="Architecture family, e.g. 'Hopper', 'Ada Lovelace'")
-    tensor_tflops_fp16: float = Field(..., description="Peak FP16/BF16 Tensor TFLOPS")
-    tensor_tflops_fp8: float = Field(..., description="Peak FP8 Tensor TFLOPS")
-    hourly_price_inr: float = Field(..., description="Estimated or list rate per hour in INR")
-    hourly_price_usd: float = Field(..., description="Rate per hour in USD")
+    memory_bandwidth_gbps: Optional[float] = Field(default=None, description="Memory bandwidth in GB/s if supplied by provider")
+    architecture: Optional[str] = Field(default=None, description="Architecture family, e.g. 'Hopper', 'Ada Lovelace'")
+    tensor_tflops_fp16: Optional[float] = Field(default=None, description="Peak FP16/BF16 Tensor TFLOPS if known")
+    tensor_tflops_fp8: Optional[float] = Field(default=None, description="Peak FP8 Tensor TFLOPS if known")
+    hourly_price_inr: Optional[float] = Field(default=None, description="Hourly rate in INR when native or FX-converted")
+    hourly_price_usd: Optional[float] = Field(default=None, description="Hourly rate in USD when native or FX-converted")
     pricing_type: PricingTypeEnum = Field(default=PricingTypeEnum.ON_DEMAND)
     region: str = Field(..., description="Datacenter region, e.g. 'in-south-1', 'eu-central-1'")
     available_quantity: int = Field(default=0, description="Available instance count")
@@ -130,6 +130,25 @@ class GpuOffering(BaseModel):
         description="Whether this offering can run GPU notebook workloads (resolved by provider registry)",
     )
 
+    # Extended normalization & pricing transparency fields (backward-compatible defaults)
+    vendor: Optional[str] = Field(default=None, description="GPU hardware vendor, e.g. 'NVIDIA', 'AMD', 'Intel'")
+    model: Optional[str] = Field(default=None, description="Canonical GPU model name, e.g. 'H100 SXM5'")
+    provider_gpu_id: Optional[str] = Field(default=None, description="Raw upstream GPU identifier from provider API")
+    runtime_family: Optional[str] = Field(default=None, description="Compute runtime family, e.g. 'CUDA', 'ROCm'")
+    compute_capability: Optional[str] = Field(default=None, description="Hardware compute capability if reported")
+    original_price: Optional[float] = Field(default=None, description="Exact hourly price from upstream provider")
+    original_currency: Optional[str] = Field(default=None, description="Exact currency reported by upstream provider")
+    conversion_status: Optional[str] = Field(
+        default=None,
+        description="Currency conversion status: 'available' when FX quote applied, 'unavailable' when missing",
+    )
+    exchange_rate: Optional[float] = Field(default=None, description="USD->INR exchange rate used for conversion")
+    exchange_rate_timestamp: Optional[datetime] = Field(
+        default=None, description="UTC timestamp associated with the FX rate used"
+    )
+    capabilities: List[str] = Field(default_factory=list, description="Capabilities advertised by the owning provider")
+    data_source: str = Field(default="provider", description="'provider' for live adapters or 'mock' for test fixtures")
+
 
 class ProvisionRequest(BaseModel):
     """Request payload to provision a GPU instance for model serving."""
@@ -138,7 +157,7 @@ class ProvisionRequest(BaseModel):
     deployment_id: str = Field(..., description="Inferxe deployment identifier (UUID)")
     customer_id: str = Field(..., description="Authenticated customer identifier")
     gpu_id: str = Field(..., description="Requested GPU type key, e.g. 'l40s', 'h100-sxm5'")
-    provider_id: str = Field(default="jarvislabs", description="Target cloud provider")
+    provider_id: str = Field(default="mock", description="Target cloud provider")
     model_name: str = Field(..., description="Model identifier to serve, e.g. 'meta-llama/Llama-3.1-8B-Instruct'")
     container_image: str = Field(default=DEFAULT_SERVING_IMAGE, description="Docker image for the workload")
     container_disk_gb: int = Field(default=50, description="Allocated fast storage in GB")
@@ -178,9 +197,15 @@ class InstanceHandle(BaseModel):
     service_url: Optional[str] = Field(default=None, description="Base HTTP URL for model inference")
     port_mappings: Dict[int, int] = Field(default_factory=dict, description="Container port -> public port on host_ip")
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    hourly_price_inr: float = Field(..., description="Agreed hourly rate in INR")
-    hourly_price_usd: float = Field(..., description="Agreed hourly rate in USD")
+    hourly_price_inr: Optional[float] = Field(default=None, description="Agreed hourly rate in INR when known")
+    hourly_price_usd: Optional[float] = Field(default=None, description="Agreed hourly rate in USD when known")
+    original_price: Optional[float] = Field(default=None, description="Exact hourly price from upstream provider")
+    original_currency: Optional[str] = Field(default=None, description="Exact currency reported by upstream provider")
+    conversion_status: Optional[str] = Field(default=None, description="'available' when FX converted, 'unavailable' otherwise")
+    exchange_rate: Optional[float] = Field(default=None, description="USD->INR exchange rate applied")
+    exchange_rate_timestamp: Optional[datetime] = Field(default=None, description="UTC timestamp of FX rate")
     error_message: Optional[str] = Field(default=None, description="Error reason if state is FAILED")
+    data_source: str = Field(default="provider", description="'provider' for live cloud providers or 'mock'")
 
 
 class InstanceStatus(BaseModel):
@@ -198,3 +223,35 @@ class InstanceStatus(BaseModel):
     ssh_port: Optional[int] = Field(default=None, description="Public SSH port, when reported")
     port_mappings: Dict[int, int] = Field(default_factory=dict, description="Container port -> public port, when reported")
     error_message: Optional[str] = Field(default=None)
+    gpu_id: Optional[str] = Field(default=None, description="GPU model key if returned by provider status query")
+    provider_id: Optional[str] = Field(default=None, description="Owning provider identifier")
+    data_source: str = Field(default="provider", description="'provider' or 'mock'")
+
+
+class ProviderHealthCheckResult(BaseModel):
+    """Result of a provider API health / connectivity probe (distinct from GPU hardware health)."""
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    provider_id: str
+    display_name: str
+    status: str  # connected | missing_credentials | unavailable | disabled
+    configured: bool
+    latency_ms: Optional[float] = None
+    capabilities: List[str] = Field(default_factory=list)
+    checked_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    message: Optional[str] = None
+    data_source: str = "provider"
+
+
+class ProviderRegistryStatus(BaseModel):
+    """Sanitized status summary of a registered provider (never exposes secrets)."""
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    provider_id: str
+    display_name: str
+    status: str  # enabled | disabled | missing_credentials | initialization_failed | connected | unavailable
+    enabled: bool
+    configured: bool
+    is_mock: bool = False
+    capabilities: List[str] = Field(default_factory=list)
+    message: Optional[str] = None

@@ -13,7 +13,8 @@
  * 4. Session Resilience: Previous role data is restored when logging back into that role.
  */
 
-import { getSession, getPortalRole } from './authStore'
+import { getSession, getPortalRole, isAdminPortalRole } from './authStore'
+import { isLlmPortalPath } from '../features/llm/paths'
 import type { SourceReference } from './llmService'
 
 export type ChatScope = 'guest' | 'customer' | 'admin'
@@ -25,6 +26,7 @@ export interface ChatMessage {
   time: string
   timestamp: number // Epoch timestamp in ms for 1-day TTL calculation
   sources?: SourceReference[]
+  isError?: boolean
 }
 
 // 1 Day Data Retention in milliseconds (24 hours = 86,400,000 ms)
@@ -60,15 +62,35 @@ export const ADMIN_QUICK_PROMPTS = [
   'Provider settlement margins',
 ]
 
-export function getQuickPromptsForScope(scope: ChatScope): string[] {
+export const LLM_QUICK_PROMPTS = [
+  'How does the LLM Portal work?',
+  'How does model routing work in /llm/playground?',
+  'Which models are available in /llm?',
+  'How do I call the inference API?',
+  'Are fine-tuning and deployments live in /llm?',
+]
+
+function isLlmContextPath(pathname: string): boolean {
+  return (
+    isLlmPortalPath(pathname) ||
+    pathname.startsWith('/llm/models') ||
+    pathname.startsWith('/dashboard/app/playground') ||
+    pathname.startsWith('/dashboard/app/api-keys') ||
+    pathname.startsWith('/dashboard/app/usage') ||
+    pathname.startsWith('/docs/inference-api') ||
+    pathname.startsWith('/docs/api-keys')
+  )
+}
+
+export function getQuickPromptsForScope(scope: ChatScope, pathname: string = '/'): string[] {
   switch (scope) {
     case 'admin':
       return ADMIN_QUICK_PROMPTS
     case 'customer':
-      return CUSTOMER_QUICK_PROMPTS
+      return isLlmContextPath(pathname) ? LLM_QUICK_PROMPTS : CUSTOMER_QUICK_PROMPTS
     case 'guest':
     default:
-      return GUEST_QUICK_PROMPTS
+      return isLlmContextPath(pathname) ? LLM_QUICK_PROMPTS : GUEST_QUICK_PROMPTS
   }
 }
 
@@ -115,8 +137,8 @@ export function getInitialMessagesForScope(scope: ChatScope): ChatMessage[] {
  * Determines the active chat scope based on the current URL pathname and authentication session.
  */
 export function resolveChatScope(pathname: string): ChatScope {
-  const isInsideDashboard = pathname.startsWith('/dashboard')
-  if (!isInsideDashboard) {
+  const isInsideWorkspace = pathname.startsWith('/dashboard') || isLlmPortalPath(pathname)
+  if (!isInsideWorkspace) {
     return 'guest'
   }
 
@@ -126,8 +148,9 @@ export function resolveChatScope(pathname: string): ChatScope {
   }
 
   const portalRole = getPortalRole(session.user?.role)
-  // Admin Portal routes or role admin
+  // Admin & Superadmin portal routes or admin roles
   if (
+    isAdminPortalRole(session.user?.role) ||
     portalRole === 'admin' ||
     pathname === '/dashboard' ||
     pathname.startsWith('/dashboard/provider') ||

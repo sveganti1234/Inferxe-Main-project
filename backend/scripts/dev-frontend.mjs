@@ -17,7 +17,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
-const PORT = 5173
+const PORT = parseInt(process.env.VITE_DEV_PORT || '5173', 10) || 5173
 const HOST = '127.0.0.1'
 
 function isPortOpen(port, host = HOST) {

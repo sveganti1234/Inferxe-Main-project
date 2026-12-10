@@ -16,6 +16,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 os.environ["INFERXE_TEST_MODE"] = "1"
@@ -48,6 +49,7 @@ from providers.base import (  # noqa: E402
     ProviderInstanceNotFoundError,
     ProviderTimeoutError,
 )
+from providers.mock_adapter import MockGpuProvider  # noqa: E402
 from providers.registry import ProviderRegistry  # noqa: E402
 from providers.types import InstanceStatusEnum  # noqa: E402
 
@@ -113,20 +115,79 @@ class FakeSshRepo:
         return self.keys.get((user_id, key_id))
 
 
+def _mock(registry: ProviderRegistry) -> MockGpuProvider:
+    return cast(MockGpuProvider, registry.get("mock"))
+
+
 def make_service(enabled=("mock",), timeout=5.0):
     registry = ProviderRegistry(enabled=list(enabled))
     repo, ssh = InMemoryDeploymentRepo(), FakeSshRepo()
-    return GpuDeploymentService(repo=repo, ssh_repo=ssh, registry=registry, provider_timeout=timeout), repo, ssh, registry
+    return GpuDeploymentService(repo=cast(Any, repo), ssh_repo=cast(Any, ssh), registry=registry, provider_timeout=timeout), repo, ssh, registry
+
+
+def _make_secondary_provider():
+    """Self-contained secondary cloud stub so deployment tests stay independent of optional plugins."""
+    from providers.base import BaseGpuProvider
+    from providers.types import GpuOffering, InstanceHandle, InstanceStatus, PricingTypeEnum, ProvisionRequest
+
+    class _SecondaryCloudProvider(BaseGpuProvider):
+        supports_ssh_keys = False
+        supports_notebooks = False
+
+        @property
+        def provider_id(self) -> str:
+            return "stubcloud"
+
+        @property
+        def display_name(self) -> str:
+            return "Stub Cloud"
+
+        async def list_offerings(self):
+            return [
+                GpuOffering(
+                    gpu_id="l4", name="NVIDIA L4", provider_id=self.provider_id, vram_gb=24,
+                    memory_bandwidth_gbps=300.0, architecture="Ada Lovelace", tensor_tflops_fp16=242.0,
+                    tensor_tflops_fp8=485.0, hourly_price_inr=41.0, hourly_price_usd=0.44,
+                    pricing_type=PricingTypeEnum.ON_DEMAND, region="in-south-1", available_quantity=5, is_available=True,
+                ),
+                GpuOffering(
+                    gpu_id="a100-80gb", name="NVIDIA A100 80GB", provider_id=self.provider_id, vram_gb=80,
+                    memory_bandwidth_gbps=2039.0, architecture="Ampere", tensor_tflops_fp16=312.0,
+                    tensor_tflops_fp8=624.0, hourly_price_inr=235.0, hourly_price_usd=2.49,
+                    pricing_type=PricingTypeEnum.ON_DEMAND, region="in-south-1", available_quantity=5, is_available=True,
+                ),
+            ]
+
+        async def check_availability(self, gpu_id: str, region=None) -> bool:
+            return gpu_id in ("l4", "a100-80gb")
+
+        async def provision_instance(self, request: ProvisionRequest) -> InstanceHandle:
+            raise ProviderError("stub", provider_id=self.provider_id)
+
+        async def get_instance_status(self, provider_instance_id: str) -> InstanceStatus:
+            raise ProviderError("stub", provider_id=self.provider_id)
+
+        async def pause_instance(self, provider_instance_id: str) -> bool:
+            return True
+
+        async def resume_instance(self, provider_instance_id: str) -> bool:
+            return True
+
+        async def terminate_instance(self, provider_instance_id: str) -> bool:
+            return True
+
+    return _SecondaryCloudProvider()
 
 
 class TestCatalogueAndSelection(unittest.TestCase):
     def test_offerings_come_only_from_enabled_providers_and_expose_supports_notebooks(self):
-        service, *_ = make_service(enabled=("mock", "jarvislabs"))
+        service, _, _, registry = make_service(enabled=("mock", "stubcloud"))
+        registry.register(_make_secondary_provider())
         offerings = service.list_offerings()
         self.assertTrue(offerings)
-        self.assertEqual({o.provider_id for o in offerings}, {"mock", "jarvislabs"})
+        self.assertEqual({o.provider_id for o in offerings}, {"mock", "stubcloud"})
         self.assertTrue(all(o.supports_notebooks is True for o in offerings if o.provider_id == "mock"))
-        self.assertTrue(all(o.supports_notebooks is False for o in offerings if o.provider_id == "jarvislabs"))
+        self.assertTrue(all(o.supports_notebooks is False for o in offerings if o.provider_id == "stubcloud"))
 
     def test_select_offering_rejects_per_offering_unsupported_notebooks(self):
         registry = ProviderRegistry(enabled=["mock"])
@@ -145,18 +206,20 @@ class TestCatalogueAndSelection(unittest.TestCase):
             asyncio.run(registry.select_offering("l4", notebook=True))
 
     def test_cheapest_enabled_provider_wins_unless_one_is_requested(self):
-        registry = ProviderRegistry(enabled=["mock", "jarvislabs"])
+        registry = ProviderRegistry(enabled=["mock", "stubcloud"])
+        registry.register(_make_secondary_provider())
         provider, offer = asyncio.run(registry.select_offering("a100-80gb"))
-        self.assertEqual((provider.provider_id, offer.hourly_price_inr), ("mock", 220.0))  # jarvislabs lists 235
-        provider, offer = asyncio.run(registry.select_offering("a100-80gb", provider_id="jarvislabs"))
-        self.assertEqual((provider.provider_id, offer.hourly_price_inr), ("jarvislabs", 235.0))
+        self.assertEqual((provider.provider_id, offer.hourly_price_inr), ("mock", 220.0))  # stubcloud lists 235
+        provider, offer = asyncio.run(registry.select_offering("a100-80gb", provider_id="stubcloud"))
+        self.assertEqual((provider.provider_id, offer.hourly_price_inr), ("stubcloud", 235.0))
 
     def test_unknown_gpu_and_disabled_provider_are_rejected(self):
         registry = ProviderRegistry(enabled=["mock"])
+        registry.register(_make_secondary_provider())
         with self.assertRaises(ProviderCapacityUnavailableError):
             asyncio.run(registry.select_offering("tpu-v5"))
         with self.assertRaises(ProviderError):
-            asyncio.run(registry.select_offering("l4", provider_id="jarvislabs"))
+            asyncio.run(registry.select_offering("l4", provider_id="stubcloud"))
 
 
 class TestProvisioning(unittest.TestCase):
@@ -172,7 +235,7 @@ class TestProvisioning(unittest.TestCase):
         self.assertEqual((row["ssh_port"], row["ssh_username"]), (2222, "ubuntu"))
         self.assertTrue(row["ssh_host"])
         self.assertEqual(row["metadata"]["ssh_keys"][0]["id"], str(key_id))
-        mock = registry.get("mock")
+        mock = _mock(registry)
         self.assertEqual(mock.authorized_keys[row["provider_instance_id"]], [PUBKEY])
 
     def test_ssh_key_of_another_customer_is_rejected_before_anything_is_created(self):
@@ -181,10 +244,11 @@ class TestProvisioning(unittest.TestCase):
         with self.assertRaises(DeploymentRequestError):
             service.create("alice", name="x", model_name="m", gpu_id="l4", ssh_key_ids=[bobs_key])
         self.assertEqual(repo.rows, {})
-        self.assertEqual(registry.get("mock")._instances, {})
+        self.assertEqual(_mock(registry)._instances, {})
 
     def test_ssh_keys_refused_for_provider_without_support(self):
-        service, repo, ssh, _ = make_service(enabled=("jarvislabs",))
+        service, repo, ssh, registry = make_service(enabled=("stubcloud",))
+        registry.register(_make_secondary_provider())
         key_id = ssh.add("alice")
         with self.assertRaises(DeploymentRequestError):
             service.create("alice", name="x", model_name="m", gpu_id="l4", ssh_key_ids=[key_id])
@@ -195,7 +259,7 @@ class TestProvisioning(unittest.TestCase):
         first = service.create("alice", name="x", model_name="m", gpu_id="l4", idempotency_key="retry-key-123")
         second = service.create("alice", name="x", model_name="m", gpu_id="l4", idempotency_key="retry-key-123")
         self.assertEqual(first["id"], second["id"])
-        self.assertEqual(len(registry.get("mock")._instances), 1)
+        self.assertEqual(len(_mock(registry)._instances), 1)
 
     def test_provider_failure_marks_deployment_failed(self):
         service, repo, _, registry = make_service()
@@ -209,7 +273,7 @@ class TestProvisioning(unittest.TestCase):
     def test_provider_timeout_marks_failed_and_flags_manual_check(self):
         service, repo, _, registry = make_service(timeout=0.05)
 
-        async def slow(_request):
+        async def slow(request: Any) -> Any:
             await asyncio.sleep(1)
 
         registry.get("mock").provision_instance = slow
@@ -224,7 +288,7 @@ class TestProvisioning(unittest.TestCase):
 
     def test_provider_timeout_finds_and_releases_late_created_instance(self):
         service, repo, _, registry = make_service(timeout=0.05)
-        mock = registry.get("mock")
+        mock = _mock(registry)
         orig_provision = mock.provision_instance
         created_handles = {}
 
@@ -256,9 +320,9 @@ class TestProvisioning(unittest.TestCase):
 
     def test_provider_timeout_marks_orphaned_when_post_timeout_cleanup_fails(self):
         service, repo, _, registry = make_service(timeout=0.05)
-        mock = registry.get("mock")
+        mock = _mock(registry)
 
-        async def slow(_request):
+        async def slow(request: Any) -> Any:
             await asyncio.sleep(1)
 
         mock.provision_instance = slow
@@ -286,7 +350,7 @@ class TestProvisioning(unittest.TestCase):
 
     def test_failed_provider_handle_releases_instance_and_marks_failed(self):
         service, repo, _, registry = make_service()
-        mock = registry.get("mock")
+        mock = _mock(registry)
         orig_provision = mock.provision_instance
 
         async def failed_handle(request):
@@ -313,7 +377,7 @@ class TestProvisioning(unittest.TestCase):
 
     def test_instance_is_released_when_it_cannot_be_recorded(self):
         service, repo, _, registry = make_service()
-        mock = registry.get("mock")
+        mock = _mock(registry)
         repo.fail_updates = True
         with self.assertRaises(DeploymentStoreError):
             service.create("alice", name="x", model_name="m", gpu_id="l4")
@@ -322,15 +386,15 @@ class TestProvisioning(unittest.TestCase):
 
     def test_transient_db_update_failure_releases_instance_and_marks_row_terminated(self):
         service, repo, _, registry = make_service()
-        mock = registry.get("mock")
+        mock = _mock(registry)
         orig_update = repo.update
         calls = {"n": 0}
 
-        def fail_first_update(user_id, dep_id, fields):
+        def fail_first_update(user_id, deployment_id, fields):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise DeploymentStoreUnavailableError("transient db error")
-            return orig_update(user_id, dep_id, fields)
+            return orig_update(user_id, deployment_id, fields)
 
         repo.update = fail_first_update
         with self.assertRaises(DeploymentStoreError):
@@ -343,15 +407,15 @@ class TestProvisioning(unittest.TestCase):
 
     def test_db_update_failure_plus_cleanup_failure_records_orphaned_instance_id(self):
         service, repo, _, registry = make_service()
-        mock = registry.get("mock")
+        mock = _mock(registry)
         orig_update = repo.update
         calls = {"n": 0}
 
-        def fail_first_update(user_id, dep_id, fields):
+        def fail_first_update(user_id, deployment_id, fields):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise DeploymentStoreUnavailableError("transient db error")
-            return orig_update(user_id, dep_id, fields)
+            return orig_update(user_id, deployment_id, fields)
 
         repo.update = fail_first_update
         mock.terminate_instance = AsyncMock(side_effect=ProviderError("cleanup failed", provider_id="mock"))
@@ -365,7 +429,7 @@ class TestProvisioning(unittest.TestCase):
 
     def test_missing_row_on_record_update_releases_instance_and_raises(self):
         service, repo, _, registry = make_service()
-        mock = registry.get("mock")
+        mock = _mock(registry)
         repo.update = lambda *_args, **_kwargs: None
         with self.assertRaises(DeploymentStoreError):
             service.create("alice", name="x", model_name="m", gpu_id="l4")
@@ -374,15 +438,15 @@ class TestProvisioning(unittest.TestCase):
 
     def test_release_treats_missing_provider_instance_as_already_released(self):
         service, repo, _, registry = make_service()
-        mock = registry.get("mock")
+        mock = _mock(registry)
         orig_update = repo.update
         calls = {"n": 0}
 
-        def fail_first_update(user_id, dep_id, fields):
+        def fail_first_update(user_id, deployment_id, fields):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise DeploymentStoreUnavailableError("transient db error")
-            return orig_update(user_id, dep_id, fields)
+            return orig_update(user_id, deployment_id, fields)
 
         repo.update = fail_first_update
         mock.terminate_instance = AsyncMock(side_effect=ProviderInstanceNotFoundError("already gone", provider_id="mock"))
@@ -436,7 +500,7 @@ class TestProvisioning(unittest.TestCase):
 
     def test_delayed_provisioning_does_not_overwrite_terminated_and_releases_instance(self):
         service, repo, _, registry = make_service()
-        mock = registry.get("mock")
+        mock = _mock(registry)
         orig_provision = mock.provision_instance
         entered = threading.Event()
         release_provider = threading.Event()
@@ -467,7 +531,7 @@ class TestProvisioning(unittest.TestCase):
 
     def test_delayed_provisioning_does_not_overwrite_failed_and_releases_instance(self):
         service, repo, _, registry = make_service()
-        mock = registry.get("mock")
+        mock = _mock(registry)
         orig_provision = mock.provision_instance
         entered = threading.Event()
         release_provider = threading.Event()
@@ -574,11 +638,11 @@ class TestLifecycle(unittest.TestCase):
         self.assertEqual(terminated["status"], "terminated")
         self.assertIsNotNone(terminated["stopped_at"])
         self.assertEqual(self.service.terminate("alice", dep_id)["status"], "terminated")  # idempotent
-        instance = self.registry.get("mock")._instances[self.dep["provider_instance_id"]]
+        instance = _mock(self.registry)._instances[self.dep["provider_instance_id"]]
         self.assertEqual(instance.status, InstanceStatusEnum.TERMINATED)
 
     def test_get_marks_vanished_instance_terminated(self):
-        self.registry.get("mock")._instances.clear()
+        _mock(self.registry)._instances.clear()
         row = self.service.get("alice", self.dep["id"])
         self.assertEqual(row["status"], "terminated")
 
@@ -607,8 +671,10 @@ class TestLifecycle(unittest.TestCase):
 class TestMockDisabledInProduction(unittest.TestCase):
     def test_mock_is_never_offered_in_production(self):
         from unittest.mock import patch
-        with patch.dict(os.environ, {"GPU_PROVIDERS": "mock,jarvislabs", "INFERXE_ENV": "production"}):
-            self.assertEqual([p.provider_id for p in ProviderRegistry().enabled_providers()], ["jarvislabs"])
+        with patch.dict(os.environ, {"GPU_PROVIDERS": "mock,stubcloud", "INFERXE_ENV": "production"}):
+            reg = ProviderRegistry()
+            reg.register(_make_secondary_provider())
+            self.assertEqual([p.provider_id for p in reg.enabled_providers()], ["stubcloud"])
         with patch.dict(os.environ, {"GPU_PROVIDERS": "mock", "INFERXE_ENV": "development"}):
             self.assertEqual([p.provider_id for p in ProviderRegistry().enabled_providers()], ["mock"])
 
@@ -671,7 +737,7 @@ class TestApi(unittest.TestCase):
 class TestSupabaseRepository(unittest.TestCase):
     def setUp(self):
         self.calls = []
-        self.response = (200, {}, b"[]")
+        self.response: Any = (200, {}, b"[]")
         settings = SupabaseSettings(url="https://deploy-test.supabase.co", service_role_key="sb_secret_" + "deploy_test")
 
         def transport(method, url, headers, body, timeout):

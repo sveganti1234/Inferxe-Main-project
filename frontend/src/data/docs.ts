@@ -118,7 +118,7 @@ export const DOC_PAGES: DocPage[] = [
           { p: 'Open the GPU marketplace to see the GPU capacity on offer, and the LLM catalog for open-weight model specifications.' },
           { shot: '/docs/gpus.webp', url: '/dashboard/app/gpus', alt: 'The GPU marketplace' },
           { p: 'The catalog includes a GPU memory estimator (Estimate fit) to check whether a model fits a GPU before you plan anything. See Choosing a GPU for how it works.' },
-          { shot: '/docs/models.webp', url: '/dashboard/app/models', alt: 'The LLM catalog with Estimate fit buttons' },
+          { shot: '/docs/models.webp', url: '/llm/models', alt: 'The LLM catalog with Estimate fit buttons' },
         ],
       },
       {
@@ -216,7 +216,7 @@ export const DOC_PAGES: DocPage[] = [
         title: 'GPU memory estimator',
         blocks: [
           { p: 'In the LLM catalog, click Estimate fit on a model. The estimator sizes it as model weights plus KV cache plus runtime overhead, and compares that with 90% of each GPU’s memory.' },
-          { shot: '/docs/models.webp', url: '/dashboard/app/models', alt: 'The LLM catalog' },
+          { shot: '/docs/models.webp', url: '/llm/models', alt: 'The LLM catalog' },
           { note: 'This is a rough planning figure, not a guarantee. The decode speed shown is a theoretical upper bound from memory bandwidth, not a benchmark.' },
         ],
       },

@@ -33,6 +33,7 @@ class TestDeploymentReadiness(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res.is_ready)
         self.assertEqual(len(res.missing_requirements), 0)
         self.assertEqual(res.overall_status, HealthStatus.HEALTHY)
+        assert res.current_vram_available_bytes is not None
         self.assertGreaterEqual(res.current_vram_available_bytes, 70 * (1024 ** 3))
 
     async def test_readiness_fails_insufficient_vram(self):

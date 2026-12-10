@@ -6,12 +6,13 @@
  * stored in localStorage except UI preferences.
  */
 import { lazy } from 'react'
-import { Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes } from 'react-router-dom'
 import { Compass } from 'lucide-react'
 import './styles/customer.css'
 import { WorkspaceProvider } from './data/WorkspaceContext'
 import { CONSOLE_BASE, CONSOLE_SECTIONS } from './navigation'
 import { CustomerShell } from './shell/CustomerShell'
+import { LLM_PATHS } from '../llm/paths'
 // Overview is the landing page, so it stays in the console chunk; the rest load on demand
 // (CustomerShell renders them inside a Suspense boundary).
 import OverviewPage from './pages/OverviewPage'
@@ -21,7 +22,6 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage'))
 const BillingPage = lazy(() => import('./pages/BillingPage'))
 const UsagePage = lazy(() => import('./pages/UsagePage'))
 const DeveloperPage = lazy(() => import('./pages/DeveloperPage'))
-const ModelsPage = lazy(() => import('./pages/ModelsPage'))
 const GpusPage = lazy(() => import('./pages/GpusPage'))
 const PlaygroundPage = lazy(() => import('./pages/PlaygroundPage'))
 const DeploymentsPage = lazy(() => import('./pages/DeploymentsPage'))
@@ -45,7 +45,6 @@ const IMPLEMENTED: Partial<Record<SectionId, () => ReactElement>> = {
   billing: () => <BillingPage />,
   usage: () => <UsagePage />,
   developer: () => <DeveloperPage />,
-  models: () => <ModelsPage />,
   gpus: () => <GpusPage />,
   playground: () => <PlaygroundPage />,
   deployments: () => <DeploymentsPage />,
@@ -80,6 +79,8 @@ export default function CustomerApp() {
       <Routes>
         <Route element={<CustomerShell />}>
           <Route index element={<OverviewPage />} />
+          {/* LLM catalog moved to the LLM portal */}
+          <Route path="models" element={<Navigate to={LLM_PATHS.models} replace />} />
           {CONSOLE_SECTIONS.filter((s) => s.path !== '').map((section) => {
             const Page = IMPLEMENTED[section.id]
             return <Route key={section.id} path={section.path} element={Page ? <Page /> : <SectionPreview id={section.id} />} />

@@ -1,0 +1,379 @@
+/* ─────────────────────────────────────────────────────────
+   Solutions Final Section — The Compute Signature
+   Full-width minimal closing signature:
+   1. Two-line Manrope headline with emerald accent
+   2. Continuous luminous emerald signal trail + 3 minimal destinations
+   3. Concise supporting copy + closing CTAs
+   ───────────────────────────────────────────────────────── */
+
+.csig {
+  --csig-font: 'Manrope', var(--font-body);
+  --csig-mono: 'IBM Plex Mono', var(--font-mono);
+  --csig-mint: #8ceab6;
+  --csig-emerald: #50e396;
+  --csig-ink-2: rgba(206, 224, 214, 0.8);
+  font-family: var(--csig-font);
+  position: relative;
+  overflow: hidden;
+  padding-top: clamp(72px, 8.5vw, 120px);
+  padding-bottom: clamp(80px, 9.5vw, 132px);
+  border-top: 1px solid rgba(80, 227, 150, 0.1);
+  background: linear-gradient(180deg, #030805 0%, #05110b 50%, #020503 100%);
+  isolation: isolate;
+}
+
+/* ── Ambient Dark Forest-Emerald Atmosphere ─────────────── */
+.csig__backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.csig__ambient-glow {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  width: min(1040px, 96vw);
+  height: 360px;
+  transform: translate(-50%, -50%);
+  background:
+    radial-gradient(56% 52% at 50% 50%, rgba(16, 168, 104, 0.16) 0%, rgba(11, 120, 74, 0.06) 52%, transparent 80%);
+  filter: blur(34px);
+  animation: csig-glow-breathe 16s ease-in-out infinite;
+}
+
+.csig__specks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.72;
+}
+
+.csig__speck {
+  animation: csig-speck-float 11s ease-in-out infinite;
+}
+
+.csig__container {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+/* ── 1. Signature Headline ──────────────────────────────── */
+.csig__header {
+  max-width: 780px;
+}
+
+.csig__title {
+  font-family: var(--csig-font);
+  font-size: clamp(2.1rem, 4.1vw, 3.35rem);
+  font-weight: 600;
+  line-height: 1.07;
+  letter-spacing: -0.032em;
+  color: #ffffff;
+}
+
+.csig__title-line {
+  display: block;
+}
+
+.csig__title-line--accent {
+  margin-top: 4px;
+  background: linear-gradient(115deg, #c7ffe1 0%, #6ee0a1 48%, #50e396 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* ── 2. Flowing Emerald Signal Ribbon + Destinations ────── */
+.csig-ribbon {
+  position: relative;
+  width: 100%;
+  max-width: 1040px;
+  margin-top: clamp(32px, 4.5vw, 52px);
+  margin-bottom: clamp(28px, 4vw, 44px);
+}
+
+.csig-ribbon__svg {
+  width: 100%;
+  height: 124px;
+  display: block;
+  overflow: visible;
+}
+
+.csig-ribbon__stream {
+  stroke-dasharray: 46 210;
+  animation: csig-trail-stream 7s linear infinite;
+}
+
+.csig-ribbon__halo {
+  transition: r 0.35s var(--ease), fill-opacity 0.35s var(--ease);
+}
+
+.csig-ribbon__dot {
+  transition: r 0.3s var(--ease), fill 0.3s var(--ease);
+}
+
+/* Three clean typographic waypoints synced along the ribbon stops */
+.csig-stops {
+  list-style: none;
+  margin: -18px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  position: relative;
+  z-index: 2;
+}
+
+.csig-stop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.csig-stop__node {
+  display: none;
+}
+
+.csig-stop__label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: default;
+  transition: transform 0.28s var(--ease), color 0.28s var(--ease);
+}
+
+.csig-stop__label:focus-visible {
+  outline: 2px solid var(--csig-mint);
+  outline-offset: 2px;
+}
+
+.csig-stop__index {
+  font-family: var(--csig-mono);
+  font-size: 0.74rem;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  color: rgba(140, 234, 182, 0.62);
+  transition: color 0.28s var(--ease), text-shadow 0.28s var(--ease);
+}
+
+.csig-stop__dash {
+  font-family: var(--csig-mono);
+  font-size: 0.74rem;
+  color: rgba(140, 234, 182, 0.3);
+}
+
+.csig-stop__title {
+  font-family: var(--csig-font);
+  font-size: clamp(0.95rem, 1.15vw, 1.06rem);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  color: rgba(226, 242, 233, 0.8);
+  transition: color 0.28s var(--ease), text-shadow 0.28s var(--ease);
+}
+
+.csig-stop.is-hovered .csig-stop__label {
+  transform: translateY(-2px);
+}
+
+.csig-stop.is-hovered .csig-stop__index {
+  color: var(--csig-mint);
+  text-shadow: 0 0 12px rgba(80, 227, 150, 0.55);
+}
+
+.csig-stop.is-hovered .csig-stop__title {
+  color: #ffffff;
+  text-shadow: 0 0 16px rgba(140, 234, 182, 0.28);
+}
+
+/* ── 3. Concise Copy & Closing Actions ──────────────────── */
+.csig__footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(22px, 2.8vw, 30px);
+  max-width: 580px;
+}
+
+.csig__lead {
+  font-family: var(--csig-font);
+  font-size: clamp(0.97rem, 1.12vw, 1.06rem);
+  font-weight: 400;
+  line-height: 1.6;
+  color: var(--csig-ink-2);
+}
+
+.csig__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.csig__actions .btn {
+  font-family: var(--csig-font);
+}
+
+/* ── Keyframes ──────────────────────────────────────────── */
+@keyframes csig-glow-breathe {
+  0%, 100% {
+    opacity: 0.82;
+    transform: translate(-50%, -50%) scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.04);
+  }
+}
+
+@keyframes csig-speck-float {
+  0%, 100% {
+    transform: translateY(0);
+    opacity: 0.28;
+  }
+  50% {
+    transform: translateY(-7px);
+    opacity: 0.65;
+  }
+}
+
+@keyframes csig-trail-stream {
+  from {
+    stroke-dashoffset: 256;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* ── Tablet (<= 960px) ──────────────────────────────────── */
+@media (max-width: 960px) {
+  .csig__title {
+    font-size: clamp(1.9rem, 5vw, 2.75rem);
+  }
+
+  .csig-ribbon__svg {
+    height: 102px;
+  }
+
+  .csig-stops {
+    margin-top: -10px;
+  }
+}
+
+/* ── Mobile (<= 680px) ──────────────────────────────────── */
+@media (max-width: 680px) {
+  .csig {
+    padding-top: 56px;
+    padding-bottom: 64px;
+  }
+
+  .csig__container {
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .csig__title {
+    font-size: clamp(1.72rem, 7.4vw, 2.15rem);
+  }
+
+  .csig-ribbon {
+    margin-top: 28px;
+    margin-bottom: 24px;
+  }
+
+  .csig-ribbon__svg {
+    display: none;
+  }
+
+  /* Clean vertical emerald signal thread for narrow mobile screens */
+  .csig-stops {
+    position: relative;
+    margin-top: 0;
+    padding-left: 22px;
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .csig-stops::before {
+    content: '';
+    position: absolute;
+    left: 5px;
+    top: 8px;
+    bottom: 8px;
+    width: 1.5px;
+    background: linear-gradient(
+      180deg,
+      rgba(80, 227, 150, 0.2) 0%,
+      rgba(140, 234, 182, 0.78) 50%,
+      rgba(80, 227, 150, 0.2) 100%
+    );
+  }
+
+  .csig-stop {
+    position: relative;
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .csig-stop__node {
+    display: block;
+    position: absolute;
+    left: -21px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--csig-mint);
+    box-shadow: 0 0 12px rgba(80, 227, 150, 0.75);
+  }
+
+  .csig-stop__label {
+    padding: 4px 0;
+  }
+
+  .csig__footer {
+    align-items: flex-start;
+    width: 100%;
+  }
+
+  .csig__actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .csig__actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* ── Reduced Motion ─────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .csig__ambient-glow,
+  .csig__speck,
+  .csig-ribbon__stream {
+    animation: none;
+  }
+
+  .csig-ribbon__halo,
+  .csig-ribbon__dot,
+  .csig-stop__label,
+  .csig-stop__index,
+  .csig-stop__title {
+    transition: none;
+  }
+
+  .csig-stop.is-hovered .csig-stop__label {
+    transform: none;
+  }
+}

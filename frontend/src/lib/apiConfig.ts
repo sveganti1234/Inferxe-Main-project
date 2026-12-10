@@ -27,11 +27,6 @@ export const NOTIFICATIONS_API_BASE = cleanBaseUrl(
 export const RAG_CHAT_ENDPOINT =
   cleanBaseUrl(import.meta.env.VITE_RAG_API_ENDPOINT as string | undefined) || '/api/chat'
 
-/** Direct local Ollama fallback endpoint when FastAPI RAG backend is unavailable */
-export const OLLAMA_CHAT_ENDPOINT =
-  cleanBaseUrl(import.meta.env.VITE_OLLAMA_ENDPOINT as string | undefined) ||
-  'http://127.0.0.1:11434/api/chat'
-
 /** Return true if a bearer token looks like a 3-segment JWT. */
 export function hasJwtToken(token?: string | null): boolean {
   const candidate = (token ?? getSession()?.token ?? '').trim()

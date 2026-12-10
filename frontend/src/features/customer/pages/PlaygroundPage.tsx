@@ -326,7 +326,7 @@ export default function PlaygroundPage() {
           </div>
           {!gate.runnable && gate.tone === 'unavailable' ? (
             <div className="cx-form__actions cx-form__actions--start">
-              <ButtonLink to={sectionHref(getSection('models'))} variant="secondary" size="sm">Browse the model catalogue</ButtonLink>
+              <ButtonLink to="/llm/models" variant="secondary" size="sm">Browse the model catalogue</ButtonLink>
             </div>
           ) : null}
         </Card>

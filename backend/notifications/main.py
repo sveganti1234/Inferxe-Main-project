@@ -10,12 +10,13 @@ import os
 import logging
 from pathlib import Path
 import traceback
-from typing import Optional, List, Dict, Any
+from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
+from typing import Optional
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from typing import Optional
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
@@ -66,7 +67,7 @@ def _start_vector_store_warmup():
     return thread
 
 
-async def pool_timeout_handler(request: Request, exc: PoolTimeoutError) -> JSONResponse:
+async def pool_timeout_handler(request: Request, exc: Exception) -> JSONResponse:
     """All pooled DB connections are busy: tell the client to retry instead of returning a 500."""
     return JSONResponse(
         status_code=503,
@@ -75,7 +76,7 @@ async def pool_timeout_handler(request: Request, exc: PoolTimeoutError) -> JSONR
     )
 
 
-async def db_not_configured_handler(request: Request, exc: DBNotConfiguredError) -> JSONResponse:
+async def db_not_configured_handler(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(
         status_code=503,
         content={"detail": "Notifications database is not configured. Set SUPABASE_DATABASE_URL in backend/.env."},
@@ -157,26 +158,48 @@ try:
         """
         return asyncio.run(handler(*args, **kwargs))
 
-    def _trusted_organization(client, user_id: str, profile: Optional[dict] = None) -> Optional[str]:
+    def _as_mapping_rows(response: object) -> list[dict[str, object]]:
+        """Safely narrow a Supabase APIResponse's `.data` payload into a list of string-keyed dicts."""
+        raw_data = getattr(response, "data", None)
+        if not isinstance(raw_data, Sequence) or isinstance(raw_data, (str, bytes, bytearray)):
+            return []
+        return [
+            {str(k): v for k, v in item.items()}
+            for item in raw_data
+            if isinstance(item, Mapping)
+        ]
+
+    def _trusted_organization(
+        client,
+        user_id: str,
+        profile: Optional[Mapping[str, object]] = None,
+    ) -> Optional[str]:
         """The caller's organization from server-side data only: profiles.organization_id, then
         organization_members. Never the request body and never Cognito claims (custom:organization can be
         customer-writable). None when there is no client or no membership."""
-        if profile is not None and profile.get("organization_id"):
-            return profile["organization_id"]
+        if profile is not None:
+            org_val = profile.get("organization_id")
+            if isinstance(org_val, str) and org_val:
+                return org_val
         if not client or not user_id:
             return None
         if profile is None:
             try:
                 p_res = client.table("profiles").select("organization_id").eq("user_id", user_id).limit(1).execute()
-                if p_res.data and p_res.data[0].get("organization_id"):
-                    return p_res.data[0]["organization_id"]
+                p_rows = _as_mapping_rows(p_res)
+                if p_rows:
+                    org_val = p_rows[0].get("organization_id")
+                    if isinstance(org_val, str) and org_val:
+                        return org_val
             except Exception as e:
                 logger.warning("Could not read the caller's profile organization (%s).", type(e).__name__)
         try:
             m_res = client.table("organization_members").select("organization_id").eq("user_id", user_id).limit(1).execute()
-            m_data = m_res.data if hasattr(m_res, "data") else []
-            if m_data and m_data[0].get("organization_id"):
-                return m_data[0]["organization_id"]
+            m_rows = _as_mapping_rows(m_res)
+            if m_rows:
+                org_val = m_rows[0].get("organization_id")
+                if isinstance(org_val, str) and org_val:
+                    return org_val
         except Exception as e:
             logger.warning("Could not read organization membership (%s).", type(e).__name__)
         return None
@@ -194,8 +217,11 @@ try:
         logger.info(f"[DIAGNOSTIC] 1. Token received: {has_token} (scheme={auth_scheme}, length={token_len})")
 
         client = get_supabase_client()
-        is_dashboard_route = bool(payload.current_path and payload.current_path.startswith("/dashboard"))
-        is_auth_role = payload.user_role in ("customer", "admin")
+        raw_path = (payload.current_path or "").strip()
+        # Only private workspace dashboard routes require a verified session regardless of payload role;
+        # public pages including /llm and /llm/playground allow guest knowledge queries (public docs only).
+        is_dashboard_route = raw_path.startswith("/dashboard")
+        is_auth_role = payload.user_role in ("customer", "admin", "superadmin")
 
         # Task 13: Ensure authenticated users' messages are never silently saved with NULL user_id.
         if (is_dashboard_route or is_auth_role) and not auth_user:
@@ -216,10 +242,10 @@ try:
                 )
 
             # Task 8: Check profiles table and map Cognito sub to profiles.user_id
-            profile_rows = []
+            profile_rows: list[dict[str, object]] = []
             try:
                 p_res = client.table("profiles").select("*").eq("user_id", auth_user.user_id).limit(1).execute()
-                profile_rows = p_res.data if hasattr(p_res, "data") else []
+                profile_rows = _as_mapping_rows(p_res)
             except Exception as e:
                 logger.error("Failed to query the caller's profile (%s).", type(e).__name__)
             # No email fallback: the verified `sub` is the only identity. Matching a profile by the token's email
@@ -238,7 +264,7 @@ try:
                         conn.commit()
                     if ensured:
                         p_res = client.table("profiles").select("*").eq("user_id", auth_user.user_id).limit(1).execute()
-                        profile_rows = p_res.data if hasattr(p_res, "data") else []
+                        profile_rows = _as_mapping_rows(p_res)
                 except Exception as e:
                     logger.warning("Could not ensure the administrator's profile (%s).", type(e).__name__)
 
@@ -257,11 +283,17 @@ try:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="This account is not active. Please contact Inferxe support.",
                 )
-            payload.user_id = profile["user_id"]
+            raw_profile_uid = profile.get("user_id")
+            if not isinstance(raw_profile_uid, str) or not raw_profile_uid:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Finish signing in to the Inferxe console before using the signed-in assistant.",
+                )
+            payload.user_id = raw_profile_uid
             logger.info("[DIAGNOSTIC] 3. Profile resolved (role=%s).", profile.get("role"))
 
             # Organization from server-side data only (profile, then membership); never from Cognito claims.
-            resolved_org = _trusted_organization(client, profile["user_id"], profile)
+            resolved_org = _trusted_organization(client, raw_profile_uid, profile)
 
             if payload.organization_id and payload.organization_id != resolved_org and not auth_user.is_admin:
                 raise HTTPException(
@@ -301,9 +333,9 @@ try:
 
     @app.get("/api/chat/history", tags=["Supabase and RAG"], summary="Get Chat History by Session or User ID")
     def chat_history_handler(
-        session_id: str = None,
-        user_id: str = None,
-        organization_id: str = None,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        organization_id: Optional[str] = None,
         limit: int = 50,
         auth_user: Optional[AuthenticatedUser] = Depends(get_optional_user)
     ):
@@ -348,9 +380,10 @@ try:
 
         # Multi-tenant isolation guard:
         # If unauthenticated, ensure none of the returned turns belong to an authenticated user
-        if not auth_user and isinstance(history_resp, dict) and "history" in history_resp:
-            for item in history_resp["history"]:
-                if item.get("user_id"):
+        raw_history = history_resp.get("history") if isinstance(history_resp, Mapping) else None
+        if not auth_user and isinstance(raw_history, list):
+            for item in raw_history:
+                if isinstance(item, Mapping) and item.get("user_id"):
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail="Forbidden: This session belongs to an authenticated user."
@@ -360,8 +393,8 @@ try:
 
     @app.get("/api/chat/sessions", tags=["Supabase and RAG"], summary="Get User Chat Sessions")
     def chat_sessions_handler(
-        user_id: str = None,
-        organization_id: str = None,
+        user_id: Optional[str] = None,
+        organization_id: Optional[str] = None,
         limit: int = 20,
         auth_user: Optional[AuthenticatedUser] = Depends(get_optional_user)
     ):
@@ -398,8 +431,8 @@ try:
     @app.get("/api/documents/metadata", tags=["Supabase and Documents"], summary="List Uploaded Document Metadata")
     def documents_metadata_handler(
         limit: int = 50,
-        uploaded_by: str = None,
-        organization_id: str = None,
+        uploaded_by: Optional[str] = None,
+        organization_id: Optional[str] = None,
         auth_user: Optional[AuthenticatedUser] = Depends(get_optional_user)
     ):
         if not auth_user:
@@ -467,7 +500,7 @@ except Exception as _rag_err:
     logger.warning(f"Could not mount RAG chat endpoint: {_rag_err}")
 
 
-def _build_notifications_health() -> dict:
+def _build_notifications_health() -> dict[str, object]:
     db_connected = False
     pool_saturated = False
     db_name = PG_DB
@@ -515,7 +548,7 @@ def root():
 
 @app.get("/health")
 @app.get("/api/health")
-def health_check():
+def health_check() -> dict[str, object]:
     return _build_notifications_health()
 
 

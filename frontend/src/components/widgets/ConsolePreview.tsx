@@ -1,6 +1,5 @@
 import {
   Activity,
-  BrainCircuit,
   Cpu,
   HardDrive,
   KeyRound,
@@ -23,7 +22,6 @@ const SIDEBAR_GROUPS: { group: string; items: { id: TabId | string; label: strin
     items: [
       { id: 'gpus', label: 'GPU Marketplace', icon: Cpu, clickable: true },
       { id: 'deployments', label: 'Deployments', icon: Rocket, clickable: true },
-      { id: 'models', label: 'LLM Catalog', icon: BrainCircuit },
       { id: 'storage', label: 'Storage', icon: HardDrive },
     ],
   },

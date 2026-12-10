@@ -12,7 +12,6 @@ import {
   Activity,
   BellRing,
   Bookmark,
-  BrainCircuit,
   CreditCard,
   Cpu,
   FlaskConical,
@@ -38,7 +37,6 @@ export type Availability = 'live' | 'reference' | 'simulated' | 'unavailable'
 
 export type SectionId =
   | 'overview'
-  | 'models'
   | 'gpus'
   | 'playground'
   | 'deployments'
@@ -92,17 +90,6 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     capabilities: ['Account and organization status', 'Wallet balance and recent activity', 'Inference usage summary from real requests'],
   },
   {
-    id: 'models',
-    label: 'LLM Catalog',
-    path: 'models',
-    icon: BrainCircuit,
-    group: 'Compute & AI',
-    availability: 'reference',
-    description: 'Explore open-weight LLMs and estimate the GPU memory they need.',
-    availabilityNote: 'Reference specifications only — not live availability or pricing.',
-    capabilities: ['Searchable reference catalogue of open-weight models', 'VRAM and GPU-fit estimator', 'Side-by-side model comparison'],
-  },
-  {
     id: 'gpus',
     label: 'GPU Marketplace',
     path: 'gpus',
@@ -119,6 +106,8 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     path: 'playground',
     icon: FlaskConical,
     group: 'Compute & AI',
+    // Served in the standalone LLM Portal (/llm/playground); hidden from the GPU Portal sidebar while kept routable.
+    hideInNav: true,
     availability: 'live',
     description: 'Send prompts to the Inferxe inference API with your API key.',
     availabilityNote: 'Calls the real inference API. Availability depends on the model provider.',

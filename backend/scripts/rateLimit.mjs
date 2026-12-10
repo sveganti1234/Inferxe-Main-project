@@ -26,6 +26,7 @@ export const DEFAULT_RULES = [
   { name: 'admin-login', match: (p) => p === '/api/admin/login', limit: 20, windowMs: MINUTE },
   { name: 'sso', match: (p) => p === '/api/sso' || p.startsWith('/api/sso/'), limit: 30, windowMs: MINUTE },
   { name: 'chat', match: (p) => p === '/api/chat' || p.startsWith('/api/chat/'), limit: 20, windowMs: MINUTE },
+  { name: 'llm-chat', match: (p) => p === '/api/llm/chat', limit: 20, windowMs: MINUTE },
   { name: 'inference', match: (p) => p.startsWith('/api/v1/'), limit: 120, windowMs: MINUTE },
   { name: 'api', match: (p) => p.startsWith('/api/'), limit: 300, windowMs: MINUTE },
 ]

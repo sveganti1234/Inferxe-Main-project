@@ -23,12 +23,13 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from backend.database import supabase_client
 from backend.database.supabase_client import (
     get_supabase_credentials,
     is_supabase_configured,
     get_supabase_client,
     check_table_exists,
-    test_connection,
+    test_connection as check_supabase_connection,
     upsert_document_metadata,
     list_document_metadata,
     save_chat_history,
@@ -54,22 +55,22 @@ class TestSupabaseRAGIntegration(unittest.TestCase):
         self.test_session_id = f"test_session_{uuid.uuid4().hex[:10]}"
         self.test_user_id = "usr_admin"
 
-    def test_01_credentials_loading_from_root_env(self):
-        """Verify SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY load from root .env."""
+    def test_01_credentials_loading_from_env(self):
+        """Verify SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY load from .env or backend/.env."""
         url, key = get_supabase_credentials()
-        self.assertTrue(is_supabase_configured(), "Supabase must be configured in root .env")
+        self.assertTrue(is_supabase_configured(), "Supabase must be configured in root .env or backend/.env")
         self.assertIsNotNone(url, "SUPABASE_URL should not be None")
         self.assertIsNotNone(key, "SUPABASE_SERVICE_ROLE_KEY should not be None")
         self.assertTrue(url.startswith("https://"), "SUPABASE_URL must be a valid HTTPS URL")
         self.assertTrue(len(key) > 20, "SUPABASE_SERVICE_ROLE_KEY must be a valid key")
-        print("\n  ✔ [PASS] 1. Credentials loaded cleanly from root .env using python-dotenv")
+        print("\n  ✔ [PASS] 1. Credentials loaded cleanly from environment config")
 
     def test_02_connection_diagnostics(self):
         """Verify client initializes and reports table status."""
         client = get_supabase_client()
         self.assertIsNotNone(client, "Supabase client should initialize successfully")
 
-        diag = test_connection()
+        diag = check_supabase_connection()
         self.assertTrue(diag["connected"], "Client should connect to Supabase project")
         self.assertEqual(diag["status"], "healthy")
         self.assertIn("profiles", diag["tables"])
@@ -185,7 +186,7 @@ class TestSupabaseRAGIntegration(unittest.TestCase):
         _, secret_key = get_supabase_credentials()
         self.assertIsNotNone(secret_key)
 
-        diag = test_connection()
+        diag = check_supabase_connection()
         diag_str = str(diag)
         self.assertNotIn(secret_key, diag_str, "Service role key must NOT be present in diagnostic output")
 
@@ -198,6 +199,190 @@ class TestSupabaseRAGIntegration(unittest.TestCase):
         self.assertNotIn(secret_key, docs_str, "Service role key must NOT be present in document metadata")
 
         print("\n  ✔ [PASS] 6. Security verification passed: service role key is strictly isolated to backend")
+
+
+class TestSupabaseIsolatedMockIntegration(unittest.TestCase):
+    """Non-destructive isolated tests covering local cache fallback, deduplication, and secret isolation."""
+
+    def setUp(self):
+        import tempfile
+        from unittest.mock import patch
+
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        self._orig_cache_path = supabase_client.CACHE_DB_PATH
+        self._orig_cache_ready = supabase_client._local_cache_ready
+        supabase_client.CACHE_DB_PATH = Path(self._tmp_dir.name) / "test_rag_cache.db"
+        supabase_client._local_cache_ready = False
+        supabase_client.reset_supabase_client()
+        self._client_patch = patch.object(supabase_client, "get_supabase_client", return_value=None)
+        self._client_patch.start()
+        self.test_session_id = f"test_session_{uuid.uuid4().hex[:10]}"
+        self.test_user_id = "usr_isolated_test"
+
+    def tearDown(self):
+        self._client_patch.stop()
+        supabase_client.CACHE_DB_PATH = self._orig_cache_path
+        supabase_client._local_cache_ready = self._orig_cache_ready
+        supabase_client.reset_supabase_client()
+        self._tmp_dir.cleanup()
+
+    def test_unconfigured_env_returns_none_safely(self):
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_SERVICE_ROLE_KEY": ""}, clear=False):
+            supabase_client.reset_supabase_client()
+            self.assertFalse(is_supabase_configured())
+            self.assertEqual(get_supabase_credentials(), (None, None))
+            self._client_patch.stop()
+            try:
+                self.assertIsNone(get_supabase_client())
+            finally:
+                self._client_patch.start()
+
+    def test_document_metadata_deduplication_local_cache(self):
+        doc_id = f"doc_mock_{uuid.uuid4().hex[:10]}"
+        res1 = upsert_document_metadata(
+            document_id=doc_id,
+            filename="specs.json",
+            file_type="json",
+            uploaded_by=self.test_user_id,
+            file_size_bytes=512,
+            file_hash="abc123",
+            status="processed",
+            chunk_count=4,
+            visibility="public",
+        )
+        res2 = upsert_document_metadata(
+            document_id=doc_id,
+            filename="specs.json",
+            file_type="json",
+            uploaded_by=self.test_user_id,
+            file_size_bytes=512,
+            file_hash="abc123",
+            status="reindexed",
+            chunk_count=6,
+            visibility="public",
+        )
+        self.assertTrue(res1.get("ok"))
+        self.assertTrue(res2.get("ok"))
+        docs = list_document_metadata(limit=10)
+        matching = [d for d in docs if d.get("document_id") == doc_id]
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(matching[0]["status"], "reindexed")
+        self.assertEqual(matching[0]["chunk_count"], 6)
+
+    def test_chat_history_unavailable_when_unconfigured(self):
+        res = save_chat_history(
+            session_id=self.test_session_id,
+            question="What GPUs are supported?",
+            answer="Inferxe lists L4, L40S, and H100 GPUs.",
+            user_id=None,
+        )
+        self.assertFalse(res.get("saved"))
+        self.assertTrue(res.get("unavailable"))
+        self.assertEqual(get_chat_history(session_id=self.test_session_id), [])
+
+    def test_chat_history_storage_and_session_retrieval_mocked_supabase(self):
+        from unittest.mock import patch
+
+        tables = {
+            "profiles": [{"user_id": self.test_user_id}],
+            "organizations": [{"id": "org_mock_1"}],
+            "chat_history": [],
+        }
+
+        class _MockResult:
+            def __init__(self, data):
+                self.data = data
+
+        class _MockQuery:
+            def __init__(self, rows):
+                self._rows = rows
+                self._filters = []
+                self._order_key = None
+                self._desc = False
+                self._limit = None
+                self._insert_row = None
+
+            def select(self, *_a, **_k):
+                return self
+
+            def eq(self, key, val):
+                self._filters.append((key, val))
+                return self
+
+            def order(self, key, desc=False):
+                self._order_key = key
+                self._desc = desc
+                return self
+
+            def limit(self, n):
+                self._limit = n
+                return self
+
+            def insert(self, record):
+                self._insert_row = dict(record)
+                return self
+
+            def execute(self):
+                if self._insert_row is not None:
+                    self._rows.append(self._insert_row)
+                    return _MockResult([self._insert_row])
+                matched = [
+                    r for r in self._rows
+                    if all(r.get(k) == v for k, v in self._filters)
+                ]
+                if self._order_key:
+                    matched.sort(key=lambda r: r.get(self._order_key) or "", reverse=self._desc)
+                if self._limit is not None:
+                    matched = matched[: self._limit]
+                return _MockResult(matched)
+
+        class _MockClient:
+            def table(self, name):
+                return _MockQuery(tables.setdefault(name, []))
+
+        mock_client = _MockClient()
+        self._client_patch.stop()
+        try:
+            with patch.object(supabase_client, "get_supabase_client", return_value=mock_client):
+                res1 = save_chat_history(
+                    session_id=self.test_session_id,
+                    question="What GPUs are supported?",
+                    answer="Inferxe lists L4, L40S, and H100 GPUs.",
+                    user_id=self.test_user_id,
+                    organization_id="org_mock_1",
+                    grounded=True,
+                    status="success",
+                    sources=[{"source_file": "dataset_1.json"}],
+                    processing_time_ms=42,
+                )
+                self.assertTrue(res1.get("saved"))
+                bad_user = save_chat_history(
+                    session_id=self.test_session_id,
+                    question="Test unknown profile",
+                    answer="Denied",
+                    user_id="usr_nonexistent",
+                )
+                self.assertFalse(bad_user.get("saved"))
+                rows = get_chat_history(session_id=self.test_session_id, user_id=self.test_user_id)
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["question"], "What GPUs are supported?")
+                sessions = get_chat_sessions(user_id=self.test_user_id)
+                self.assertTrue(any(s.get("session_id") == self.test_session_id for s in sessions))
+        finally:
+            self._client_patch.start()
+
+    def test_diagnostics_and_queries_never_leak_service_role_key(self):
+        from unittest.mock import patch
+
+        dummy_secret = "dummy_service_role_secret_never_leak_123456"
+        with patch.dict(os.environ, {"SUPABASE_SERVICE_ROLE_KEY": dummy_secret}, clear=False):
+            diag = check_supabase_connection()
+            history = get_chat_history(limit=5)
+            docs = list_document_metadata(limit=5)
+            for out in (diag, history, docs):
+                self.assertNotIn(dummy_secret, str(out))
 
 
 if __name__ == "__main__":

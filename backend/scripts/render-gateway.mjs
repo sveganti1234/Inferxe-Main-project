@@ -10,6 +10,7 @@
  * Exposes everything on 0.0.0.0:$PORT. CORS uses an explicit origin allowlist (corsPolicy.mjs).
  */
 
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -108,12 +109,20 @@ const childState = {
 
 let shuttingDown = false
 
+const internalChatToken =
+  (process.env.INFERXE_INTERNAL_CHAT_TOKEN || '').trim() || crypto.randomBytes(32).toString('hex')
+const internalChatTokenHash =
+  (process.env.INFERXE_INTERNAL_CHAT_TOKEN_SHA256 || '').trim() ||
+  crypto.createHash('sha256').update(internalChatToken).digest('hex')
+
 function startPythonWorker(name, python, spec) {
   if (shuttingDown) return
   const env = {
     ...process.env,
     PYTHONPATH: [ROOT_DIR, BACKEND_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
     INFERENCE_DEMO_MODE: process.env.INFERENCE_DEMO_MODE || 'false', // production gateway: never simulate unless explicitly enabled
+    INFERXE_INTERNAL_CHAT_TOKEN: internalChatToken,
+    INFERXE_INTERNAL_CHAT_TOKEN_SHA256: internalChatTokenHash,
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
   }
@@ -251,6 +260,13 @@ function rateLimitStore() {
 const rateLimiter = createRateLimiter({ store: rateLimitStore() })
 
 function routeApi(req, res, pathname) {
+  if (pathname === '/api/v1/internal' || pathname.startsWith('/api/v1/internal/')) {
+    res.statusCode = 404
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.end(JSON.stringify({ ok: false, error: 'Not found' }))
+    return
+  }
+
   if (isInferenceRoute(pathname)) {
     return proxyRequest(req, res, INFERENCE_PORT)
   }

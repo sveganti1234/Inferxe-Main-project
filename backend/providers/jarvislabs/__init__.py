@@ -1,10 +1,10 @@
 """
 JarvisLabs.ai Provider Adapter Package
 ======================================
-Implements integration with JarvisLabs cloud GPU platform.
+Plug-and-play cloud GPU adapter following the same layout as RunPodGpuProvider.
 """
 
-from .client import JarvisLabsClient
 from .adapter import JarvisLabsGpuProvider
+from .config import JarvisLabsConfig, load_jarvislabs_config
 
-__all__ = ["JarvisLabsClient", "JarvisLabsGpuProvider"]
+__all__ = ["JarvisLabsGpuProvider", "JarvisLabsConfig", "load_jarvislabs_config"]

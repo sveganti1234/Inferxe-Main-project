@@ -32,11 +32,18 @@ class MockGpuProvider(BaseGpuProvider):
     supports_notebooks = True
     supports_custom_images = True
     supports_exposed_ports = True
+    supports_reconciliation = True
+    supports_health_telemetry = True
+    supports_temperature_telemetry = True
+    supports_utilization_telemetry = True
+    supports_memory_telemetry = True
+    is_mock = True
 
     MOCK_PUBLIC_PORT_BASE = 40000
 
     def __init__(self):
         self._instances: Dict[str, InstanceHandle] = {}
+        self._deployment_index: Dict[str, str] = {}
         self._start_times: Dict[str, float] = {}
         # What a real host would hold in ~/.ssh/authorized_keys; lets tests assert key delivery.
         self.authorized_keys: Dict[str, List[str]] = {}
@@ -52,7 +59,8 @@ class MockGpuProvider(BaseGpuProvider):
         return "Inferxe Mock Provider"
 
     async def list_offerings(self) -> List[GpuOffering]:
-        """Returns standard DPR reference GPU hardware catalogue."""
+        """Returns standard DPR reference GPU hardware catalogue (tagged data_source='mock')."""
+        caps = self.capabilities()
         return [
             GpuOffering(
                 gpu_id="l4",
@@ -69,6 +77,14 @@ class MockGpuProvider(BaseGpuProvider):
                 region="in-south-1",
                 available_quantity=16,
                 is_available=True,
+                vendor="NVIDIA",
+                model="L4 Tensor Core",
+                provider_gpu_id="l4",
+                runtime_family="CUDA",
+                original_price=41.0,
+                original_currency="INR",
+                capabilities=caps,
+                data_source="mock",
             ),
             GpuOffering(
                 gpu_id="l40s",
@@ -85,6 +101,14 @@ class MockGpuProvider(BaseGpuProvider):
                 region="in-south-1",
                 available_quantity=24,
                 is_available=True,
+                vendor="NVIDIA",
+                model="L40S Tensor Core",
+                provider_gpu_id="l40s",
+                runtime_family="CUDA",
+                original_price=118.0,
+                original_currency="INR",
+                capabilities=caps,
+                data_source="mock",
             ),
             GpuOffering(
                 gpu_id="h100-sxm5",
@@ -101,6 +125,14 @@ class MockGpuProvider(BaseGpuProvider):
                 region="in-south-1",
                 available_quantity=8,
                 is_available=True,
+                vendor="NVIDIA",
+                model="H100 SXM5",
+                provider_gpu_id="h100-sxm5",
+                runtime_family="CUDA",
+                original_price=330.0,
+                original_currency="INR",
+                capabilities=caps,
+                data_source="mock",
             ),
             GpuOffering(
                 gpu_id="a100-80gb",
@@ -117,6 +149,14 @@ class MockGpuProvider(BaseGpuProvider):
                 region="in-south-1",
                 available_quantity=12,
                 is_available=True,
+                vendor="NVIDIA",
+                model="A100 PCIe 80GB",
+                provider_gpu_id="a100-80gb",
+                runtime_family="CUDA",
+                original_price=220.0,
+                original_currency="INR",
+                capabilities=caps,
+                data_source="mock",
             ),
             GpuOffering(
                 gpu_id="rtx-4090",
@@ -133,6 +173,14 @@ class MockGpuProvider(BaseGpuProvider):
                 region="in-south-1",
                 available_quantity=32,
                 is_available=True,
+                vendor="NVIDIA",
+                model="GeForce RTX 4090",
+                provider_gpu_id="rtx-4090",
+                runtime_family="CUDA",
+                original_price=65.0,
+                original_currency="INR",
+                capabilities=caps,
+                data_source="mock",
             ),
         ]
 
@@ -146,6 +194,13 @@ class MockGpuProvider(BaseGpuProvider):
         return False
 
     async def provision_instance(self, request: ProvisionRequest) -> InstanceHandle:
+        # Duplicate launch prevention: return already active handle for the same deployment_id
+        existing_id = self._deployment_index.get(request.deployment_id)
+        if existing_id and existing_id in self._instances:
+            existing = self._instances[existing_id]
+            if existing.status != InstanceStatusEnum.TERMINATED:
+                return existing
+
         offerings = await self.list_offerings()
         offering = next((o for o in offerings if o.gpu_id == request.gpu_id), None)
         if not offering or not offering.is_available:
@@ -172,9 +227,13 @@ class MockGpuProvider(BaseGpuProvider):
             created_at=now,
             hourly_price_inr=offering.hourly_price_inr,
             hourly_price_usd=offering.hourly_price_usd,
+            original_price=offering.original_price,
+            original_currency=offering.original_currency,
+            data_source="mock",
         )
 
         self._instances[provider_id_str] = handle
+        self._deployment_index[request.deployment_id] = provider_id_str
         self._start_times[provider_id_str] = time.time()
         self.authorized_keys[provider_id_str] = list(request.ssh_public_keys)
         self.containers[provider_id_str] = {
@@ -183,6 +242,19 @@ class MockGpuProvider(BaseGpuProvider):
             "service_ports": [p.model_copy() for p in request.service_ports],
         }
         return handle
+
+    async def list_instances(self) -> List[InstanceStatus]:
+        statuses: List[InstanceStatus] = []
+        for inst_id, handle in self._instances.items():
+            if handle.status != InstanceStatusEnum.TERMINATED:
+                statuses.append(await self.get_instance_status(inst_id))
+        return statuses
+
+    async def find_instance_by_deployment(self, deployment_id: str) -> Optional[InstanceHandle]:
+        provider_instance_id = self._deployment_index.get(deployment_id)
+        if not provider_instance_id:
+            return None
+        return self._instances.get(provider_instance_id)
 
     async def get_instance_status(self, provider_instance_id: str) -> InstanceStatus:
         if provider_instance_id not in self._instances:
@@ -208,6 +280,9 @@ class MockGpuProvider(BaseGpuProvider):
             host_ip=handle.host_ip,
             ssh_port=handle.ssh_port,
             port_mappings=dict(handle.port_mappings),
+            gpu_id=handle.gpu_id,
+            provider_id=self.provider_id,
+            data_source="mock",
         )
 
     async def pause_instance(self, provider_instance_id: str) -> bool:

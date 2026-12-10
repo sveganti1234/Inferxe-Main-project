@@ -858,3 +858,64 @@ html.light .bot-chat-send-btn:disabled,
   color: #8fa699;
   box-shadow: none;
 }
+
+/* ── Source Citations & Error Bubble ────────────────────────── */
+.bot-chat-msg--error .bot-chat-msg__bubble {
+  background: #fdf2f2;
+  border-color: rgba(185, 28, 28, 0.35);
+  color: #7f1d1d;
+}
+
+.bot-msg-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(14, 91, 60, 0.16);
+}
+
+.bot-msg-sources__label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #1b4d37;
+  letter-spacing: 0.01em;
+}
+
+.bot-msg-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(14, 91, 60, 0.08);
+  border: 1px solid rgba(14, 91, 60, 0.24);
+  color: #0e5b3c;
+  text-decoration: none;
+}
+
+a.bot-msg-source-chip:hover {
+  background: rgba(14, 91, 60, 0.16);
+  border-color: rgba(14, 91, 60, 0.45);
+}
+
+[data-theme='light'] .bot-msg-sources,
+html[data-theme='light'] .bot-msg-sources,
+html.light .bot-msg-sources,
+.bot-chat-wrapper[data-theme='light'] .bot-msg-sources,
+.bot-chat-window[data-theme='light'] .bot-msg-sources {
+  border-top-color: rgba(14, 91, 60, 0.14);
+}
+
+[data-theme='light'] .bot-msg-source-chip,
+html[data-theme='light'] .bot-msg-source-chip,
+html.light .bot-msg-source-chip,
+.bot-chat-wrapper[data-theme='light'] .bot-msg-source-chip,
+.bot-chat-window[data-theme='light'] .bot-msg-source-chip {
+  background: rgba(14, 91, 60, 0.08);
+  border-color: rgba(14, 91, 60, 0.24);
+  color: #0e5b3c;
+}

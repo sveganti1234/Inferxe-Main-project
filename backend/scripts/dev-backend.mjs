@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
@@ -52,7 +53,6 @@ function validateEnvironment() {
       'Missing backend/.env. Using default local environment values.',
     )
   }
-
   if (frontendEnv) {
     try {
       assertNoFrontendSupabaseSecrets(frontendEnv)
@@ -135,6 +135,7 @@ function validateEnvironment() {
     warnings,
     inferencePort: Number(effective.INFERENCE_PORT || process.env.INFERENCE_PORT || 8001),
     notificationsPort: Number(effective.NOTIFICATIONS_PORT || process.env.NOTIFICATIONS_PORT || 8002),
+    llmPortalPort: Number(effective.LLM_PORTAL_PORT || process.env.LLM_PORTAL_PORT || 8003),
     searchPort: Number(effective.SEARCH_PORT || process.env.SEARCH_PORT || 8765),
   }
 }
@@ -373,9 +374,10 @@ async function main() {
     )
   }
 
-  const { inferencePort, notificationsPort, searchPort } = envCheck
+  const { inferencePort, notificationsPort, searchPort, llmPortalPort } = envCheck
   const infPortOpen = await isPortOpen(inferencePort)
   const notifPortOpen = await isPortOpen(notificationsPort)
+  const llmPortOpen = await isPortOpen(llmPortalPort)
 
   if (CHECK_ONLY) {
     console.log(
@@ -384,11 +386,87 @@ async function main() {
     process.exit(0)
   }
 
+  const rawNvidiaKey = (envCheck.effective.NVIDIA_API_KEY || process.env.NVIDIA_API_KEY || '').trim()
+  const nvidiaConfigured = Boolean(rawNvidiaKey) && !rawNvidiaKey.includes('your-key-here')
+  const ollamaBaseUrl = (
+    envCheck.effective.OLLAMA_BASE_URL ||
+    process.env.OLLAMA_BASE_URL ||
+    'http://127.0.0.1:11434'
+  )
+    .trim()
+    .replace(/\/+$/, '')
+  const defaultOllamaModel = (
+    envCheck.effective.RAG_OLLAMA_MODEL ||
+    process.env.RAG_OLLAMA_MODEL ||
+    'qwen2.5:1.5b'
+  ).trim()
+  const ollamaProbe = !nvidiaConfigured
+    ? await httpGetJson(`${ollamaBaseUrl}/api/tags`, 1500)
+    : { ok: false, json: null }
+  const detectedOllamaModels = Array.isArray(ollamaProbe.json?.models)
+    ? ollamaProbe.json.models
+        .map((m) => (m && typeof m.name === 'string' ? m.name.trim() : ''))
+        .filter((name) => name && !name.includes('embed'))
+    : []
+  const ollamaReady = Boolean(ollamaProbe.ok && detectedOllamaModels.length > 0)
+  const chosenOllamaDefault = detectedOllamaModels.includes(defaultOllamaModel)
+    ? defaultOllamaModel
+    : detectedOllamaModels[0] || defaultOllamaModel
+
+  const inferOllamaEnabled =
+    envCheck.effective.INFERENCE_OLLAMA_ENABLED ||
+    process.env.INFERENCE_OLLAMA_ENABLED ||
+    (!nvidiaConfigured && ollamaReady ? 'true' : 'false')
+  const llmPortalOllamaEnabled =
+    envCheck.effective.LLM_PORTAL_OLLAMA_ENABLED ||
+    process.env.LLM_PORTAL_OLLAMA_ENABLED ||
+    (!nvidiaConfigured && ollamaReady ? 'true' : 'false')
+
+  if (ollamaReady && !nvidiaConfigured) {
+    console.log(
+      `[inferxe] Local Ollama detected at ${ollamaBaseUrl} (default: ${chosenOllamaDefault}; chat models: ${detectedOllamaModels.join(', ')}). Inference API & LLM Portal will use Ollama instead of Demo mode.`,
+    )
+  }
+
+  const internalChatToken =
+    (envCheck.effective.INFERXE_INTERNAL_CHAT_TOKEN || process.env.INFERXE_INTERNAL_CHAT_TOKEN || '').trim() ||
+    crypto.randomBytes(32).toString('hex')
+  const internalChatTokenHash =
+    (envCheck.effective.INFERXE_INTERNAL_CHAT_TOKEN_SHA256 || process.env.INFERXE_INTERNAL_CHAT_TOKEN_SHA256 || '').trim() ||
+    crypto.createHash('sha256').update(internalChatToken).digest('hex')
+
   const childEnv = {
     ...process.env,
     PYTHONPATH: [ROOT_DIR, BACKEND_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
-    // Local dev only: simulate inference when no NVIDIA key is set. Set INFERENCE_DEMO_MODE=false in .env to disable.
-    INFERENCE_DEMO_MODE: envCheck.effective.INFERENCE_DEMO_MODE || process.env.INFERENCE_DEMO_MODE || 'true',
+    // Local dev only: prefer local Ollama when running without NVIDIA_API_KEY; fall back to simulated demo replies otherwise.
+    INFERENCE_OLLAMA_ENABLED: inferOllamaEnabled,
+    INFERENCE_OLLAMA_MODEL:
+      envCheck.effective.INFERENCE_OLLAMA_MODEL || process.env.INFERENCE_OLLAMA_MODEL || chosenOllamaDefault,
+    INFERENCE_OLLAMA_ALLOWED_MODELS:
+      envCheck.effective.INFERENCE_OLLAMA_ALLOWED_MODELS ||
+      process.env.INFERENCE_OLLAMA_ALLOWED_MODELS ||
+      detectedOllamaModels.join(','),
+    INFERENCE_DEMO_MODE:
+      envCheck.effective.INFERENCE_DEMO_MODE ||
+      process.env.INFERENCE_DEMO_MODE ||
+      (inferOllamaEnabled === 'true' ? 'false' : 'true'),
+    LLM_PORTAL_OLLAMA_ENABLED: llmPortalOllamaEnabled,
+    LLM_PORTAL_OLLAMA_MODEL:
+      envCheck.effective.LLM_PORTAL_OLLAMA_MODEL || process.env.LLM_PORTAL_OLLAMA_MODEL || chosenOllamaDefault,
+    LLM_PORTAL_OLLAMA_ALLOWED_MODELS:
+      envCheck.effective.LLM_PORTAL_OLLAMA_ALLOWED_MODELS ||
+      process.env.LLM_PORTAL_OLLAMA_ALLOWED_MODELS ||
+      detectedOllamaModels.join(','),
+    LLM_PORTAL_DEMO_MODE:
+      envCheck.effective.LLM_PORTAL_DEMO_MODE ||
+      process.env.LLM_PORTAL_DEMO_MODE ||
+      (llmPortalOllamaEnabled === 'true' ? 'false' : 'true'),
+    RAG_OLLAMA_FALLBACK_DIRECT:
+      envCheck.effective.RAG_OLLAMA_FALLBACK_DIRECT ||
+      process.env.RAG_OLLAMA_FALLBACK_DIRECT ||
+      (ollamaReady ? 'true' : 'false'),
+    INFERXE_INTERNAL_CHAT_TOKEN: internalChatToken,
+    INFERXE_INTERNAL_CHAT_TOKEN_SHA256: internalChatTokenHash,
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
   }
@@ -479,7 +557,37 @@ async function main() {
     })
   }
 
-  // 3. Optional Web Search Proxy (Port 8765)
+  // 3. LLM Portal chat service (Port 8003): separate from the GPU inference service above.
+  if (llmPortOpen) {
+    const probe = await httpGetJson(`http://127.0.0.1:${llmPortalPort}/api/llm/health`, REUSE_PROBE_TIMEOUT_MS)
+    if (probe.ok && probe.json?.service === 'inferxe-llm-portal-api') {
+      console.log(`[llm-portal:${llmPortalPort}] Already running and healthy; reusing existing service.`)
+    } else {
+      console.error(
+        `[error] Port ${llmPortalPort} is already in use by another process. Free port ${llmPortalPort} or set LLM_PORTAL_PORT in backend/.env.`,
+      )
+      process.exit(1)
+    }
+  } else {
+    spawnSpecs.push({
+      name: `llm-portal:${llmPortalPort}`,
+      cwd: BACKEND_DIR,
+      args: [
+        ...selected.prefixArgs,
+        '-m',
+        'uvicorn',
+        'llm_portal.main:app',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        String(llmPortalPort),
+        ...reloadArgs,
+      ],
+      healthUrl: `http://127.0.0.1:${llmPortalPort}/api/llm/health`,
+    })
+  }
+
+  // 4. Optional Web Search Proxy (Port 8765)
   if (WITH_SEARCH) {
     if (selected.missing_opt.includes('ddgs')) {
       console.warn('[warn] --with-search requested, but `ddgs` package is not installed; skipping port 8765.')
@@ -543,6 +651,7 @@ async function main() {
     console.log('='.repeat(68))
     console.log(` Notifications & RAG API : http://127.0.0.1:${notificationsPort}  (health: /health)`)
     console.log(` Inference & Compute API : http://127.0.0.1:${inferencePort}  (health: /api/v1/health)`)
+    console.log(` LLM Portal API          : http://127.0.0.1:${llmPortalPort}  (health: /api/llm/health)`)
     if (WITH_SEARCH && children.some((c) => c.name.startsWith('search:'))) {
       console.log(` Web Search Proxy        : http://127.0.0.1:${searchPort}  (health: /health)`)
     }

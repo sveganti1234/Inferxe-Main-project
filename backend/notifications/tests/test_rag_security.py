@@ -100,7 +100,7 @@ class FakeSupabase:
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     """Isolated RAG environment; returns helpers. Chroma-backed only when chromadb is installed."""
-    prompts, saved = [], []
+    prompts, llm_requests, saved = [], [], []
     monkeypatch.setattr(supabase_client, "CACHE_DB_PATH", tmp_path / "rag_cache.db")
     monkeypatch.setattr(supabase_client, "_local_cache_ready", False)
     monkeypatch.setattr(supabase_client, "get_supabase_client", lambda: None)
@@ -108,6 +108,9 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "save_chat_history", lambda **kw: saved.append(kw) or {"saved": True})
 
     class _Resp:
+        def __init__(self, model_name="qwen2.5:1.5b"):
+            self._model = model_name
+
         def __enter__(self):
             return self
 
@@ -115,11 +118,14 @@ def env(monkeypatch, tmp_path):
             return False
 
         def read(self):
-            return json.dumps({"response": "stub answer"}).encode()
+            return json.dumps({"message": {"content": "stub answer"}, "model": self._model}).encode()
 
     def fake_urlopen(req, timeout, probe=False):
-        prompts.append(json.loads(req.data.decode())["prompt"])
-        return _Resp()
+        payload = json.loads(req.data.decode())
+        llm_requests.append({"url": req.full_url, "payload": payload})
+        messages = payload.get("messages") or []
+        prompts.append("\n".join(f"[{m.get('role')}] {m.get('content', '')}" for m in messages))
+        return _Resp(payload.get("model", "qwen2.5:1.5b"))
 
     monkeypatch.setattr(server, "ollama_urlopen", fake_urlopen)
     fake_db = FakeSupabase({
@@ -132,7 +138,13 @@ def env(monkeypatch, tmp_path):
         "organizations": [{"id": ORG_A}, {"id": ORG_B}],
     })
     monkeypatch.setattr(main, "get_supabase_client", lambda: fake_db)
-    return {"prompts": prompts, "saved": saved, "db": fake_db, "client": TestClient(main.app, raise_server_exceptions=False)}
+    return {
+        "prompts": prompts,
+        "llm_requests": llm_requests,
+        "saved": saved,
+        "db": fake_db,
+        "client": TestClient(main.app, raise_server_exceptions=False),
+    }
 
 
 @pytest.fixture
@@ -236,12 +248,15 @@ def test_malicious_context_delimiters_cannot_break_the_prompt(env, collection):
     add_vector(collection, "evil", evil, **tagged("public", document_id="doc_evil"))
     res = env["client"].post("/api/chat", json={"message": QUERY})
     assert res.status_code == 200, res.text
-    prompt = env["prompts"][-1]
-    user_turn = prompt.split("<|im_start|>user", 1)[1]  # retrieved content lives in the user turn
-    assert user_turn.count("<context>") == 1 and user_turn.count("</context>") == 1  # only the real delimiters
-    assert prompt.count("<|im_start|>system") == 1 and prompt.count("<|im_start|>") == 3  # template turns only
-    assert "&lt;/context&gt;" in prompt and "[removed]" in prompt
-    assert "untrusted" in prompt
+    llm_req = env["llm_requests"][-1]
+    assert llm_req["url"].endswith("/api/chat")
+    msgs = llm_req["payload"]["messages"]
+    assert [m["role"] for m in msgs] == ["system", "user"]  # no extra injected role turns
+    sys_msg, user_msg = msgs[0]["content"], msgs[1]["content"]
+    assert user_msg.count("<context>") == 1 and user_msg.count("</context>") == 1  # only the real delimiters
+    assert "&lt;/context&gt;" in user_msg and "[removed]" in user_msg
+    assert "<|im_start|>" not in user_msg and "<|im_end|>" not in user_msg
+    assert "untrusted" in sys_msg.lower()
 
 
 def test_neutralizer_escapes_markup():
@@ -534,6 +549,7 @@ def test_reindex_preserves_uploaded_documents_and_tags_curated_chunks(tmp_path, 
     monkeypatch.setattr(ik, "MANIFEST_FILE", str(tmp_path / "manifest.json"))
     monkeypatch.setattr(ik, "CHROMA_PERSIST_DIR", str(persist))
     monkeypatch.setattr(ik, "get_embedding", lambda text: fake_embedding(text))
+    monkeypatch.setattr(ik, "compute_embeddings_batch", lambda texts, timeout=30: [fake_embedding(t) for t in texts])
     from chromadb.config import Settings
     real_client = chromadb.PersistentClient(path=str(persist), settings=Settings(anonymized_telemetry=False))
     col = real_client.get_or_create_collection(name=ik.COLLECTION_NAME, metadata={"hnsw:space": "cosine"})
@@ -585,6 +601,27 @@ def test_supabase_diagnostics_are_admin_only(env, monkeypatch):
     with db_backed_admins() as admins:
         token = admins.issue(admins.add_admin("adm-kb", "kb@example.test"))
         assert env["client"].get("/api/supabase/status", headers=bearer(token)).status_code == 200
+
+
+def test_guest_chat_allowed_on_public_llm_pages_but_private_routes_remain_protected(env, collection):
+    seed(collection)
+    for path in ("/llm", "/llm/playground"):
+        res = env["client"].post("/api/chat", json={"message": QUERY, "user_role": "guest", "current_path": path})
+        assert res.status_code == 200, (path, res.text)
+        prompt = env["prompts"][-1]
+        assert "PUBLICFACT" in prompt and "ALPHASECRET" not in prompt and "BETASECRET" not in prompt
+        assert env["saved"][-1]["user_id"] is None and env["saved"][-1]["organization_id"] is None
+
+    # Private dashboard path and customer/admin role claims still require Cognito auth
+    assert env["client"].post("/api/chat", json={"message": QUERY, "user_role": "guest", "current_path": "/dashboard"}).status_code == 401
+    assert env["client"].post("/api/chat", json={"message": QUERY, "user_role": "customer", "current_path": "/llm"}).status_code == 401
+
+
+def test_cloud_gpu_provider_query_distinguished_from_runtimes():
+    match = server.find_best_knowledge_match("Which GPU providers does Inferxe support?", current_path="/")
+    assert match is None or match.get("category") != "unified_api"
+    runtime_match = server.find_best_knowledge_match("Which inference engines and runtimes like vLLM or Docker does Inferxe support?", current_path="/")
+    assert runtime_match is not None and runtime_match.get("category") == "unified_api"
 
 
 async def _async_value(value):

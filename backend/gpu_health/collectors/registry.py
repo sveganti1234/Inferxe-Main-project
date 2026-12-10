@@ -10,8 +10,10 @@ try:
     from gpu_health.core.collector import BaseGpuCollector
 except ImportError:
     from ..core.collector import BaseGpuCollector  # type: ignore
+from .composite_collector import CompositeGpuCollector
 from .mock_collector import MockGpuCollector
 from .nvidia_collector import NvidiaGpuCollector
+from .provider_collector import ProviderCatalogCollector
 
 
 class CollectorRegistry:
@@ -22,6 +24,7 @@ class CollectorRegistry:
         # Pre-register core collectors (runtime mock fleet mirrors the 5 marketplace GPUs)
         self.register(MockGpuCollector(include_test_fixtures=False))
         self.register(NvidiaGpuCollector())
+        self.register(ProviderCatalogCollector())
 
     def register(self, collector: BaseGpuCollector) -> None:
         """Register a new collector adapter."""
@@ -54,11 +57,10 @@ class CollectorRegistry:
     def get_preferred_collector(self) -> BaseGpuCollector:
         """
         Select the active GPU collector:
-        1. Honor explicit GPU_HEALTH_COLLECTOR ('nvidia' or 'mock') if configured.
+        1. Honor explicit GPU_HEALTH_COLLECTOR ('nvidia', 'provider_catalog', 'composite', or 'mock').
         2. Check whether the website has a real GPU provider enabled:
-           - If the website only uses mock providers (no real provider configured),
-             use MockGpuCollector so the dashboard mirrors mock cloud GPUs instead of laptop hardware.
-           - Otherwise (or when used standalone), try live hardware (nvidia) first, falling back to mock.
+           - If only mock providers are enabled, use MockGpuCollector cleanly.
+           - Otherwise, combine local NVIDIA telemetry (if present) and configured cloud providers.
         """
         configured = (os.getenv("GPU_HEALTH_COLLECTOR") or "auto").strip().lower()
         if configured == "mock":
@@ -67,14 +69,27 @@ class CollectorRegistry:
             nvidia = self._collectors.get("nvidia")
             if nvidia and nvidia.is_available():
                 return nvidia
+        if configured == "provider_catalog":
+            provider_col = self._collectors.get("provider_catalog")
+            if provider_col and provider_col.is_available():
+                return provider_col
 
         has_real_provider = self._has_real_website_gpu_provider()
         if has_real_provider is False:
             return self._collectors.get("mock", MockGpuCollector(include_test_fixtures=False))
 
         nvidia = self._collectors.get("nvidia")
+        provider_col = self._collectors.get("provider_catalog")
+        active_collectors: List[BaseGpuCollector] = []
         if nvidia and nvidia.is_available():
-            return nvidia
+            active_collectors.append(nvidia)
+        if provider_col and provider_col.is_available():
+            active_collectors.append(provider_col)
+
+        if len(active_collectors) == 1:
+            return active_collectors[0]
+        if len(active_collectors) > 1:
+            return CompositeGpuCollector(active_collectors)
         return self._collectors.get("mock", MockGpuCollector(include_test_fixtures=False))
 
 

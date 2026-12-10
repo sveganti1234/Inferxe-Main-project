@@ -35,6 +35,15 @@ test.before(async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   baseUrl = `http://127.0.0.1:${server.address().port}`
   supabase = createClient(baseUrl, 'local-mock-service-key', { auth: { persistSession: false, autoRefreshToken: false } })
+  for (const userId of ['wl-user-a', 'wl-owner', 'wl-other', 'wl-user-c']) {
+    await supabase.from('profiles').upsert({
+      user_id: userId,
+      email: `${userId}@example.test`,
+      full_name: userId,
+      role: 'customer',
+      status: 'active',
+    })
+  }
 })
 
 test.after(() => new Promise((resolve) => server.close(resolve)))

@@ -1,6 +1,7 @@
 """
 Supervised Fine-Tuning (SFT) script using Hugging Face Transformers and PEFT (LoRA).
-Fine-tunes Qwen2.5-0.5B-Instruct on the prepared Inferxe dataset.
+Fine-tunes Qwen2.5-1.5B-Instruct (default) or Qwen2.5-3B-Instruct on the dual-domain Inferxe dataset
+(GPU Marketplace + LLM Customer Portal + /docs + RAG Grounding + Guardrails).
 """
 
 import os
@@ -17,7 +18,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 
 @dataclass
 class TrainingConfig:
-    base_model_name_or_path: str = "Qwen/Qwen2.5-0.5B-Instruct"
+    base_model_name_or_path: str = "Qwen/Qwen2.5-1.5B-Instruct"
     train_data_path: str = "database/datasets/training/train.jsonl"
     val_data_path: str = "database/datasets/training/validation.jsonl"
     output_dir: str = "backend/ml/models/inferxe-qwen-ft-adapter"
@@ -25,20 +26,20 @@ class TrainingConfig:
     config_output_path: str = "backend/ml/configs/training_config.json"
     
     # LoRA Parameters
-    lora_r: int = 8
-    lora_alpha: int = 16
-    lora_dropout: float = 0.05
+    lora_r: int = 16
+    lora_alpha: int = 32
+    lora_dropout: float = 0.08
     target_modules: List[str] = None
     
     # Optimization Hyperparameters
     num_train_epochs: int = 3
     per_device_train_batch_size: int = 2
     per_device_eval_batch_size: int = 2
-    gradient_accumulation_steps: int = 2
-    learning_rate: float = 2e-4
-    weight_decay: float = 0.01
+    gradient_accumulation_steps: int = 4
+    learning_rate: float = 1.5e-4
+    weight_decay: float = 0.02
     warmup_ratio: float = 0.1
-    max_seq_length: int = 512
+    max_seq_length: int = 1024
     seed: int = 42
 
     def __post_init__(self):
@@ -260,5 +261,17 @@ def run_fine_tuning(config: TrainingConfig):
     print("\nSupervised Fine-Tuning workflow finished successfully!")
 
 if __name__ == "__main__":
-    cfg = TrainingConfig()
+    model_override = os.environ.get("INFERXE_BASE_MODEL", "").strip()
+    if "--base-model" in sys.argv:
+        idx = sys.argv.index("--base-model")
+        if idx + 1 < len(sys.argv):
+            model_override = sys.argv[idx + 1].strip()
+    aliases = {
+        "0.5b": "Qwen/Qwen2.5-0.5B-Instruct",
+        "1.5b": "Qwen/Qwen2.5-1.5B-Instruct",
+        "3b": "Qwen/Qwen2.5-3B-Instruct",
+    }
+    cfg = TrainingConfig(
+        base_model_name_or_path=aliases.get(model_override.lower(), model_override) if model_override else "Qwen/Qwen2.5-1.5B-Instruct"
+    )
     run_fine_tuning(cfg)

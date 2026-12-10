@@ -46,7 +46,7 @@ import {
 } from '../data/marketplace'
 import { formatCurrency, formatDate, formatInteger, selectMarketplaceSummary } from '../data/selectors'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
-import { getSection, sectionHref } from '../navigation'
+import { getSection } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
 import { InlineStatus, Segmented, Select, TextInput } from '../ui/controls'
 import { Button, ButtonLink, Card, CardHeader, Notice, PageHeader, Stat, StatusPill, type PillTone } from '../ui/primitives'
@@ -555,7 +555,7 @@ export default function GpusPage() {
             body="Providers have not published any available GPUs. Nothing here is estimated or a placeholder — listings appear as soon as providers publish them."
             actions={
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                <ButtonLink to={sectionHref(getSection('models'))} variant="secondary">
+                <ButtonLink to="/llm/models" variant="secondary">
                   Estimate the GPU memory your model needs
                 </ButtonLink>
                 {import.meta.env.DEV ? (
@@ -586,7 +586,7 @@ export default function GpusPage() {
       ) : (
         <Notice icon={<Info size={17} />}>
           <strong>Listings are provided by Inferxe GPU providers.</strong> Ordering and deployment reservation are in preview mode.
-          Need to size a model first? Try the <Link to={sectionHref(getSection('models'))}>GPU memory estimator</Link>.
+          Need to size a model first? Try the <Link to="/llm/models">GPU memory estimator</Link>.
         </Notice>
       )}
 

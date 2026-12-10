@@ -11,7 +11,7 @@
  */
 
 import crypto from 'node:crypto'
-import { isLocalMockSupabaseEnabled } from '../lib/supabase.js'
+import { isLocalMockSupabaseEnabled, isNonLocalEnvironment } from '../lib/supabase.js'
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
@@ -559,14 +559,21 @@ function sendResponse(res, status, data, headers = {}) {
   res.end(JSON.stringify(data))
 }
 
+let mockEnabledLogged = false
+
 export function createMockSupabaseMiddleware() {
-  if (!isLocalMockSupabaseEnabled()) {
-    return function mockSupabaseDisabled(_req, _res, next) {
+  const enabledAtCreation = isLocalMockSupabaseEnabled()
+  // Re-check the flag on every request so middleware created before loadBackendEnv()
+  // still honors INFERXE_LOCAL_MOCK_SUPABASE=1, while an instance created when enabled
+  // stays active in local/test runs unless a non-local environment marker is set.
+  return async function mockSupabaseMiddleware(req, res, next) {
+    if (isNonLocalEnvironment() || !(enabledAtCreation || isLocalMockSupabaseEnabled())) {
       return next()
     }
-  }
-  console.warn('[mock-supabase] Local Supabase REST mock ENABLED (INFERXE_LOCAL_MOCK_SUPABASE=1); never use outside local development.')
-  return async function mockSupabaseMiddleware(req, res, next) {
+    if (!mockEnabledLogged) {
+      mockEnabledLogged = true
+      console.warn('[mock-supabase] Local Supabase REST mock ENABLED (INFERXE_LOCAL_MOCK_SUPABASE=1); never use outside local development.')
+    }
     // Defence in depth: only this machine may reach the mock, even if the flag leaks into a deployment.
     if (!LOOPBACK.has(req.socket?.remoteAddress || '')) return next()
     const parsedUrl = new URL(req.url, 'http://127.0.0.1:5174')
@@ -725,33 +732,10 @@ export function createMockSupabaseMiddleware() {
         if (eqEmail) {
           matched = matched.filter((p) => (p.email || '').toLowerCase() === eqEmail)
         }
-
-        if (matched.length === 0 && eqUserId) {
-          const autoProfile = {
-            user_id: eqUserId,
-            full_name: 'Local Developer',
-            email: 'developer@localhost.test',
-            username: 'local-developer',
-            avatar_path: null,
-            role: 'customer',
-            status: 'active',
-            organization_id: 'org_inferxe_dev',
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-            login_count: 1,
-            last_login_at: new Date().toISOString(),
-          }
-          store.profiles.set(eqUserId, autoProfile)
-          matched = [autoProfile]
-        }
-
-        if (isSingleObject) {
-          if (matched.length === 0) {
-            return sendResponse(res, 200, null)
-          }
-          return sendResponse(res, 200, matched[0])
-        }
-        return sendResponse(res, 200, matched)
+        // Match PostgREST: missing rows stay empty. Never invent a shared
+        // developer@localhost.test identity — that poisoned profile sync with
+        // PROFILE_LINK_REFUSED / wrong-email collisions across Cognito subjects.
+        return sendRows(res, matched, isSingleObject)
       }
 
       if (req.method === 'POST') {
@@ -764,11 +748,16 @@ export function createMockSupabaseMiddleware() {
           avatar_path: body.avatar_path || null,
           role: body.role || 'customer',
           status: body.status || 'active',
-          organization_id: body.organization_id || 'org_inferxe_dev',
-          created_at: new Date().toISOString(),
+          organization_id: body.organization_id || body.organization || 'org_inferxe_dev',
+          organization: body.organization || null,
+          auth_provider: body.auth_provider || 'cognito',
+          created_at: body.created_at || new Date().toISOString(),
           updated_at: new Date().toISOString(),
-          login_count: (body.login_count || 0) + 1,
-          last_login_at: new Date().toISOString(),
+          login_count: typeof body.login_count === 'number' ? body.login_count : 1,
+          last_login_at: body.last_login_at || new Date().toISOString(),
+          last_active_at: body.last_active_at || null,
+          last_seen_at: body.last_seen_at || null,
+          phone_number: body.phone_number || null,
         }
         store.profiles.set(profile.user_id, profile)
         return sendResponse(res, 201, isSingleObject ? profile : [profile])
