@@ -10,17 +10,20 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+import httpx
 from openai import (
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
     AuthenticationError,
+    OpenAI,
     RateLimitError,
 )
 
@@ -187,10 +190,193 @@ class OllamaChatAdapter(BaseLlmChatAdapter):
         }
 
 
+def _key_configured(env_name: str) -> bool:
+    key = (os.getenv(env_name) or "").strip()
+    return bool(key) and "your-key-here" not in key
+
+
+class OpenAICompatibleChatAdapter(BaseLlmChatAdapter):
+    """Hosted provider exposing an OpenAI-compatible /chat/completions API (Groq, OpenRouter, Gemini, Cerebras).
+
+    Disabled (is_available() False) while its API key is missing from backend/.env.
+    """
+
+    def __init__(self, provider_id: str, key_env: str, base_url_env: str, default_base_url: str) -> None:
+        self.provider_id = provider_id
+        self.key_env = key_env
+        self.base_url_env = base_url_env
+        self.default_base_url = default_base_url
+        self._client: Optional[OpenAI] = None
+
+    def is_available(self) -> bool:
+        return _key_configured(self.key_env)
+
+    def _get_client(self) -> OpenAI:
+        if self._client is None:
+            if not self.is_available():
+                raise ValueError(f"{self.key_env} is missing from backend/.env")
+            try:
+                timeout_s = max(5.0, float(os.getenv("LLM_PROVIDER_TIMEOUT_SECONDS") or "60"))
+            except ValueError:
+                timeout_s = 60.0
+            # Same budget as NVIDIAProvider: fail fast on connect, one retry, bounded read.
+            self._client = OpenAI(
+                base_url=(os.getenv(self.base_url_env) or self.default_base_url).strip(),
+                api_key=os.getenv(self.key_env, "").strip(),
+                timeout=httpx.Timeout(timeout_s, connect=5.0),
+                max_retries=1,
+            )
+        return self._client
+
+    def chat_complete(
+        self,
+        *,
+        messages: List[Dict[str, str]],
+        system_prompt: Optional[str] = None,
+        max_tokens: int = 400,
+        temperature: float = 0.2,
+        model: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if not model:
+            raise ValueError(f"A model is required for provider '{self.provider_id}'")
+        chat_messages: List[Dict[str, str]] = []
+        if system_prompt and system_prompt.strip():
+            chat_messages.append({"role": "system", "content": system_prompt.strip()})
+        for msg in messages:
+            role = str(msg.get("role") or "").strip().lower()
+            content = str(msg.get("content") or "").strip()
+            if role in ("user", "assistant", "system") and content and not (role == "system" and system_prompt):
+                chat_messages.append({"role": role, "content": content})
+        if not any(m["role"] == "user" for m in chat_messages):
+            raise ValueError("At least one user message is required")
+
+        response = self._get_client().chat.completions.create(
+            model=model, messages=chat_messages, max_tokens=max_tokens, temperature=temperature
+        )
+        if not response.choices:
+            raise ValueError(f"Provider '{self.provider_id}' returned no choices")
+        choice = response.choices[0]
+        usage = response.usage
+        prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+        completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+        total_tokens = int(getattr(usage, "total_tokens", 0) or 0)
+        # Gemini leaves hidden thinking tokens out of completion_tokens but bills them as output.
+        completion_tokens = max(completion_tokens, total_tokens - prompt_tokens)
+        return {
+            "provider": self.provider_id,
+            "model": response.model or model,
+            "content": (choice.message.content if choice.message else None) or "",
+            "finish_reason": choice.finish_reason,
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
+        }
+
+
 _DEFAULT_ADAPTERS: Dict[str, BaseLlmChatAdapter] = {
     "nvidia": NvidiaChatAdapter(),
     "ollama": OllamaChatAdapter(),
+    "groq": OpenAICompatibleChatAdapter("groq", "GROQ_API_KEY", "GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+    "openrouter": OpenAICompatibleChatAdapter("openrouter", "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+    "gemini": OpenAICompatibleChatAdapter(
+        "gemini", "GEMINI_API_KEY", "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
+    ),
+    "cerebras": OpenAICompatibleChatAdapter("cerebras", "CEREBRAS_API_KEY", "CEREBRAS_BASE_URL", "https://api.cerebras.ai/v1"),
 }
+
+# Providers reached through the customer gateway by a "<provider>/<upstream model>" id. NVIDIA keeps its own
+# unprefixed ids (NVIDIA_MODEL / NVIDIA_ALLOWED_MODELS) so existing clients are unaffected.
+GATEWAY_PROVIDERS = ("groq", "openrouter", "gemini", "cerebras")
+
+# Provider list prices, USD per 1M tokens (input, output). Only priced models are offered.
+# shortcut: static table (checked 2026-12-10 against provider pricing pages / OpenRouter's /models API; Cerebras
+# unverified); providers retire models and change prices, so override/extend via LLM_MODEL_PRICES_JSON.
+DEFAULT_MODEL_PRICES_USD: Dict[str, Tuple[float, float]] = {
+    "groq/openai/gpt-oss-20b": (0.17, 0.36),
+    "groq/openai/gpt-oss-120b": (0.33, 0.71),
+    "openrouter/openai/gpt-oss-20b": (0.03, 0.13),
+    "openrouter/nvidia/nemotron-3.5-lightning:free": (0.0, 0.0),
+    "gemini/gemini-3.5-flash": (1.50, 9.00),
+    "gemini/gemini-3.5-flash-lite": (0.30, 2.50),
+    "cerebras/llama3.1-8b": (0.10, 0.10),
+    "cerebras/gpt-oss-120b": (0.35, 0.75),
+}
+DEFAULT_USD_INR_RATE = 85.0
+DEFAULT_COMMISSION_PCT = 20.0
+
+
+def _non_negative_float(name: str, default: float) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if raw:
+        try:
+            value = float(raw)
+            if math.isfinite(value) and value >= 0:
+                return value
+        except ValueError:
+            pass
+        logger.error("%s must be a non-negative number; using %s.", name, default)
+    return default
+
+
+def model_prices() -> Dict[str, Tuple[float, float]]:
+    """Model id -> (input, output) USD per 1M tokens: the defaults plus LLM_MODEL_PRICES_JSON ({"id": [in, out]})."""
+    prices = dict(DEFAULT_MODEL_PRICES_USD)
+    raw = (os.getenv("LLM_MODEL_PRICES_JSON") or "").strip()
+    if raw:
+        try:
+            for model_id, pair in json.loads(raw).items():
+                pin, pout = float(pair[0]), float(pair[1])
+                if not (math.isfinite(pin) and math.isfinite(pout) and pin >= 0 and pout >= 0):
+                    raise ValueError(model_id)
+                prices[str(model_id).strip()] = (pin, pout)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+            logger.error("LLM_MODEL_PRICES_JSON is invalid; using the built-in price table only.")
+            return dict(DEFAULT_MODEL_PRICES_USD)
+    return prices
+
+
+def resolve_gateway_model(model_id: Optional[str]) -> Optional[Tuple[BaseLlmChatAdapter, str]]:
+    """(adapter, upstream model) for a priced "<provider>/<model>" gateway id, else None (NVIDIA / unknown)."""
+    model_id = (model_id or "").strip()
+    provider_id, _, upstream = model_id.partition("/")
+    if provider_id not in GATEWAY_PROVIDERS or not upstream or model_id not in model_prices():
+        return None
+    return _DEFAULT_ADAPTERS[provider_id], upstream
+
+
+def gateway_catalog() -> List[Dict[str, Any]]:
+    """Every priced gateway model with its provider and whether that provider's key is configured."""
+    return [
+        {"id": model_id, "provider": model_id.partition("/")[0], "enabled": _DEFAULT_ADAPTERS[model_id.partition("/")[0]].is_available()}
+        for model_id in sorted(model_prices())
+        if model_id.partition("/")[0] in GATEWAY_PROVIDERS
+    ]
+
+
+def price_usage(model_id: str, input_tokens: int, output_tokens: int) -> Dict[str, Any]:
+    """Provider cost, Inferxe commission and customer price in INR. Unpriced models (e.g. NVIDIA) cost 0."""
+    pin, pout = model_prices().get((model_id or "").strip(), (0.0, 0.0))
+    rate = _non_negative_float("LLM_USD_INR_RATE", DEFAULT_USD_INR_RATE)
+    commission_pct = _non_negative_float("LLM_INFERXE_COMMISSION_PCT", DEFAULT_COMMISSION_PCT)
+    provider_cost = (max(0, input_tokens) * pin + max(0, output_tokens) * pout) / 1_000_000 * rate
+    commission = provider_cost * commission_pct / 100
+    return {
+        "currency": "INR",
+        "priced": (model_id or "").strip() in model_prices(),
+        "provider_cost": round(provider_cost, 8),
+        "commission": round(commission, 8),
+        "customer_cost": round(provider_cost + commission, 8),
+    }
+
+
+def customer_price_per_1m(model_id: str) -> Dict[str, float]:
+    """Customer price (INR per 1M input / output tokens) including commission."""
+    return {
+        "input_inr_per_1m": price_usage(model_id, 1_000_000, 0)["customer_cost"],
+        "output_inr_per_1m": price_usage(model_id, 0, 1_000_000)["customer_cost"],
+    }
 
 
 def get_adapter(provider_id: str) -> Optional[BaseLlmChatAdapter]:
@@ -262,6 +448,8 @@ def route_chat_completion(
         if provider_model and adapter.provider_id == "nvidia" and ":" in provider_model and "/" not in provider_model:
             # e.g., an Ollama tag like "qwen2.5:3b" is not an NVIDIA NIM model id
             provider_model = None
+        if provider_model and provider_model.startswith(f"{adapter.provider_id}/") and adapter.provider_id in GATEWAY_PROVIDERS:
+            provider_model = provider_model[len(adapter.provider_id) + 1:]  # gateway id -> upstream id
 
         try:
             result = adapter.chat_complete(

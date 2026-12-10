@@ -46,11 +46,19 @@ describe('LLM portal overview', () => {
     expect(formatInr(12.5)).toBe('₹12.50')
   })
 
-  it('shows the wallet balance, the model count, and empty usage sections', async () => {
+  it('shows the wallet balance, the count of enabled models, and empty usage sections', async () => {
     mockFetch.mockImplementation(async (input) => {
       const url = String(input)
       if (url.includes('/api/wallet/balance')) return jsonResponse(200, { balance: 2450, currency: 'INR' })
-      if (url.includes('/api/llm/chat/models')) return jsonResponse(200, { enabled: true, demo: false, default_model: 'a/x', routes: {}, models: ['a/x', 'b/y'] })
+      if (url.includes('/api/v1/inference/models'))
+        return jsonResponse(200, {
+          default_model: 'a/x',
+          models: [
+            { id: 'a/x', provider: 'nvidia', enabled: true },
+            { id: 'groq/y', provider: 'groq', enabled: true },
+            { id: 'cerebras/z', provider: 'cerebras', enabled: false },
+          ],
+        })
       return jsonResponse(404, {})
     })
     await render()

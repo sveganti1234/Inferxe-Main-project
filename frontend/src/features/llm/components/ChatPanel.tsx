@@ -1,33 +1,38 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Bot, Code2, Loader2, Plus, Send, Sparkles, Square, TriangleAlert, User, Zap } from 'lucide-react'
+import { Bot, Loader2, Plus, Send, Square, TriangleAlert, User } from 'lucide-react'
 import { Button } from '../../../components/ui/Button'
 import {
   CHAT_MAX_MESSAGE_CHARS,
   ChatError,
   fetchChatAvailability,
+  fetchUsage,
+  formatPrice,
+  modelName,
   sendChat,
   type ChatAvailability,
   type ChatMessage,
   type ChatReply,
-  type ChatRoute,
+  type UsageSummary,
 } from '../data/chatClient'
 
-type Turn = ChatMessage & { meta?: Pick<ChatReply, 'model' | 'route' | 'routeLabel' | 'usage'> }
+type Turn = ChatMessage & { meta?: Omit<ChatReply, 'reply'> }
 
-const ROUTE_INFO: Record<ChatRoute, { label: string; hint: string; icon: typeof Zap; example: string }> = {
-  fast: { label: 'Quick answer', hint: 'Short questions and everyday chat', icon: Zap, example: 'What is an LLM gateway?' },
-  code: { label: 'Code', hint: 'Code, bugs and stack traces', icon: Code2, example: 'Write a Python function that removes duplicates from a list' },
-  reasoning: { label: 'Reasoning', hint: 'Maths and step-by-step explanations', icon: Sparkles, example: 'Explain step by step why the sky is blue' },
-}
+const EXAMPLES = [
+  'What is an LLM gateway?',
+  'Write a Python function that removes duplicates from a list',
+  'Explain step by step why the sky is blue',
+]
 
 /**
- * The multi-model chat: route cards, conversation log and composer. It calls the LLM portal chat API with
- * the customer's session token and keeps the conversation only in component state.
- * `model` pins every message to one model picked in the marketplace instead of routing.
+ * The Playground chat on the unified inference gateway: model picker, conversation log and composer. Calls are made
+ * with the customer's session token and recorded as their usage; the conversation itself lives only in component state.
+ * `model` preselects a model picked on the Models page; the customer can switch models at any point in the chat.
  */
-export function ChatPanel({ model }: { model?: string }) {
+export function ChatPanel({ model: initialModel }: { model?: string }) {
   const [availability, setAvailability] = useState<ChatAvailability | null>(null)
   const [availabilityError, setAvailabilityError] = useState<string | null>(null)
+  const [model, setModel] = useState(initialModel ?? '')
+  const [usage, setUsage] = useState<UsageSummary | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
@@ -36,13 +41,22 @@ export function ChatPanel({ model }: { model?: string }) {
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
+  const refreshUsage = (signal?: AbortSignal) =>
+    fetchUsage(signal)
+      .then(setUsage)
+      .catch(() => undefined) // usage is informative only; the chat works without it
+
   useEffect(() => {
     const controller = new AbortController()
     fetchChatAvailability(controller.signal)
-      .then(setAvailability)
-      .catch((err) => {
-        if (!controller.signal.aborted) setAvailabilityError(err instanceof ChatError ? err.message : 'The chat service is unavailable.')
+      .then((a) => {
+        setAvailability(a)
+        setModel((m) => m || a.defaultModel)
       })
+      .catch((err) => {
+        if (!controller.signal.aborted) setAvailabilityError(err instanceof ChatError ? err.message : 'The model list is unavailable.')
+      })
+    void refreshUsage(controller.signal)
     return () => {
       controller.abort()
       abortRef.current?.abort()
@@ -54,12 +68,20 @@ export function ChatPanel({ model }: { model?: string }) {
     if (list) list.scrollTop = list.scrollHeight
   }, [turns, sending])
 
-  const unavailable = availabilityError ?? (availability && !availability.enabled ? 'No model provider is configured on the server, so the chat cannot answer yet.' : null)
-  const canSend = !sending && !unavailable && draft.trim().length > 0
+  const enabledModels = availability?.models.filter((m) => m.enabled) ?? []
+  const selected = enabledModels.find((m) => m.id === model)
+  const unavailable =
+    availabilityError ??
+    (availability && !availability.enabled
+      ? 'No model provider is configured on the server, so the Playground cannot answer yet.'
+      : availability && model && !selected
+        ? `${model} is not available right now. Pick another model.`
+        : null)
+  const canSend = !sending && !unavailable && !!selected && draft.trim().length > 0
 
   const send = async (text = draft) => {
     const content = text.trim()
-    if (!content || sending || unavailable) return
+    if (!content || sending || unavailable || !selected) return
     const history: Turn[] = [...turns, { role: 'user', content }]
     setTurns(history)
     setDraft('')
@@ -68,10 +90,11 @@ export function ChatPanel({ model }: { model?: string }) {
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const r = await sendChat(history.map(({ role, content }) => ({ role, content })), controller.signal, model)
-      setTurns((t) => [...t, { role: 'assistant', content: r.reply, meta: r }])
+      const { reply, ...meta } = await sendChat(history.map(({ role, content }) => ({ role, content })), selected.id, controller.signal)
+      setTurns((t) => [...t, { role: 'assistant', content: reply, meta }])
+      void refreshUsage()
     } catch (err) {
-      setError(err instanceof ChatError ? err.message : 'The chat could not answer this message.')
+      setError(err instanceof ChatError ? err.message : 'The model could not answer this message.')
     } finally {
       abortRef.current = null
       setSending(false)
@@ -96,37 +119,49 @@ export function ChatPanel({ model }: { model?: string }) {
     }
   }
 
+  const currency = availability?.currency ?? 'INR'
+
   return (
     <>
-      {!model && (
-      <ul className="chat-routes" aria-label="How messages are routed">
-        {(Object.keys(ROUTE_INFO) as ChatRoute[]).map((route) => {
-          const { label, hint, icon: Icon } = ROUTE_INFO[route]
-          return (
-            <li key={route} className="chat-routes__item">
-              <Icon aria-hidden />
-              <span>
-                <strong>{label}</strong>
-                <small>{hint}</small>
-                {availability?.routes?.[route] && <code>{availability.routes[route]}</code>}
-              </span>
-            </li>
-          )
-        })}
-      </ul>
-      )}
+      <div className="chat-model">
+        <label htmlFor="chat-model" className="chat-model__label">
+          Model
+        </label>
+        <select
+          id="chat-model"
+          className="select chat-model__select"
+          value={selected ? model : ''}
+          onChange={(e) => setModel(e.target.value)}
+          disabled={!enabledModels.length || sending}
+        >
+          {!selected && <option value="">{availability ? 'Choose a model' : 'Loading models…'}</option>}
+          {enabledModels.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.provider} · {modelName(m)} — {formatPrice(m.inputPer1m, currency)} in / {formatPrice(m.outputPer1m, currency)} out per 1M tokens
+            </option>
+          ))}
+        </select>
+      </div>
 
       <div className="glass glass--deep chat-panel">
         <div className="chat-panel__bar">
-          <span className="dim">{turns.length ? `${turns.length} message${turns.length === 1 ? '' : 's'}` : 'New conversation'}</span>
+          <span className="dim">
+            {turns.length ? `${turns.length} message${turns.length === 1 ? '' : 's'}` : 'New conversation'}
+            {usage && (
+              <>
+                {' · '}Your usage: {usage.requests} request{usage.requests === 1 ? '' : 's'}, {usage.tokens.toLocaleString('en-IN')} tokens,{' '}
+                {formatPrice(usage.cost, currency)}
+              </>
+            )}
+          </span>
           <Button variant="ghost" size="sm" icon={<Plus aria-hidden />} onClick={newChat} disabled={!turns.length && !draft}>
             New chat
           </Button>
         </div>
 
-        {availability?.demo && (
+        {availability?.demo && selected?.id === availability.defaultModel && (
           <p className="chat-notice" role="status">
-            <TriangleAlert aria-hidden /> Demo mode: the server has no model key, so replies are simulated and no model is called.
+            <TriangleAlert aria-hidden /> Demo mode: the server has no model key for this model, so replies are simulated and no model is called.
           </p>
         )}
         {unavailable && (
@@ -139,12 +174,11 @@ export function ChatPanel({ model }: { model?: string }) {
           {turns.length === 0 && !sending ? (
             <div className="chat-empty">
               <Bot aria-hidden />
-              <p className="muted">{model ? 'Try one of these.' : 'Try one of these — each goes to a different model.'}</p>
+              <p className="muted">Try one of these.</p>
               <div className="chat-empty__examples">
-                {(Object.keys(ROUTE_INFO) as ChatRoute[]).map((route) => (
-                  <button key={route} type="button" className="chat-example" onClick={() => void send(ROUTE_INFO[route].example)} disabled={!!unavailable}>
-                    <span className="tag">{ROUTE_INFO[route].label}</span>
-                    <span>{ROUTE_INFO[route].example}</span>
+                {EXAMPLES.map((example) => (
+                  <button key={example} type="button" className="chat-example" onClick={() => void send(example)} disabled={!!unavailable || !selected}>
+                    <span>{example}</span>
                   </button>
                 ))}
               </div>
@@ -157,14 +191,22 @@ export function ChatPanel({ model }: { model?: string }) {
                 </span>
                 <div className="chat-msg__body">
                   <span className="sr-only">{t.role === 'user' ? 'You' : 'Inferxe'}:</span>
-                  <p className="chat-msg__text">{t.content}</p>
+                  <p className="chat-msg__text">
+                    {t.content || (
+                      <span className="dim">The model returned no text (reasoning models can spend the whole token budget thinking). Try again or pick another model.</span>
+                    )}
+                  </p>
                   {t.meta && (
                     <p className="chat-msg__meta">
-                      <span className="tag">{t.meta.routeLabel}</span>
+                      <span className="tag">{t.meta.provider}</span>
                       <span>
                         Answered by <code>{t.meta.model}</code>
                       </span>
-                      <span className="dim">{t.meta.usage.totalTokens} tokens</span>
+                      <span className="dim">
+                        {t.meta.usage.promptTokens} in + {t.meta.usage.completionTokens} out tokens
+                      </span>
+                      {t.meta.latencyMs !== null && <span className="dim">{(t.meta.latencyMs / 1000).toFixed(2)} s</span>}
+                      {t.meta.cost !== null && <span className="dim">{formatPrice(t.meta.cost, t.meta.currency)}</span>}
                     </p>
                   )}
                 </div>
@@ -178,7 +220,7 @@ export function ChatPanel({ model }: { model?: string }) {
               </span>
               <div className="chat-msg__body">
                 <p className="chat-msg__text dim">
-                  <Loader2 className="spin" aria-hidden /> {model ? 'Thinking…' : 'Choosing a model and thinking…'}
+                  <Loader2 className="spin" aria-hidden /> Thinking…
                 </p>
               </div>
             </article>
@@ -210,7 +252,7 @@ export function ChatPanel({ model }: { model?: string }) {
             maxLength={CHAT_MAX_MESSAGE_CHARS}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder={unavailable ? 'Chat is unavailable' : 'Message Inferxe…  (Enter to send, Shift+Enter for a new line)'}
+            placeholder={unavailable ? 'The Playground is unavailable' : 'Message Inferxe…  (Enter to send, Shift+Enter for a new line)'}
             disabled={!!unavailable}
           />
           {sending ? (
@@ -223,7 +265,9 @@ export function ChatPanel({ model }: { model?: string }) {
             </Button>
           )}
         </form>
-        <p className="chat-fine dim">Conversations are not saved. Do not share passwords or personal data.</p>
+        <p className="chat-fine dim">
+          Conversations are not saved; each request (model, tokens, cost) is recorded in your usage. Do not share passwords or personal data.
+        </p>
       </div>
     </>
   )

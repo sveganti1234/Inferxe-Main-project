@@ -103,7 +103,12 @@ from inference.schemas import (
     InternalChatCompletionResponse,
     UsageInfo,
 )
-from providers.llm_router import LlmProviderUnavailableError, route_chat_completion
+from providers.llm_router import (
+    LlmProviderUnavailableError,
+    customer_price_per_1m,
+    gateway_catalog,
+    route_chat_completion,
+)
 from inference.catalog import load_catalog
 from inference.routing import recommend, estimate_price, summarize_usage
 from inference.ssh_key_service import (
@@ -136,6 +141,7 @@ from inference.routing_engine import (
 from inference.auth import (
     test_mode_enabled,
     verify_customer_api_key,
+    verify_inference_caller,
     generate_api_key,
     require_cognito_user,
     is_cognito_configured,
@@ -144,6 +150,7 @@ from inference.auth import (
 from inference.service import (
     InferenceService,
     demo_inference_enabled,
+    inference_configured_models,
     inference_ollama_enabled,
     nvidia_key_configured,
 )
@@ -160,12 +167,12 @@ inference_service = InferenceService()
     response_model=InferenceResponse,
     status_code=status.HTTP_200_OK,
     summary="Execute Model Inference",
-    description="Submits a prompt to NVIDIA Nemotron, returning generated text and exact token telemetry."
+    description="Submits a prompt to NVIDIA (default) or a multi-provider model (Groq, OpenRouter, Gemini, Cerebras), returning generated text, token usage, latency and cost."
 )
 async def run_inference(
     http_request: Request,
     request: InferenceRequest,
-    api_key: SupabaseAPIKeyRecord = Depends(verify_customer_api_key),
+    api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
     """
@@ -209,6 +216,25 @@ async def run_inference(
         )
     finally:
         semaphore.release()
+
+
+@router.get(
+    "/inference/models",
+    summary="Models available through the unified inference API",
+    description="Every model POST /inference accepts, its provider, whether it is enabled, and the customer price.",
+)
+def inference_models(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller)):
+    default, allowed = inference_configured_models()
+    nvidia_provider = "ollama" if inference_ollama_enabled() else ("demo" if demo_inference_enabled() else "nvidia")
+    models = [
+        {"id": m, "provider": nvidia_provider, "enabled": nvidia_provider != "nvidia" or nvidia_key_configured()}
+        for m in [default, *sorted(allowed - {default})]
+    ] + gateway_catalog()
+    return {
+        "default_model": default,
+        "currency": "INR",
+        "models": [{**m, **customer_price_per_1m(m["id"])} for m in models],
+    }
 
 
 # Shared HTTP client for health checks to avoid creating a new TCP/TLS
@@ -1536,7 +1562,7 @@ def pricing_estimate(req: PricingEstimateRequest):
 )
 def usage_summary(
     limit: int = 1000,
-    api_key: SupabaseAPIKeyRecord = Depends(verify_customer_api_key),
+    api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
     if limit < 1 or limit > 1000:

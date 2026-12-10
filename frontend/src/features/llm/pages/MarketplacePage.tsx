@@ -3,12 +3,10 @@ import { ArrowLeft, Box, Loader2, MessageSquare, Search, ShoppingBag, TriangleAl
 import { Link } from 'react-router-dom'
 import { LinkButton } from '../../../components/ui/Button'
 import { usePageMeta } from '../../../lib/hooks'
-import { ChatError, fetchChatAvailability, type ChatAvailability, type ChatRoute } from '../data/chatClient'
+import { ChatError, fetchChatAvailability, formatPrice, modelName, type ChatAvailability } from '../data/chatClient'
 import { LLM_PATHS } from '../paths'
 
-const ROUTE_LABELS: Record<ChatRoute, string> = { fast: 'Quick answers', code: 'Code', reasoning: 'Reasoning' }
-
-/** The models this portal offers (the operator's allow-list), each one a click away from a pinned chat. */
+/** Every model on the inference gateway with its provider and price, each one a click away from the Playground. */
 export default function MarketplacePage() {
   usePageMeta('Models · LLM Portal', 'Browse the models available on Inferxe and chat with any of them.')
   const [data, setData] = useState<ChatAvailability | null>(null)
@@ -26,7 +24,8 @@ export default function MarketplacePage() {
   }, [])
 
   const q = query.trim().toLowerCase()
-  const models = (data?.models ?? []).filter((m) => m.toLowerCase().includes(q))
+  // Providers without a server key (e.g. Cerebras until it is configured) are listed but cannot be opened.
+  const models = (data?.models ?? []).filter((m) => `${m.id} ${m.provider}`.toLowerCase().includes(q))
 
   return (
     <div className="llm-page">
@@ -34,8 +33,8 @@ export default function MarketplacePage() {
         <div className="llm-page-header__main">
           <h1 className="llm-page-header__title">Models</h1>
           <p className="llm-page-header__sub">
-            Every model available on this portal. Pick one to chat with it directly, or let the Playground route each
-            message for you.
+            Every model on the Inferxe gateway, with its provider and price per million tokens. Pick one to chat with it
+            in the Playground.
           </p>
         </div>
         <Link to={LLM_PATHS.playground} className="llm-backlink">
@@ -49,7 +48,7 @@ export default function MarketplacePage() {
             <h2 id="llm-market-title" className="llm-page-card__title">
               <ShoppingBag size={17} aria-hidden /> Available models
             </h2>
-            <p className="llm-page-card__sub">Search the allow-list and open any model in the Playground</p>
+            <p className="llm-page-card__sub">Search by model or provider and open any model in the Playground</p>
           </div>
           {data ? <span className="llm-pill">{models.length} model{models.length === 1 ? '' : 's'}</span> : null}
         </header>
@@ -62,7 +61,7 @@ export default function MarketplacePage() {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search models or publishers"
+            placeholder="Search models or providers"
           />
         </label>
 
@@ -87,40 +86,37 @@ export default function MarketplacePage() {
         )}
 
         <ul className="market-grid" aria-label="Models">
-          {models.map((id) => {
-            const slash = id.indexOf('/')
-            const publisher = slash > 0 ? id.slice(0, slash) : null
-            const name = slash > 0 ? id.slice(slash + 1) : id
-            const routes = (Object.keys(ROUTE_LABELS) as ChatRoute[]).filter((r) => data?.routes?.[r] === id)
-            return (
-              <li key={id} className="glass market-card">
-                <div className="market-card__head">
-                  <Box aria-hidden />
-                  <span>
-                    <strong>{name}</strong>
-                    {publisher && <small>{publisher}</small>}
-                  </span>
-                </div>
-                <code className="market-card__id">{id}</code>
-                <p className="market-card__tags">
-                  {id === data?.defaultModel && <span className="tag">Default</span>}
-                  {routes.map((r) => (
-                    <span key={r} className="tag">
-                      {ROUTE_LABELS[r]}
-                    </span>
-                  ))}
-                </p>
+          {models.map((m) => (
+            <li key={m.id} className="glass market-card">
+              <div className="market-card__head">
+                <Box aria-hidden />
+                <span>
+                  <strong>{modelName(m)}</strong>
+                  <small>{m.provider}</small>
+                </span>
+              </div>
+              <code className="market-card__id">{m.id}</code>
+              <p className="market-card__tags">
+                {m.id === data?.defaultModel && <span className="tag">Default</span>}
+                <span className="tag">
+                  {formatPrice(m.inputPer1m, data?.currency)} in / {formatPrice(m.outputPer1m, data?.currency)} out per 1M
+                </span>
+                {!m.enabled && <span className="tag">Unavailable</span>}
+              </p>
+              {m.enabled ? (
                 <LinkButton
-                  to={`${LLM_PATHS.playground}?model=${encodeURIComponent(id)}`}
+                  to={`${LLM_PATHS.playground}?model=${encodeURIComponent(m.id)}`}
                   size="sm"
                   variant="glass"
                   icon={<MessageSquare aria-hidden />}
                 >
                   Try in Playground
                 </LinkButton>
-              </li>
-            )
-          })}
+              ) : (
+                <p className="dim">This provider is not configured on the server yet.</p>
+              )}
+            </li>
+          ))}
         </ul>
       </section>
     </div>

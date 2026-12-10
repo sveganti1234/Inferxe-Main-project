@@ -5,7 +5,7 @@ import { ChatPanel } from '../components/ChatPanel'
 import { LLM_PATHS, LLM_PORTAL_PATH } from '../paths'
 
 export default function ChatPage() {
-  usePageMeta('Playground · LLM Portal', 'One chat where each message is routed to the model that fits it best.')
+  usePageMeta('Playground · LLM Portal', 'Chat with any model on Inferxe through one gateway.')
   const model = useSearchParams()[0].get('model') || undefined
 
   return (
@@ -13,18 +13,10 @@ export default function ChatPage() {
       <header className="llm-page-header">
         <div className="llm-page-header__main">
           <h1 className="llm-page-header__title">Playground</h1>
-          {model ? (
-            <p className="llm-page-header__sub">
-              Every message goes to <code>{model}</code>.{' '}
-              <Link to={LLM_PATHS.playground}>Switch to automatic routing</Link> or{' '}
-              <Link to={LLM_PATHS.models}>pick another model</Link>.
-            </p>
-          ) : (
-            <p className="llm-page-header__sub">
-              One chat where each message is routed to the model that fits it best. Every reply shows which model
-              answered.
-            </p>
-          )}
+          <p className="llm-page-header__sub">
+            Chat with any model from Groq, OpenRouter, Gemini or NVIDIA through one gateway, and switch models at any
+            time. Every reply shows the provider, tokens, latency and cost. <Link to={LLM_PATHS.models}>Compare models</Link>.
+          </p>
         </div>
         <Link to={LLM_PORTAL_PATH} className="llm-backlink">
           <ArrowLeft size={15} aria-hidden /> Back to overview
@@ -37,15 +29,12 @@ export default function ChatPage() {
             <h2 id="llm-play-title" className="llm-page-card__title">
               <FlaskConical size={17} aria-hidden /> Chat session
             </h2>
-            <p className="llm-page-card__sub">
-              {model ? `Pinned to ${model}` : 'Auto routing picks a model per message'}
-            </p>
+            <p className="llm-page-card__sub">Pick a model, then send a message</p>
           </div>
-          <span className="llm-pill">{model ? 'Pinned' : 'Auto'}</span>
         </header>
 
-        {/* key: a new model starts a new conversation */}
-        <ChatPanel key={model ?? 'auto'} model={model} />
+        {/* key: opening another model from the Models page starts a new conversation */}
+        <ChatPanel key={model ?? 'default'} model={model} />
       </section>
     </div>
   )

@@ -35,7 +35,7 @@ export default function OverviewPage() {
       .then((value) => setWallet({ state: 'ready', value }))
       .catch(() => !controller.signal.aborted && setWallet({ state: 'error' }))
     fetchChatAvailability(controller.signal)
-      .then((a) => setModelCount(a.enabled ? a.models.length : 0))
+      .then((a) => setModelCount(a.models.filter((m) => m.enabled).length))
       .catch(() => undefined)
     return () => controller.abort()
   }, [])

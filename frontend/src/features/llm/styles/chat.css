@@ -1,44 +1,18 @@
-/* ── LLM portal chat: route cards, conversation and composer ── */
-.chat-routes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+/* ── LLM portal chat: model picker, conversation and composer ── */
+.chat-model {
+  display: flex;
+  align-items: center;
   gap: 12px;
   margin-top: 6px;
 }
-.chat-routes__item {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  padding: 14px 16px;
-  border-radius: var(--r-m);
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.03);
-}
-.chat-routes__item > svg {
+.chat-model__label {
   flex: none;
-  width: 18px;
-  height: 18px;
-  margin-top: 2px;
-  color: var(--brand);
-}
-.chat-routes__item span {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-.chat-routes__item strong {
-  font-size: 0.92rem;
-  color: var(--ink);
-}
-.chat-routes__item small {
-  font-size: 0.8rem;
-  color: var(--ink-3);
-}
-.chat-routes__item code {
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: 0.86rem;
   color: var(--ink-2);
-  overflow-wrap: anywhere;
+}
+.chat-model__select {
+  flex: 1;
+  min-width: 0;
 }
 
 .chat-panel {
@@ -241,8 +215,9 @@
 }
 
 @media (max-width: 760px) {
-  .chat-routes {
-    grid-template-columns: minmax(0, 1fr);
+  .chat-model {
+    flex-direction: column;
+    align-items: stretch;
   }
   .chat-composer {
     grid-template-columns: minmax(0, 1fr);
