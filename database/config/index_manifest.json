@@ -1,10 +1,11 @@
 {
-  "indexed_at": "2026-10-15 15:01:54",
+  "indexed_at": "2026-12-08 14:21:08",
   "collection_name": "inferxe_knowledge_base",
-  "embedding_model": "nomic-embed-text",
-  "embedding_dimension": 768,
-  "source_chunks_file": "rag/data/cleaned_knowledge_chunks.json",
-  "file_hash": "9246ebe06df42093f120e08f6a1352b3bdd1d4c1b81b793e54ce39b10000f81c",
-  "indexed_chunks": 158,
+  "embedding_provider": "local_hash",
+  "embedding_model": "local-subword-hash-384",
+  "embedding_dimension": 384,
+  "source_chunks_file": "D:\\Synycs Groups\\gpu project\\New_project_main\\Inferxe-Main-project\\database\\datasets\\knowledge\\cleaned_knowledge_chunks.json",
+  "file_hash": "9f45068d2fce0170d9fec6dc40fcb2762df46b77fbe5400147769aa40ccb10f1",
+  "indexed_chunks": 5181,
   "status": "success"
 }

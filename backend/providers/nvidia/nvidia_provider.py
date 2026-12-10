@@ -56,21 +56,38 @@ class NVIDIAProvider:
 
     def generate(
         self,
-        prompt: str,
+        prompt: str = "",
         max_tokens: int = 500,
         temperature: float = 0.2,
         model: Optional[str] = None,
+        *,
+        system_prompt: Optional[str] = None,
+        messages: Optional[list] = None,
     ) -> dict:
-        """Send a prompt to NVIDIA and return its response and usage."""
+        """Send a prompt or chat messages to NVIDIA and return its response and usage."""
+        chat_messages = []
+        if system_prompt and system_prompt.strip():
+            chat_messages.append({"role": "system", "content": system_prompt.strip()})
 
-        if not prompt or not prompt.strip():
-            raise ValueError("Prompt cannot be empty")
+        if messages:
+            for item in messages:
+                role = str((item or {}).get("role") or "").strip().lower()
+                content = str((item or {}).get("content") or "").strip()
+                if role in ("user", "assistant", "system") and content:
+                    if role == "system" and system_prompt:
+                        continue
+                    chat_messages.append({"role": role, "content": content})
+        else:
+            if not prompt or not prompt.strip():
+                raise ValueError("Prompt cannot be empty")
+            chat_messages.append({"role": "user", "content": prompt})
+
+        if not any(m["role"] == "user" for m in chat_messages):
+            raise ValueError("At least one user message is required")
 
         response = self.client.chat.completions.create(
             model=model or self.model,
-            messages=[
-                {"role": "user", "content": prompt}
-            ],
+            messages=chat_messages,
             max_tokens=max_tokens,
             temperature=temperature
         )

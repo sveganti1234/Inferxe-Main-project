@@ -33,10 +33,13 @@ from isolation_guard import load_dotenv  # noqa: E402  (tests never load the pro
 
 logger = logging.getLogger("inferxe.supabase")
 
-# Load environment variables from the repository root .env
+# Load environment variables from repository root .env and backend/.env without overriding process env
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DOTENV_PATH = ROOT_DIR / ".env"
+BACKEND_DOTENV_PATH = ROOT_DIR / "backend" / ".env"
 load_dotenv(DOTENV_PATH, override=False)
+if BACKEND_DOTENV_PATH.is_file():
+    load_dotenv(BACKEND_DOTENV_PATH, override=False)
 
 # Local fallback cache DB path
 CACHE_DB_PATH = ROOT_DIR / "database" / "inferxe_rag_cache.db"

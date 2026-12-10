@@ -13,6 +13,7 @@ No conversation is stored.
 import asyncio
 import logging
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, RateLimitError
 from starlette.concurrency import run_in_threadpool
@@ -42,7 +43,7 @@ def chat_models() -> ChatModelsResponse:
     default, mapping = route_models()
     demo = config.demo_enabled()
     return ChatModelsResponse(
-        enabled=config.chat_enabled() and (config.nvidia_key_configured() or demo),
+        enabled=config.chat_enabled() and (config.nvidia_key_configured() or config.ollama_enabled() or demo),
         demo=demo,
         default_model=default,
         routes=mapping,
@@ -108,12 +109,12 @@ def _run_chat(request: ChatRequest) -> ChatResponse:
         )
     except RateLimitError:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="The model is rate limited right now. Try again shortly.")
-    except APITimeoutError:
+    except (APITimeoutError, httpx.TimeoutException, TimeoutError):
         raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="The model took too long to answer. Try again.")
     except AuthenticationError:
         logger.critical("Model provider authentication failed. Verify the server NVIDIA_API_KEY.")
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="The model provider rejected the server's credentials.")
-    except (APIConnectionError, APIStatusError) as err:
+    except (APIConnectionError, APIStatusError, httpx.RequestError, httpx.HTTPStatusError, ConnectionError, OSError) as err:
         logger.error("Model provider error (%s)", type(err).__name__)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="The model provider is temporarily unavailable.")
     except Exception as err:

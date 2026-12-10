@@ -1,14 +1,21 @@
 {
   "dataset_name": "inferxe-sft-dataset",
-  "version": "1.0.0",
-  "created_at": "2026-11-14T10:14:57.358243",
-  "total_records": 90,
+  "version": "2.0.0",
+  "domains": [
+    "gpu_marketplace",
+    "llm_marketplace",
+    "official_docs",
+    "rag_grounded",
+    "guardrails"
+  ],
+  "created_at": "2026-12-07T18:37:50.473135",
+  "total_records": 144,
   "splits": {
-    "train": 62,
-    "validation": 12,
-    "test": 16
+    "train": 102,
+    "validation": 20,
+    "test": 22
   },
-  "system_prompt": "You are the Inferxe GPU infrastructure assistant. Answer only approved GPU, LLM inference, cloud pricing, and documented Inferxe platform questions. Never invent facts.",
+  "system_prompt": "You are the Inferxe AI Assistant supporting both the Inferxe GPU Marketplace and the Inferxe LLM Customer Portal. Answer only approved GPU infrastructure, LLM sizing, cloud pricing, LLM gateway routing, and documented Inferxe website/API questions. When retrieval <context> is provided, ground every claim strictly in <context>. Never invent specs, prices, routes, or unimplemented features.",
   "categories": {
     "hardware_specs": 4,
     "pricing_rates": 1,
@@ -22,6 +29,8 @@
     "api_integration": 1,
     "compute_theory": 1,
     "security_jailbreak": 1,
+    "account_navigation": 4,
+    "greetings_and_general": 1,
     "pricing_inr": 1,
     "pricing_usd": 1,
     "infrastructure_residency": 1,
@@ -36,6 +45,10 @@
     "cloud_pricing": 16,
     "technical_concepts": 3,
     "inferxe_platform": 3,
-    "insufficient_info_refusal": 10
+    "insufficient_info_refusal": 12,
+    "llm_gateway": 14,
+    "inferxe_docs": 28,
+    "rag_grounded": 3,
+    "security_guardrail": 2
   }
 }

@@ -241,3 +241,58 @@ def test_chat_refuses_model_outside_allowed_list(client, provider):
     res = client.post("/api/llm/chat", json={**BODY, "model": "evil/arbitrary-model"})
     assert res.status_code == 422
     provider.chat.assert_not_called()
+
+
+def test_ollama_mode_is_enabled_and_calls_ollama(client):
+    reset_provider(None)
+    fake_resp = MagicMock()
+    fake_resp.json.return_value = {
+        "model": "qwen2.5:1.5b",
+        "message": {"role": "assistant", "content": "Hello from local Ollama."},
+        "prompt_eval_count": 9,
+        "eval_count": 5,
+    }
+    fake_resp.raise_for_status.return_value = None
+
+    with patch.dict(
+        os.environ,
+        {
+            "NVIDIA_API_KEY": "",
+            "LLM_PORTAL_DEMO_MODE": "true",
+            "LLM_PORTAL_OLLAMA_ENABLED": "true",
+            "LLM_PORTAL_OLLAMA_MODEL": "qwen2.5:1.5b",
+            "LLM_PORTAL_OLLAMA_ALLOWED_MODELS": "llama3.2:3b",
+        },
+    ):
+        with patch("llm_portal.provider.httpx.Client.post", return_value=fake_resp) as mock_post:
+            res = client.post("/api/llm/chat", json=BODY)
+            models = client.get("/api/llm/chat/models").json()
+    reset_provider(None)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["provider"] == "ollama"
+    assert body["model"] == "qwen2.5:1.5b"
+    assert body["reply"] == "Hello from local Ollama."
+    assert body["usage"] == {"prompt_tokens": 9, "completion_tokens": 5, "total_tokens": 14}
+    assert models["enabled"] is True and models["demo"] is False
+    assert models["default_model"] == "qwen2.5:1.5b"
+    assert "llama3.2:3b" in models["models"]
+    mock_post.assert_called_once()
+
+
+def test_ollama_unreachable_returns_502(client):
+    import httpx
+
+    reset_provider(None)
+    with patch.dict(
+        os.environ,
+        {
+            "NVIDIA_API_KEY": "",
+            "LLM_PORTAL_OLLAMA_ENABLED": "true",
+            "LLM_PORTAL_OLLAMA_MODEL": "qwen2.5:1.5b",
+        },
+    ):
+        with patch("llm_portal.provider.httpx.Client.post", side_effect=httpx.ConnectError("connection refused")):
+            res = client.post("/api/llm/chat", json=BODY)
+    reset_provider(None)
+    assert res.status_code == 502

@@ -24,8 +24,8 @@ logger = logging.getLogger("inferxe.llm_portal")
 async def lifespan(app: FastAPI):
     app.state.chat_slots = asyncio.Semaphore(config.max_concurrency())
     logger.info(
-        "LLM portal API starting (demo=%s, provider_key=%s, concurrency=%d).",
-        config.demo_enabled(), config.nvidia_key_configured(), config.max_concurrency(),
+        "LLM portal API starting (ollama=%s, demo=%s, provider_key=%s, concurrency=%d).",
+        config.ollama_enabled(), config.demo_enabled(), config.nvidia_key_configured(), config.max_concurrency(),
     )
     yield
 
@@ -40,5 +40,9 @@ def health() -> dict:
         "status": "ok",
         "service": "inferxe-llm-portal-api",
         "chat_enabled": config.chat_enabled(),
-        "provider": "configured" if config.nvidia_key_configured() else ("demo" if config.demo_enabled() else "missing_api_key"),
+        "provider": (
+            "configured"
+            if config.nvidia_key_configured()
+            else ("ollama" if config.ollama_enabled() else ("demo" if config.demo_enabled() else "missing_api_key"))
+        ),
     }

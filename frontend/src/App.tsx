@@ -140,6 +140,9 @@ export default function App() {
             </Routes>
           </LlmGuard>
         </Suspense>
+        <Suspense fallback={null}>
+          <GlobalBotCompanion />
+        </Suspense>
       </MotionConfig>
     )
   }

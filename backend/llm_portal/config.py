@@ -26,8 +26,21 @@ _FALSE = ("0", "false", "no", "off")
 _TRUE = ("1", "true", "yes", "on")
 
 
+DEFAULT_OLLAMA_MODEL = "qwen2.5:1.5b"
+
+
+def ollama_enabled() -> bool:
+    """Local Ollama chat mode when opted in and no NVIDIA API key is configured."""
+    flag = (os.getenv("LLM_PORTAL_OLLAMA_ENABLED") or "").strip().lower() in _TRUE
+    return flag and not nvidia_key_configured()
+
+
 def configured_models() -> Tuple[str, FrozenSet[str]]:
     """(default model, models the portal may use). Clients never choose a model id."""
+    if ollama_enabled():
+        default = (os.getenv("LLM_PORTAL_OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL).strip()
+        extra = {m.strip() for m in (os.getenv("LLM_PORTAL_OLLAMA_ALLOWED_MODELS") or "").split(",") if m.strip()}
+        return default, frozenset({default} | extra)
     default = (os.getenv("NVIDIA_MODEL") or DEFAULT_MODEL).strip()
     extra = {m.strip() for m in (os.getenv("NVIDIA_ALLOWED_MODELS") or "").split(",") if m.strip()}
     return default, frozenset({default} | extra)
@@ -39,9 +52,9 @@ def nvidia_key_configured() -> bool:
 
 
 def demo_enabled() -> bool:
-    """Simulated replies only when the flag is on AND no real key is set."""
+    """Simulated replies only when the flag is on AND no real or Ollama provider is active."""
     flag = (os.getenv("LLM_PORTAL_DEMO_MODE") or "").strip().lower() in _TRUE
-    return flag and not nvidia_key_configured()
+    return flag and not nvidia_key_configured() and not ollama_enabled()
 
 
 def chat_enabled() -> bool:
