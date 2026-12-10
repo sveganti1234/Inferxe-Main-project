@@ -106,6 +106,8 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     path: 'playground',
     icon: FlaskConical,
     group: 'Compute & AI',
+    // Served in the standalone LLM Portal (/llm/playground); hidden from the GPU Portal sidebar while kept routable.
+    hideInNav: true,
     availability: 'live',
     description: 'Send prompts to the Inferxe inference API with your API key.',
     availabilityNote: 'Calls the real inference API. Availability depends on the model provider.',

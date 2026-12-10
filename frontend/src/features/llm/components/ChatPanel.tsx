@@ -22,6 +22,8 @@ import {
   CHAT_MAX_MESSAGE_CHARS,
   ChatError,
   fetchChatAvailability,
+  formatPrice,
+  modelName,
   sendChat,
   type ChatAvailability,
   type ChatMessage,
@@ -34,7 +36,7 @@ function shortModel(id: string) {
   return slash >= 0 ? id.slice(slash + 1) : id
 }
 
-type Turn = ChatMessage & { meta?: Pick<ChatReply, 'model' | 'route' | 'routeLabel' | 'usage'> }
+type Turn = ChatMessage & { meta?: Omit<ChatReply, 'reply'> }
 
 const SUGGESTIONS: { icon: typeof Globe2; tone: string; text: string }[] = [
   { icon: Globe2, tone: 'travel', text: '7-day Japan trip itinerary with key highlights' },
@@ -125,16 +127,25 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
     }
   }, [pickerOpen])
 
+  const enabledModels = availability?.models.filter((m) => m.enabled) ?? []
+  const targetModel =
+    (chosen ? enabledModels.find((m) => m.id === chosen) : undefined) ??
+    enabledModels.find((m) => m.id === availability?.defaultModel) ??
+    enabledModels[0]
   const unavailable =
     availabilityError ??
-    (availability && !availability.enabled ? 'No model provider is configured on the server, so the chat cannot answer yet.' : null)
+    (availability && !availability.enabled
+      ? 'No model provider is configured on the server, so the chat cannot answer yet.'
+      : availability && chosen && !enabledModels.some((m) => m.id === chosen)
+        ? `${chosen} is not available right now. Pick another model.`
+        : null)
   const modelLabel = chosen || 'Auto routing'
   const autoLabel = chosen ? shortModel(chosen) : 'Auto'
-  const modelChoices = (availability?.models ?? []).filter((id) => {
+  const modelChoices = enabledModels.filter((m) => {
     const q = modelQuery.trim().toLowerCase()
-    return !q || id.toLowerCase().includes(q) || shortModel(id).toLowerCase().includes(q)
+    return !q || m.id.toLowerCase().includes(q) || modelName(m).toLowerCase().includes(q) || m.provider.toLowerCase().includes(q)
   })
-  const canSend = !sending && !unavailable && draft.trim().length > 0
+  const canSend = !sending && !unavailable && !!targetModel && draft.trim().length > 0
   const placeholder = unavailable
     ? 'Chat is unavailable'
     : turns.length
@@ -143,7 +154,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
 
   const send = async (text = draft) => {
     const content = text.trim()
-    if (!content || sending || unavailable) return
+    if (!content || sending || unavailable || !targetModel) return
     const history: Turn[] = [...turns, { role: 'user', content }]
     setTurns(history)
     setDraft('')
@@ -152,12 +163,12 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const r = await sendChat(
+      const { reply, ...meta } = await sendChat(
         history.map(({ role, content: c }) => ({ role, content: c })),
+        targetModel.id,
         controller.signal,
-        { model: chosen || undefined },
       )
-      setTurns((t) => [...t, { role: 'assistant', content: r.reply, meta: r }])
+      setTurns((t) => [...t, { role: 'assistant', content: reply, meta }])
     } catch (err) {
       setError(err instanceof ChatError ? err.message : 'The chat could not answer this message.')
     } finally {
@@ -195,7 +206,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
           </span>
         </div>
 
-        {availability?.demo && (
+        {availability?.demo && (!chosen || chosen === availability.defaultModel) && (
           <p className="chat-notice" role="status">
             <TriangleAlert aria-hidden /> Demo mode: the server has no model key, so replies are simulated and no model is
             called.
@@ -221,7 +232,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                       role="listitem"
                       className={`llm-playground__suggestion llm-playground__suggestion--${s.tone}`}
                       onClick={() => void send(s.text)}
-                      disabled={!!unavailable}
+                      disabled={!!unavailable || !targetModel}
                     >
                       <span className="llm-playground__suggestion-icon" aria-hidden>
                         <Icon size={18} />
@@ -240,14 +251,24 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                 </span>
                 <div className="chat-msg__body">
                   <span className="sr-only">{t.role === 'user' ? 'You' : 'Inferxe'}:</span>
-                  <p className="chat-msg__text">{t.content}</p>
+                  <p className="chat-msg__text">
+                    {t.content || (
+                      <span className="dim">
+                        The model returned no text (reasoning models can spend the whole token budget thinking). Try again or pick another model.
+                      </span>
+                    )}
+                  </p>
                   {t.meta && (
                     <p className="chat-msg__meta">
-                      <span className="tag">{t.meta.routeLabel}</span>
+                      {t.meta.provider && <span className="tag">{t.meta.provider}</span>}
                       <span>
                         Answered by <code>{t.meta.model}</code>
                       </span>
-                      <span className="dim">{t.meta.usage.totalTokens} tokens</span>
+                      <span className="dim">
+                        {t.meta.usage.promptTokens} in + {t.meta.usage.completionTokens} out tokens
+                      </span>
+                      {t.meta.latencyMs !== null && <span className="dim">{(t.meta.latencyMs / 1000).toFixed(2)} s</span>}
+                      {t.meta.cost !== null && <span className="dim">{formatPrice(t.meta.cost, t.meta.currency)}</span>}
                     </p>
                   )}
                 </div>
@@ -379,22 +400,22 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                           : 'Models are still loading.'}
                     </li>
                   ) : (
-                    modelChoices.map((id) => {
-                      const selected = chosen === id
+                    modelChoices.map((m) => {
+                      const selected = chosen === m.id
                       return (
-                        <li key={id}>
+                        <li key={m.id}>
                           <button
                             type="button"
                             className={`model-picker__row ${selected ? 'is-selected' : ''}`}
                             onClick={() => {
-                              setChosen(id)
+                              setChosen(m.id)
                               setPickerOpen(false)
                             }}
                           >
-                            <span className="model-picker__name" title={id}>
-                              {shortModel(id)}
+                            <span className="model-picker__name" title={m.id}>
+                              {modelName(m)}
                             </span>
-                            {id === availability?.defaultModel && <span className="model-picker__badge">Default</span>}
+                            {m.id === availability?.defaultModel && <span className="model-picker__badge">Default</span>}
                             {selected && <Check aria-hidden size={16} strokeWidth={2.5} />}
                           </button>
                         </li>

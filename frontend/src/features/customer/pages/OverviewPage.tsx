@@ -11,7 +11,7 @@
  */
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, Calculator, CircleDollarSign, Cpu, KeyRound, Plus, RefreshCw, Rocket, Server, ShoppingBag, Sparkles, Terminal, Wallet, X, Zap } from 'lucide-react'
+import { ArrowRight, Calculator, CircleDollarSign, Cpu, KeyRound, Plus, RefreshCw, Rocket, Server, ShoppingBag, Sparkles, Wallet, X, Zap } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { announceNotificationsChanged, fetchWalletBalance, markNotificationRead } from '../data/serviceClients'
@@ -148,7 +148,7 @@ export default function OverviewPage() {
           <Button variant="secondary" onClick={() => { refresh(); wallet.refresh() }} disabled={state.status === 'loading'} aria-label="Refresh overview">
             <RefreshCw size={15} />
           </Button>
-          <ButtonLink to={sectionHref(getSection('playground'))} variant="secondary"><Terminal size={15} /> Playground</ButtonLink>
+          <ButtonLink to={sectionHref(getSection('gpus'))} variant="secondary"><Cpu size={15} /> GPU marketplace</ButtonLink>
           <ButtonLink to={sectionHref(getSection('deployments'))} variant="primary"><Plus size={15} /> Deploy a GPU</ButtonLink>
         </div>
       </header>

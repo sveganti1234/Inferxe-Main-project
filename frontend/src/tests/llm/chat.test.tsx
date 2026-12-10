@@ -1,11 +1,11 @@
-/** LLM portal chat: needs a signed-in session, sends the conversation, and shows the model that answered. */
+/** LLM portal Playground on the unified gateway: Playground UI (suggestions, model picker, composer), session auth, reply details and helpers. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { ensureFreshSession } from '../../lib/authStore'
 import { ChatPanel } from '../../features/llm/components/ChatPanel'
-import { trimHistory, type ChatMessage } from '../../features/llm/data/chatClient'
+import { buildPrompt, formatPrice, trimHistory, type ChatMessage } from '../../features/llm/data/chatClient'
 import { jsonResponse } from '../customer/fixtures'
 
 vi.mock('../../lib/authStore', () => ({
@@ -17,8 +17,42 @@ const mockFetch = vi.mocked(globalThis.fetch)
 let root: Root | null = null
 let host: HTMLDivElement
 
-const ROUTES = { fast: 'org/fast', code: 'org/coder', reasoning: 'org/thinker' }
 const SESSION = { token: 'cognito.id.token', expiresAt: Date.now() + 3_600_000, user: { id: 'u1', role: 'customer' } }
+const MODELS = {
+  default_model: 'nvidia/nemotron',
+  currency: 'INR',
+  models: [
+    { id: 'nvidia/nemotron', provider: 'nvidia', enabled: true, input_inr_per_1m: 0, output_inr_per_1m: 0 },
+    { id: 'groq/openai/gpt-oss-20b', provider: 'groq', enabled: true, input_inr_per_1m: 17.34, output_inr_per_1m: 36.72 },
+    { id: 'gemini/gemini-3.5-flash-lite', provider: 'gemini', enabled: true, input_inr_per_1m: 30.6, output_inr_per_1m: 255 },
+    { id: 'cerebras/llama3.1-8b', provider: 'cerebras', enabled: false, input_inr_per_1m: 10.2, output_inr_per_1m: 10.2 },
+  ],
+}
+
+type Body = { model: string; prompt: string; max_tokens: number }
+
+function gateway(reply?: (body: Body) => Response) {
+  const bodies: Body[] = []
+  mockFetch.mockImplementation(async (input, init) => {
+    const url = String(input)
+    if (url.endsWith('/api/v1/inference/models')) return jsonResponse(200, MODELS)
+    const body = JSON.parse(String(init?.body)) as Body
+    bodies.push(body)
+    if (reply) return reply(body)
+    const provider = body.model.split('/')[0]
+    return jsonResponse(200, {
+      success: true,
+      provider,
+      model: body.model,
+      response: `Hello from ${provider}`,
+      usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+      latency_ms: 840,
+      cost: 0.000392,
+      currency: 'INR',
+    })
+  })
+  return bodies
+}
 
 async function flush(times = 5) {
   for (let i = 0; i < times; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
@@ -36,6 +70,14 @@ async function render(model?: string) {
     )
   })
   await flush()
+}
+
+async function openPicker() {
+  const btn = host.querySelector<HTMLButtonElement>('.chat-composer__auto')!
+  await act(async () => {
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  })
+  await flush(2)
 }
 
 async function type(text: string) {
@@ -66,45 +108,82 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-describe('LLM portal chat', () => {
-  it('sends the Cognito session token to /api/llm/chat and labels each reply with its model', async () => {
-    const bodies: { messages: ChatMessage[] }[] = []
-    const urls: string[] = []
-    mockFetch.mockImplementation(async (input, init) => {
-      const url = String(input)
-      urls.push(url)
-      if (url.endsWith('/api/llm/chat/models')) return jsonResponse(200, { enabled: true, demo: false, default_model: 'org/fast', routes: ROUTES })
-      const body = JSON.parse(String(init?.body))
-      bodies.push(body)
-      const coding = body.messages.at(-1).content.includes('Python')
-      return jsonResponse(200, {
-        reply: coding ? 'def f(): pass' : 'Hello!',
-        model: coding ? 'org/coder' : 'org/fast',
-        route: coding ? 'code' : 'fast',
-        route_label: coding ? 'Code' : 'Quick answer',
-        provider: 'nvidia',
-        usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
-      })
-    })
+describe('LLM portal Playground', () => {
+  it('renders the Playground stage with suggestions, enabled models in the picker, and sends via POST /api/v1/inference', async () => {
+    const bodies = gateway()
     await render()
+
     expect(host.querySelector('.llm-playground')).not.toBeNull()
     expect(host.textContent).toContain('Try a prompt to get started')
+    expect(host.querySelectorAll('.llm-playground__suggestion')).toHaveLength(4)
+
+    await openPicker()
+    const picker = document.body.querySelector('.model-picker')!
+    expect(picker).not.toBeNull()
+    const names = [...picker.querySelectorAll('.model-picker__name')].map((el) => el.textContent ?? '')
+    expect(names).toEqual(['nemotron', 'openai/gpt-oss-20b', 'gemini-3.5-flash-lite'])
+    expect(names.some((n) => n.includes('llama3.1'))).toBe(false)
+
+    // Pick groq model from the custom model picker
+    const groqBtn = [...picker.querySelectorAll<HTMLButtonElement>('.model-picker__list .model-picker__row')].find((b) =>
+      b.textContent?.includes('gpt-oss-20b'),
+    )!
+    await act(async () => {
+      groqBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush(2)
 
     await type('hello')
     await submit()
-    expect(host.textContent).toContain('Hello!')
-    expect(host.textContent).toContain('Answered by org/fast')
+    expect(host.textContent).toContain('Hello from groq')
+    expect(host.textContent).toContain('Answered by groq/openai/gpt-oss-20b')
+    expect(host.textContent).toContain('12 in + 5 out tokens')
+    expect(host.textContent).toContain('0.84 s')
+    expect(host.textContent).toContain('₹0.000392')
 
-    await type('Write a Python function')
-    await submit()
-    expect(host.textContent).toContain('Answered by org/coder')
-
-    expect(bodies[1].messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
-    expect(urls.every((u) => u.includes('/api/llm/chat'))).toBe(true) // never the GPU inference API
+    expect(bodies[0].model).toBe('groq/openai/gpt-oss-20b')
+    expect(bodies[0].prompt).toBe('hello')
     for (const [, init] of mockFetch.mock.calls) {
       const headers = (init?.headers ?? {}) as Record<string, string>
       expect(headers.Authorization).toBe('Bearer cognito.id.token')
     }
+  })
+
+  it('sends the pinned model when launched from catalog and clears error on retry', async () => {
+    let fail = true
+    const bodies = gateway(() =>
+      fail
+        ? jsonResponse(503, { detail: "Provider 'groq' is not enabled on this server." })
+        : jsonResponse(200, { provider: 'groq', model: 'groq/openai/gpt-oss-20b', response: 'ok', usage: {} }),
+    )
+    await render('groq/openai/gpt-oss-20b')
+    expect(host.textContent).toContain('groq/openai/gpt-oss-20b')
+    await type('hi')
+    await submit()
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Provider 'groq' is not enabled")
+    expect(bodies[0].model).toBe('groq/openai/gpt-oss-20b')
+
+    fail = false
+    await type('again')
+    await submit()
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(host.textContent).toContain('ok')
+  })
+
+  it('explains an empty reply instead of showing a blank message', async () => {
+    gateway(() => jsonResponse(200, { provider: 'openrouter', model: 'openrouter/x', response: '', usage: { prompt_tokens: 29, completion_tokens: 200 } }))
+    await render()
+    await type('hi')
+    await submit()
+    expect(host.textContent).toContain('The model returned no text')
+  })
+
+  it('says the session expired on a 401 without a server message', async () => {
+    gateway(() => jsonResponse(401, {}))
+    await render()
+    await type('hi')
+    await submit()
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Your session has expired')
   })
 
   it('never calls the server without a signed-in session', async () => {
@@ -115,44 +194,25 @@ describe('LLM portal chat', () => {
     expect(host.querySelector<HTMLTextAreaElement>('#chat-input')!.disabled).toBe(true)
   })
 
-  it('shows the server error when a message is refused', async () => {
-    mockFetch.mockImplementation(async (input) =>
-      String(input).endsWith('/models')
-        ? jsonResponse(200, { enabled: true, demo: false, default_model: 'org/fast', routes: ROUTES })
-        : jsonResponse(429, { detail: 'The chat is busy. Try again in 5 seconds.' }),
+  it('says so when no provider is configured', async () => {
+    mockFetch.mockImplementation(async () =>
+      jsonResponse(200, { ...MODELS, models: MODELS.models.map((m) => ({ ...m, enabled: false })) }),
     )
     await render()
-    await type('hi')
-    await submit()
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('The chat is busy')
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('No model provider is configured')
   })
 
-  it('shows a demo-mode notice when the server is simulating replies', async () => {
-    mockFetch.mockResolvedValue(jsonResponse(200, { enabled: true, demo: true, default_model: 'org/fast', routes: ROUTES }))
+  it('shows a demo-mode notice when the default model is simulated', async () => {
+    mockFetch.mockImplementation(async () =>
+      jsonResponse(200, { ...MODELS, models: [{ ...MODELS.models[0], provider: 'demo' }] }),
+    )
     await render()
     expect(host.querySelector('[role="status"]')?.textContent).toContain('Demo mode')
   })
 })
 
-describe('LLM portal chat pinned from the marketplace', () => {
-  it('sends the picked model with every message and hides the route cards', async () => {
-    const bodies: { model?: string }[] = []
-    mockFetch.mockImplementation(async (input, init) => {
-      if (String(input).endsWith('/models')) return jsonResponse(200, { enabled: true, demo: false, default_model: 'org/fast', routes: ROUTES, models: ['org/fast', 'org/thinker'] })
-      bodies.push(JSON.parse(String(init?.body)))
-      return jsonResponse(200, { reply: 'ok', model: 'org/thinker', route: 'selected', route_label: 'Your pick', provider: 'nvidia', usage: { total_tokens: 1 } })
-    })
-    await render('org/thinker')
-    expect(host.textContent).toContain('org/thinker')
-    await type('hello')
-    await submit()
-    expect(bodies[0].model).toBe('org/thinker')
-    expect(host.textContent).toContain('Answered by org/thinker')
-  })
-})
-
-describe('trimHistory', () => {
-  it('keeps the latest turns within the server limits and starts on a user turn', () => {
+describe('prompt and formatting helpers', () => {
+  it('keeps the latest turns within the size limits and starts on a user turn', () => {
     const long: ChatMessage[] = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `m${i}` }))
     long.push({ role: 'user', content: 'last' })
     const kept = trimHistory(long)
@@ -160,5 +220,13 @@ describe('trimHistory', () => {
     expect(kept[0].role).toBe('user')
     expect(kept.at(-1)!.content).toBe('last')
     expect(trimHistory([{ role: 'user', content: 'x'.repeat(9000) }])[0].content.length).toBe(4000)
+    expect(buildPrompt(long).endsWith('User: last\n\nAssistant:')).toBe(true)
+  })
+
+  it('never shows a tiny price as zero', () => {
+    expect(formatPrice(0)).toBe('₹0.00')
+    expect(formatPrice(0.000392)).toBe('₹0.000392')
+    expect(formatPrice(1071)).toBe('₹1,071.00')
+    expect(formatPrice(17.34)).toBe('₹17.34')
   })
 })

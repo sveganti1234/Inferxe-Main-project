@@ -2,8 +2,6 @@ import {
   Layers,
   Workflow,
   Cpu,
-  Building2,
-  Mail,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -48,13 +46,7 @@ export const NAV: NavItem[] = [
   { label: 'Pricing', to: '/pricing' },
   { label: 'Docs', to: '/docs' },
   { label: 'Security', to: '/security' },
-  {
-    label: 'Company',
-    items: [
-      { to: '/company', title: 'About Inferxe', desc: 'Vision, moat and market position', icon: Building2 },
-      { to: '/contact', title: 'Contact', desc: 'Request access and partnerships', icon: Mail },
-    ],
-  },
+  { label: 'Company', to: '/company' },
 ]
 
 export const FOOTER_COLS = [
@@ -70,9 +62,9 @@ export const FOOTER_COLS = [
   {
     title: 'Company',
     links: [
-      { to: '/company', label: 'About' },
-      { to: '/solutions', label: 'Solutions' },
-      { to: '/security', label: 'Security & trust' },
+      { to: '/company', label: 'Company' },
+      { to: '/company#about-inferxe', label: 'About Inferxe' },
+      { to: '/company#support', label: 'Support' },
       { to: '/contact', label: 'Contact' },
     ],
   },
@@ -96,8 +88,14 @@ export const PAGE_INDEX = [
   { to: '/pricing', title: 'Pricing', kw: 'cost estimator rates fee inr gpu hour' },
   { to: '/docs', title: 'Docs', kw: 'documentation docs quick start guide api reference inference api keys ssh faq' },
   { to: '/security', title: 'Security & trust', kw: 'security privacy risk reliability monitoring' },
-  { to: '/company', title: 'Company', kw: 'about automatrix moat market stack' },
-  { to: '/contact', title: 'Contact & early access', kw: 'request access email partnership provider' },
+  { to: '/company', title: 'Company', kw: 'company overview automatrix gpu compute decision layer' },
+  { to: '/company#about-inferxe', title: 'About Inferxe', kw: 'about inferxe automatrix who we are unified access' },
+  { to: '/company#how-it-works', title: 'Company · How It Works', kw: 'company workflow workload deployment steps' },
+  { to: '/company#customer-stories', title: 'Customer Stories', kw: 'customer stories testimonials use cases trust' },
+  { to: '/company#support', title: 'Support', kw: 'support help enquiries technical provider docs faq' },
+  { to: '/company#product-updates', title: 'Product Updates', kw: 'product updates releases changelog what is new' },
+  { to: '/company#contact', title: 'Company · Contact', kw: 'contact request access partnership provider' },
+  { to: '/contact', title: 'Contact', kw: 'contact request access email partnership provider' },
   { to: '/developers', title: 'Developer Hub & API', kw: 'developers api docs vllm python sdk curl endpoints' },
   { to: '/roadmap', title: 'Infrastructure Roadmap', kw: 'roadmap blackwell b200 gb200 timeline sovereign' },
   { to: '/dashboard', title: 'Admin Console · Dashboard', kw: 'dashboard console telemetry clusters deployments admin' },
