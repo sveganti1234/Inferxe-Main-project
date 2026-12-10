@@ -1808,3 +1808,120 @@
   color: var(--llm-btn-fg);
   background: var(--llm-btn-bg);
 }
+
+/* Overview */
+.llm-head--actions {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px 16px;
+}
+.ov-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ov-card {
+  display: grid;
+  gap: 14px;
+  padding: clamp(16px, 2.4vw, 22px);
+}
+.ov-card__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.ov-card__title {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.ov-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ov-step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.ov-step:first-child {
+  border-top: 0;
+}
+.ov-step > svg {
+  width: 20px;
+  height: 20px;
+  color: var(--ink-3);
+}
+.ov-step.is-done > svg {
+  color: var(--brand);
+}
+.ov-step__text {
+  display: grid;
+  gap: 2px;
+}
+.ov-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+.ov-stat {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 6px;
+  padding: 16px;
+}
+.ov-stat__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 0.85rem;
+}
+.ov-stat__label svg {
+  width: 15px;
+  height: 15px;
+}
+.ov-stat__value {
+  font-size: 1.6rem;
+  line-height: 1.2;
+  color: var(--ink);
+}
+.ov-stat__link {
+  color: var(--brand);
+  font-size: 0.85rem;
+}
+.ov-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 28px 12px;
+  text-align: center;
+}
+.ov-empty > svg {
+  width: 28px;
+  height: 28px;
+  color: var(--ink-3);
+}
+.ov-empty p {
+  margin: 0;
+  max-width: 52ch;
+}
+@media (max-width: 640px) {
+  .llm-head--actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ov-step {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .ov-step > :last-child {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
