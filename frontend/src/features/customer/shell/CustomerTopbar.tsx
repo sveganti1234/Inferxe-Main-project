@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
-import { BarChart3, Bell, BookOpen, ChevronRight, Cpu, FlaskConical, KeyRound, LogOut, Menu, Moon, Plus, Search, Settings2, Sun } from 'lucide-react'
+import { BarChart3, Bell, BookOpen, ChevronRight, Cpu, KeyRound, LogOut, Menu, Moon, Plus, Rocket, Search, Settings2, Sun } from 'lucide-react'
 import { getSection, sectionHref, type ConsoleSection, type SectionId } from '../navigation'
 import type { ConsoleTheme } from './useConsoleTheme'
 
@@ -15,7 +15,7 @@ const MENU_MOTION = {
 /** Real destinations only: each item opens an existing console page. */
 const QUICK_ACTIONS: Array<{ id: SectionId; label: string; hint: string; icon: typeof KeyRound }> = [
   { id: 'api-keys', label: 'Create an API key', hint: 'Authenticate inference requests', icon: KeyRound },
-  { id: 'playground', label: 'Open the playground', hint: 'Send a prompt when the service is online', icon: FlaskConical },
+  { id: 'deployments', label: 'Manage deployments', hint: 'Reserved GPU instances and status', icon: Rocket },
   { id: 'gpus', label: 'Browse GPU capacity', hint: 'What providers have listed', icon: Cpu },
   { id: 'usage', label: 'View usage report', hint: 'Requests, tokens and latency', icon: BarChart3 },
 ]

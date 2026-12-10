@@ -168,7 +168,7 @@ describe('Shell controls', () => {
     await render()
     await click(document.querySelector('[aria-label="Quick actions"]'))
     const items = [...document.querySelectorAll<HTMLAnchorElement>('.cx-menu--quick [role="menuitem"]')]
-    expect(items.map((i) => i.getAttribute('href'))).toEqual(['/dashboard/app/api-keys', '/dashboard/app/playground', '/dashboard/app/gpus', '/dashboard/app/usage'])
+    expect(items.map((i) => i.getAttribute('href'))).toEqual(['/dashboard/app/api-keys', '/dashboard/app/deployments', '/dashboard/app/gpus', '/dashboard/app/usage'])
     await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     await flush(25) // the menu fades out (120 ms) before it is removed
     expect(document.querySelector('.cx-menu--quick')).toBeNull()
@@ -212,7 +212,7 @@ describe('Shell controls', () => {
     }))
     expect(groups).toEqual([
       { label: 'General', items: ['Overview'] },
-      { label: 'Compute & AI', items: ['GPU Marketplace', 'Inference Playground', 'Deployments', 'Wishlist', 'Workspace storage'] },
+      { label: 'Compute & AI', items: ['GPU Marketplace', 'Deployments', 'Wishlist', 'Workspace storage'] },
       { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Usage & Analytics', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
       { label: 'Developer & Support', items: ['API Keys', 'SSH Keys & Notebooks', 'Notifications', 'Chatbot & Help'] },
       { label: 'Settings', items: ['Profile & Settings', 'Workspace Settings'] },
@@ -224,6 +224,7 @@ describe('Shell controls', () => {
     const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
     expect(crumbs).toEqual(['Developer & Support', 'SSH Keys & Notebooks'])
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/developer"]')?.getAttribute('aria-current')).toBe('page')
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/playground"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/ssh-keys"]')).toBeNull()
     const sshItems = [...document.querySelectorAll('.cx-nav__text')].filter((n) => /SSH/.test(n.textContent ?? ''))
     expect(sshItems.map((n) => n.textContent)).toEqual(['SSH Keys & Notebooks'])
