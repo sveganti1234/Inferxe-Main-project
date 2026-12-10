@@ -176,7 +176,7 @@ describe('console shell', () => {
     const navItems = view.host.querySelectorAll('.cx-nav__item')
     expect(navItems).toHaveLength(18) // 19 sections; the standalone SSH Keys page is routable but not listed
     expect(view.host.querySelector('.cx-org')).toBeNull() // display-only organization card removed
-    expect(view.host.querySelector('.cx-quota__sub')?.textContent).toContain('Acme Research')
+    expect(view.host.querySelector('.cx-quota')).toBeNull() // monthly spend limit card removed from sidebar
     expect(view.host.querySelector('.cx-account__name')?.textContent).toBe('Ada Lovelace')
     expect(view.host.querySelector('.cx-iconbtn__count')?.textContent).toBe('3')
     expect(view.text()).toContain('Inference API unavailable')
@@ -186,27 +186,12 @@ describe('console shell', () => {
     view.unmount()
   })
 
-  it('spend-limit card: a saved budget shows limit, real spend and % used', async () => {
+  it('does not show the monthly spend limit card in the sidebar', async () => {
     const view = await renderConsole('/dashboard/app', okHandlers({
       '/api/workspace/settings': () => jsonResponse(200, { monthly_budget: 2000, budget_configured: true }),
     }))
-    const quota = view.host.querySelector('.cx-quota')?.textContent ?? ''
-    expect(quota).toContain('₹2,000.00')
-    expect(quota).toMatch(/₹[\d,.]+ spent this month/)
-    expect(quota).toMatch(/\d+% used/)
-    expect(quota).toContain('Acme Research')
-    expect(quota).not.toMatch(/NovaTech|Sovereign|4,820/)
-    view.unmount()
-  })
-
-  it('spend-limit card: the service default is never shown as a budget', async () => {
-    const view = await renderConsole('/dashboard/app', okHandlers({
-      '/api/workspace/settings': () => jsonResponse(200, { monthly_budget: null, budget_configured: false }),
-    }))
-    const quota = view.host.querySelector('.cx-quota')?.textContent ?? ''
-    expect(quota).toContain('No spending limit set')
-    expect(quota).not.toMatch(/10,000|% used/)
-    expect(view.host.querySelector('.cx-quota__bar')).toBeNull()
+    expect(view.host.querySelector('.cx-quota')).toBeNull()
+    expect(view.text()).not.toContain('Monthly spend limit')
     expect(view.host.querySelector('a.cx-backlink')?.getAttribute('href')).toBe('/')
     view.unmount()
   })

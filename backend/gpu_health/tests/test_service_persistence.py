@@ -14,7 +14,13 @@ from gpu_health.service import GpuHealthService
 
 def _report(gpu_id="gpu-test-0", status=HealthStatus.HEALTHY):
     return HealthReport.model_construct(
-        gpu_id=gpu_id, device_info=GpuDeviceInfo.model_construct(vendor="test", model="test-model"),
+        gpu_id=gpu_id,
+        device_info=GpuDeviceInfo.model_construct(
+            gpu_id=gpu_id,
+            total_vram_bytes=0,
+            vendor="test",
+            model="test-model",
+        ),
         overall_status=status, health_score=97.5, availability_status=AvailabilityStatus.AVAILABLE,
         is_deployment_ready=True, individual_checks=[], recommendations=["none"],
         execution_duration_ms=12.0, timestamp=datetime.now(timezone.utc))
@@ -44,5 +50,6 @@ def test_no_table_creation_against_a_non_local_database():
     GpuHealthService._local_table_ready = False
     with patch.object(database, "engine", remote), patch.object(Base.metadata, "create_all") as create_all:
         db = GpuHealthService()._get_db()
+        assert db is not None
         db.close()
     create_all.assert_not_called()

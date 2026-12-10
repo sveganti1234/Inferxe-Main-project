@@ -72,6 +72,18 @@ test('guest chat is limited per client IP and recovers after the window', async 
   assert.equal(await limiter.check(guest, '/api/chat'), null)
 })
 
+test('LLM portal chat is limited to 20 per minute per client IP', async () => {
+  const c = clock()
+  const limiter = createRateLimiter({ now: c.now, hops: 1 })
+  const client = req({ xff: '203.0.113.9' })
+  const { allowed, lastBlocked } = await hammer(limiter, client, '/api/llm/chat', 25)
+  assert.equal(allowed, 20)
+  assert.equal(lastBlocked.rule, 'llm-chat')
+  assert.equal(await limiter.check(client, '/api/llm/chat/models'), null) // availability check is not an LLM call
+  c.advance(60_000)
+  assert.equal(await limiter.check(client, '/api/llm/chat'), null)
+})
+
 test('spoofing X-Forwarded-For does not create fresh buckets', async () => {
   const limiter = createRateLimiter({ now: clock().now, hops: 1 })
   let allowed = 0

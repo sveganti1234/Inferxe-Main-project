@@ -109,6 +109,39 @@ describe('lazy routes resolve inside their shells', () => {
     expect(noErrorFallback()).toBe(true)
   })
 
+  it('the LLM portal opens in its own shell for a signed-in customer', async () => {
+    storeSession('customer')
+    const ok = await renderApp('/llm', () => Boolean(host.querySelector('.llm-app')) && text().includes('LLM Portal'))
+    expect(ok, '/llm: portal shell not rendered').toBe(true)
+    expect(host.querySelector('.llm-main h1')?.textContent).toBe('Overview')
+    expect(host.querySelector('.llm-topbar')).not.toBeNull()
+    expect(host.querySelector('.llm-search')).not.toBeNull()
+    expect(host.querySelector('.cx-app')).toBeNull() // not the customer console
+    expect(host.querySelector('.nav')).toBeNull() // not the public site chrome
+  })
+
+  it.each([
+    ['/llm/models', 'Models'],
+    ['/llm/playground', 'Playground'],
+    ['/llm/routing', 'Routing'],
+    ['/llm/api-keys', 'API Keys'],
+    ['/llm/usage', 'Usage & Analytics'],
+    ['/llm/billing', 'Billing'],
+    ['/llm/docs', 'Documentation'],
+    ['/llm/settings', 'User Profile & Organization'],
+    ['/llm/support', 'Support'],
+  ])('LLM portal page %s', async (path, heading) => {
+    storeSession('customer')
+    const ok = await renderApp(path, () => host.querySelector('.llm-main h1')?.textContent === heading)
+    expect(ok, `${path}: "${heading}" not rendered`).toBe(true)
+  })
+
+  it('the LLM portal sends a visitor without a session to sign-in', async () => {
+    const ok = await renderApp('/llm', (el) => (el.textContent ?? '').includes('Sign in'))
+    expect(ok).toBe(true)
+    expect(host.querySelector('.llm-app')).toBeNull()
+  })
+
   it('a customer session cannot open admin pages', async () => {
     storeSession('customer')
     await renderApp('/dashboard', () => !host.querySelector('.adm-console #cx-main') && text().length > 0)

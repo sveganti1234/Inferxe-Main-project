@@ -95,7 +95,7 @@ async function remount(path: string) {
   await render(path)
 }
 const text = () => document.body.textContent ?? ''
-/** Page content only: the shell sidebar carries restored demo content (spend limit). */
+/** Page content only: shell chrome is covered by consoleShell tests. */
 const pageText = () => document.querySelector('#cx-main')?.textContent ?? ''
 const main = () => document.querySelector('main')!
 const byText = (selector: string, pattern: RegExp) => [...document.querySelectorAll<HTMLElement>(selector)].find((n) => pattern.test(n.textContent ?? ''))

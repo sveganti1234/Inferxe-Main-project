@@ -443,37 +443,41 @@ export const TESTS = [
 ]
 
 /* ── Solutions (DPR §4.5, image: Users / Clients) ─────── */
-export const PERSONAS: { icon: LucideIcon; title: string; sub: string; body: string; img: string; points: string[] }[] = [
+export const PERSONAS: { title: string; sub: string; headline: string; body: string; href: string; cta: string; points: string[] }[] = [
   {
-    icon: Code2,
     title: 'Developers',
     sub: 'Individuals & teams',
+    headline: 'Build without infrastructure complexity.',
     body: 'Ship GPU-backed features without learning GPU SKUs. Describe the model and constraints; get a compatible, costed recommendation and a working endpoint.',
-    img: '/images/code.webp',
+    href: '/developers',
+    cta: 'Developer Hub',
     points: ['Requirement-based GPU recommendation', 'Docker + vLLM provisioned for you (planned)', 'OpenAI-compatible endpoint (planned)'],
   },
   {
-    icon: Building2,
     title: 'Enterprises',
     sub: 'Governance & policy',
+    headline: 'Scale with control and confidence.',
     body: 'Keep control while you scale. Region and latency policy, quotas, rate limits and audit events sit on top of every placement decision.',
-    img: '/images/enterprise.webp',
+    href: '/security',
+    cta: 'Security & governance',
     points: ['Policy-aware placement', 'Audit events & quotas', 'Private control plane (enterprise phase)'],
   },
   {
-    icon: Terminal,
     title: 'Applications',
     sub: 'Via API',
+    headline: 'Turn GPU compute into an API.',
     body: 'Treat GPU compute as an API. Create, inspect and stop deployments programmatically, and read usage and cost back into your own product.',
-    img: '/images/dev-desk.webp',
+    href: '/docs',
+    cta: 'API documentation',
     points: ['OpenAPI-first contract', 'Programmatic lifecycle control (planned)', 'Usage and cost endpoints (planned)'],
   },
   {
-    icon: FlaskConical,
     title: 'Researchers',
     sub: 'Benchmarks & experiments',
+    headline: 'Make every benchmark meaningful.',
     body: 'Compare open models across GPU classes with measured TTFT, latency and tokens/sec instead of vendor datasheets.',
-    img: '/images/engineers.webp',
+    href: '/gpus',
+    cta: 'GPU catalogue & benchmarks',
     points: ['Benchmark corpus (in progress)', 'L4 → H200 coverage', 'Reproducible Docker + vLLM setups'],
   },
 ]

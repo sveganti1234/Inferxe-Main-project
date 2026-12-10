@@ -6,8 +6,11 @@ Endpoints:
   - POST /api/v1/api-keys: Issue customer API keys
 """
 
+import hashlib
+import hmac
 import logging
 import os
+import re
 import threading
 import uuid
 import asyncio
@@ -96,7 +99,11 @@ from inference.schemas import (
     StorageVolumeResponse,
     StorageVolumeListResponse,
     StorageVolumeDeleteResponse,
+    InternalChatCompletionRequest,
+    InternalChatCompletionResponse,
+    UsageInfo,
 )
+from providers.llm_router import LlmProviderUnavailableError, route_chat_completion
 from inference.catalog import load_catalog
 from inference.routing import recommend, estimate_price, summarize_usage
 from inference.ssh_key_service import (
@@ -134,7 +141,12 @@ from inference.auth import (
     is_cognito_configured,
     is_test_mode_enabled,
 )
-from inference.service import InferenceService, demo_inference_enabled, nvidia_key_configured
+from inference.service import (
+    InferenceService,
+    demo_inference_enabled,
+    inference_ollama_enabled,
+    nvidia_key_configured,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["Inference & Management"])
 logger = logging.getLogger("inferxe.routes")
@@ -243,6 +255,7 @@ def health_check():
     """Health status check covering Supabase REST, optional legacy PostgreSQL, NVIDIA, and Cognito."""
     db_ok = check_database_connection(engine)
     nvidia_configured = nvidia_key_configured()
+    ollama_mode = inference_ollama_enabled()
     demo_mode = demo_inference_enabled()
     cognito_ok = is_cognito_configured()
 
@@ -277,9 +290,9 @@ def health_check():
         supabase_status = "unreachable"
 
     db_status = "connected" if db_ok else ("supabase_rest" if supabase_ok else "unreachable")
-    nvidia_status = "configured" if nvidia_configured else ("demo" if demo_mode else "missing_api_key")
+    nvidia_status = "configured" if nvidia_configured else ("ollama" if ollama_mode else ("demo" if demo_mode else "missing_api_key"))
     storage_ok = supabase_ok or db_ok
-    overall_status = "ok" if (storage_ok and (nvidia_configured or demo_mode)) else "degraded"
+    overall_status = "ok" if (storage_ok and (nvidia_configured or ollama_mode or demo_mode)) else "degraded"
 
     return HealthResponse(
         status=overall_status,
@@ -1579,6 +1592,32 @@ def list_gpu_offerings(service: GpuDeploymentService = Depends(get_gpu_deploymen
     return {"success": True, "count": len(offerings), "offerings": [o.model_dump(mode="json") for o in offerings]}
 
 
+@router.get(
+    "/gpu/providers",
+    summary="Registered GPU providers and capabilities",
+    description="Sanitized configuration statuses and supported capabilities per GPU provider (never exposes credentials).",
+)
+def list_gpu_providers(service: GpuDeploymentService = Depends(get_gpu_deployment_service)):
+    try:
+        providers = service.list_provider_statuses()
+    except ProviderError as err:
+        raise _gpu_http_error(err)
+    return {"success": True, "count": len(providers), "providers": providers}
+
+
+@router.get(
+    "/gpu/providers/health",
+    summary="Provider API connectivity health checks",
+    description="Checks upstream provider API connectivity and credential readiness (separate from GPU hardware health).",
+)
+def check_gpu_providers_health(service: GpuDeploymentService = Depends(get_gpu_deployment_service)):
+    try:
+        results = service.check_providers_health()
+    except ProviderError as err:
+        raise _gpu_http_error(err)
+    return {"success": True, "count": len(results), "providers": results}
+
+
 @router.post("/gpu/deployments", response_model=GpuDeploymentResponse, status_code=status.HTTP_201_CREATED,
              summary="Launch a GPU instance")
 def create_gpu_deployment(
@@ -1766,3 +1805,97 @@ async def delete_storage_volume(
         )
     except StorageServiceError as err:
         raise _storage_http_error(err)
+
+
+_INTERNAL_CHAT_TOKEN_HASH_ENV = "INFERXE_INTERNAL_CHAT_TOKEN_SHA256"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _require_internal_chat_token(request: Request) -> None:
+    """Authenticate internal service-to-service chat requests using constant-time SHA-256 comparison."""
+    expected_hash = (os.getenv(_INTERNAL_CHAT_TOKEN_HASH_ENV) or "").strip().lower()
+    if not expected_hash or not _SHA256_HEX_RE.fullmatch(expected_hash):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    raw_token = (request.headers.get("x-inferxe-internal-token") or "").strip()
+    if not raw_token:
+        auth_header = (request.headers.get("authorization") or "").strip()
+        if auth_header.lower().startswith("bearer "):
+            raw_token = auth_header[7:].strip()
+
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing internal service token.")
+
+    presented_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(presented_hash, expected_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid internal service token.")
+
+
+@router.post(
+    "/internal/chat-completion",
+    response_model=InternalChatCompletionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Internal Service-to-Service Chat Completion",
+    include_in_schema=False,
+)
+async def internal_chat_completion(
+    http_request: Request,
+    payload: InternalChatCompletionRequest,
+):
+    """
+    Internal endpoint for the Port 8002 RAG Chatbot to generate grounded answers via Port 8001's
+    multi-provider LLM router (`NVIDIAProvider` / local Ollama / future adapters) without billing
+    customer API keys or writing customer telemetry rows.
+    """
+    _require_internal_chat_token(http_request)
+
+    semaphore = getattr(http_request.app.state, "inference_slots", None)
+    if semaphore is None:
+        raise RuntimeError("Inference limiter is not initialised: the application lifespan did not run.")
+
+    queue_seconds = http_request.app.state.inference_queue_seconds
+    if not semaphore.locked():
+        await semaphore.acquire()
+    else:
+        try:
+            await asyncio.wait_for(semaphore.acquire(), timeout=queue_seconds)
+        except TimeoutError:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Inference service at capacity. Please retry shortly.",
+                headers={"Retry-After": str(max(1, queue_seconds))},
+            )
+
+    try:
+        result = await run_in_threadpool(
+            route_chat_completion,
+            messages=[{"role": m.role, "content": m.content} for m in payload.messages],
+            system_prompt=payload.system_prompt,
+            max_tokens=payload.max_tokens,
+            temperature=payload.temperature,
+            model=payload.model,
+            preferred_provider=payload.preferred_provider,
+            fallback_providers=payload.fallback_providers,
+        )
+    except LlmProviderUnavailableError as err:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(err))
+    finally:
+        semaphore.release()
+
+    usage = result.get("usage") or {}
+    prompt_tokens = max(0, int(usage.get("prompt_tokens") or 0))
+    completion_tokens = max(0, int(usage.get("completion_tokens") or 0))
+    total_tokens = max(0, int(usage.get("total_tokens") or (prompt_tokens + completion_tokens)))
+
+    return InternalChatCompletionResponse(
+        success=True,
+        provider=str(result.get("provider") or "unknown"),
+        model=str(result.get("model") or "unknown"),
+        content=str(result.get("content") or ""),
+        usage=UsageInfo(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+        ),
+        attempts=list(result.get("attempts") or []),
+    )

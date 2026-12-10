@@ -139,7 +139,7 @@ describe('Overview composition (original layout, real data only)', () => {
     expect(text()).toContain('₹100.00/hr')
     const trial = [...document.querySelectorAll('.cx-card')].find((c) => /Free trial/.test(c.textContent ?? ''))
     expect(trial?.textContent).toMatch(/Active.*Ends/)
-    expect(document.querySelector('.cx-quota__sub')?.textContent).toContain('Sovereign')
+    expect(document.querySelector('.cx-quota')).toBeNull()
   })
 
   it('makes no request beyond the existing read-only sources', async () => {

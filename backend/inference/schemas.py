@@ -576,3 +576,28 @@ class VolumeDownloadResponse(BaseModel):
     missing: List[str] = Field(default_factory=list)
     url_ttl_seconds: int
     egress: Dict[str, Any] = Field(default_factory=dict)
+
+
+class InternalChatMessage(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=16000)
+
+
+class InternalChatCompletionRequest(BaseModel):
+    """Internal service-to-service chat completion payload (Port 8002 -> Port 8001)."""
+    system_prompt: Optional[str] = Field(default=None, max_length=8000)
+    messages: List[InternalChatMessage] = Field(..., min_length=1, max_length=24)
+    max_tokens: int = Field(default=350, ge=32, le=2048)
+    temperature: float = Field(default=0.2, ge=0.0, le=1.5)
+    model: Optional[str] = Field(default=None, max_length=160)
+    preferred_provider: Optional[str] = Field(default=None, max_length=64)
+    fallback_providers: Optional[List[str]] = Field(default=None, max_length=5)
+
+
+class InternalChatCompletionResponse(BaseModel):
+    success: bool = True
+    provider: str
+    model: str
+    content: str
+    usage: UsageInfo
+    attempts: List[Dict[str, Any]] = Field(default_factory=list)

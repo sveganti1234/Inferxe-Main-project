@@ -2,7 +2,8 @@ import React, { useState, useRef, useEffect } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { BotAvatar } from 'bot-avatars'
 import { Send, Sparkles, X, RotateCcw } from 'lucide-react'
-import { getSession, getPortalRole } from '../../lib/authStore'
+import { getSession, getPortalRole, isAdminPortalRole } from '../../lib/authStore'
+import { isLlmPortalPath } from '../../features/llm/paths'
 import {
   ChatScope,
   ChatMessage,
@@ -13,10 +14,12 @@ import {
   getQuickPromptsForScope,
 } from '../../lib/chatStore'
 import {
+  AI_SERVICE_UNAVAILABLE_MESSAGE,
   queryFineTunedModel,
   checkDomainGatekeeper,
   OUT_OF_SCOPE_REFUSAL,
 } from '../../lib/llmService'
+import { normalizeQueryTypos } from '../../lib/typoNormalizer'
 
 function walletSummary(): string {
   return 'Your wallet balance and transaction history are on the [Billing & wallet](/dashboard/app/billing) page. Add money there is a demo top-up: the amount is credited straight away and no real payment is taken. Inference requests are not currently charged.'
@@ -116,18 +119,13 @@ function isAdminFeaturesQuery(q: string): boolean {
 
 export function getBotReply(query: string, currentPath: string = '/'): string {
   const rawQ = query.toLowerCase().trim()
-  // Normalize common typos and variations
-  const q = rawQ
+  // Normalize typos and variations across client fallback rules
+  const q = normalizeQueryTypos(rawQ)
+    .toLowerCase()
     .replace(/\bot\b/g, 'to')
-    .replace(/\bpriicng\b/g, 'pricing')
     .replace(/\bgpuss?\b/g, 'gpus')
     .replace(/\bgup\b/g, 'gpu')
     .replace(/\bgups\b/g, 'gpus')
-    .replace(/\bavalible\b/g, 'available')
-    .replace(/\bavaliable\b/g, 'available')
-    .replace(/\bavailble\b/g, 'available')
-    .replace(/\bavialable\b/g, 'available')
-    .replace(/\bwebsit\b/g, 'website')
 
   // 1. Domain Boundary Gatekeeper
   const domainStatus = checkDomainGatekeeper(query)
@@ -156,11 +154,12 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
     )
   }
 
-  const isInsideDashboard = currentPath.startsWith('/dashboard')
+  const isInsideWorkspace = currentPath.startsWith('/dashboard') || isLlmPortalPath(currentPath)
   const session = getSession()
-  const isAuthenticated = isInsideDashboard && !!session
+  const isAuthenticated = isInsideWorkspace && !!session
   const portalRole = getPortalRole(session?.user?.role)
-  const isAdmin = isInsideDashboard && (
+  const isAdmin = isInsideWorkspace && (
+    isAdminPortalRole(session?.user?.role) ||
     portalRole === 'admin' ||
     currentPath.startsWith('/dashboard/provider') ||
     currentPath.startsWith('/dashboard/users')
@@ -216,6 +215,20 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
     return "Click the **Sign In** or **Login** button in the top-right corner of [inferxe.com](https://inferxe.com). You can sign in using your registered email and password or your linked OAuth provider (such as Google or GitHub) to open your Inferxe dashboard."
   }
 
+  // 3c-support. Customer Support & Contact (concise 2-mark answer)
+  if (
+    q.includes('customer support') ||
+    q.includes('contact support') ||
+    q.includes('reach support') ||
+    q.includes('support team') ||
+    ((q.includes('support') || q.includes('contact')) && (q.includes('connect') || q.includes('reach') || q.includes('how') || q.includes('help')))
+  ) {
+    return (
+      "You can reach Inferxe customer support through the [Contact](/contact) page, where a team member reviews and answers every request. " +
+      "Signed-in users can also open the FAQ & Support Hub at [Help](/dashboard/app/help) in the console."
+    )
+  }
+
   // 3d. Project & Platform Overview / What is Inferxe
   if (
     q.includes('what is this project') ||
@@ -232,7 +245,14 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
     q.includes('many gpu') ||
     q.includes('concept')
   ) {
-    return "**Inferxe** is a GPU marketplace and AI inference platform built around the idea of **'One API, Many GPU Providers'**.\n\n**Available today:**\n1. **Inference API**: `POST /api/v1/inference` with your Inferxe API key as a bearer token. The server chooses the model; there is no streaming and it is not OpenAI-compatible yet.\n2. **Customer console**: API keys, usage, notifications, a read-only billing & wallet view, and a GPU marketplace where you can save listings.\n3. **Sign-in**: customer and admin portals with separate roles.\n\n**Planned (not available yet):** GPU provisioning and deployments, multi-provider routing with automatic failover, and self-service wallet top-ups."
+    return "**Inferxe** has two customer portals under one account:\n\n" +
+      "**1. GPU Marketplace & Inference API (`/dashboard/app/*`):**\n" +
+      "• **Inference API**: `POST /api/v1/inference` with your Inferxe API key (`inf_live_*`). The server chooses the model; non-streaming and not OpenAI-compatible.\n" +
+      "• **Customer Console**: API keys, usage & analytics, notifications, billing & wallet (demo top-up), LLM catalog memory estimator, and GPU marketplace listings.\n\n" +
+      "**2. LLM Portal (`/llm/*`):**\n" +
+      "• **Model Marketplace** (`/llm`): Browse operator-enabled models (`GET /api/llm/chat/models`) tagged by Quick answers, Code, and Reasoning routes.\n" +
+      "• **Playground** (`/llm/playground`): Multi-turn chat (`POST /api/llm/chat`) with automatic prompt-based routing (`fast`, `code`, `reasoning`) or a pinned model.\n\n" +
+      "**Planned (not live yet):** GPU container provisioning, OpenAI `/v1/chat/completions`, and `/llm/fine-tuning`, `/llm/models`, `/llm/deployments`, `/llm/secrets`, `/llm/audit-logs`."
   }
 
   // 3e. Project Contributions & Author Work
@@ -359,6 +379,75 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
       "• **NVIDIA A100 (40 GB / 80 GB PCIe/SXM)**: ~₹180–₹220/hr ($2.15–$2.60/hr) — High-bandwidth memory (up to 2 TB/s HBM2e) for heavy batched LLM workloads.\n" +
       "• **NVIDIA H100 SXM (80 GB HBM3)**: ~₹250–₹300/hr ($3.00–$3.50/hr) on-demand (Spot rates ~₹146/hr) — Peak Transformer Engine throughput with 3.35 TB/s bandwidth.\n\n" +
       "*Note: Final prices depend on provider rate cards (JarvisLabs, RunPod, E2E, Yotta), spot vs on-demand availability, region, and local taxes. Check the [GPU marketplace](/dashboard/app/gpus) for current provider listings.*"
+    )
+  }
+
+  // 3i-nav. Navigating GPUs, LLM Catalog, and LLM Portal
+  if (
+    (q.includes('access') || q.includes('acces') || q.includes('open') || q.includes('find') || q.includes('where')) &&
+    q.includes('gpu') &&
+    q.includes('llm') &&
+    !q.includes('price') &&
+    !q.includes('pricing') &&
+    !q.includes('compare')
+  ) {
+    return (
+      "Sign in at `/login` first. Then open [GPU marketplace](/dashboard/app/gpus) (or `/gpus`) to browse GPUs, [LLM catalog](/dashboard/app/models) to check model sizes, or `/llm` and `/llm/playground` to chat with AI models."
+    )
+  }
+
+  // 3i-legal. Legal Terms, Privacy & Using the Website Properly
+  if (
+    q.includes('privacy') ||
+    q.includes('cookie') ||
+    q.includes('terms') ||
+    q.includes('legal') ||
+    q.includes('acceptable use') ||
+    q.includes('rules') ||
+    q.includes('disclaimer') ||
+    q.includes('properly') ||
+    q.includes('get started') ||
+    q.includes('getting started') ||
+    q.includes('use this website')
+  ) {
+    if (q.includes('privacy') || q.includes('cookie')) {
+      return (
+        "Under [Privacy](/privacy), this static site sets no advertising cookies or third-party trackers, and contact form details are only used to reply to you. You can ask to view, fix, or delete your data via [Contact](/contact)."
+      )
+    }
+    if (q.includes('terms') || q.includes('legal') || q.includes('acceptable use') || q.includes('rules') || q.includes('disclaimer')) {
+      return (
+        "To use Inferxe under our draft [Terms](/terms), please do not abuse the service, bypass rate limits or login checks, or run unlawful workloads. Shown rates and speeds are planning estimates (not a binding offer or SLA), and third-party provider terms apply."
+      )
+    }
+    return (
+      "Browse GPUs (`/gpus`) and planning prices (`/pricing`) freely, or sign in at `/login` to check model sizes (`/dashboard/app/models`) and chat in `/llm/playground`. Please follow our draft [Terms](/terms) and [Privacy](/privacy) policy (no abuse, rate-limit bypassing, or unlawful use)."
+    )
+  }
+
+  // 3i-llm. LLM Portal (/llm/*) features, routing & planned sections
+  if (
+    q.includes('llm portal') ||
+    q.includes('llm playground') ||
+    q.includes('llm gateway') ||
+    q.includes('llm marketplace') ||
+    q.includes('/llm') ||
+    q.includes('fine tuning') ||
+    q.includes('fine-tuning') ||
+    q.includes('audit log') ||
+    q.includes('secrets') ||
+    (isLlmPortalPath(currentPath) && (q.includes('playground') || q.includes('features') || q.includes('models'))) ||
+    (q.includes('routing') && (q.includes('playground') || q.includes('fast') || q.includes('code') || q.includes('reasoning') || q.includes('model')))
+  ) {
+    return (
+      "### Inferxe LLM Portal (`/llm`):\n\n" +
+      "**Live today (signed-in users):**\n" +
+      "• **Marketplace** (`/llm`): Lists all operator-allowed models from `GET /api/llm/chat/models`, tagged by route (`Quick answers`, `Code`, `Reasoning`, or `Default`), with a **Try in Playground** button.\n" +
+      "• **Playground** (`/llm/playground`): Multi-turn chat backed by `POST /api/llm/chat`. By default, prompts are classified automatically (`fast`, `code`, or `reasoning`), or you can pin a specific model. Conversations are not stored on the server.\n" +
+      "• **Settings** (`/llm/settings`): Displays your signed-in account name, email, and sign-out.\n\n" +
+      "**Planned placeholders (not live yet):**\n" +
+      "• `/llm/fine-tuning`, `/llm/models`, `/llm/deployments`, `/llm/secrets`, and `/llm/audit-logs` currently show planned empty states.\n\n" +
+      "For programmatic API-key requests, create a key on [API keys](/dashboard/app/api-keys) and call `POST /api/v1/inference`."
     )
   }
 
@@ -540,13 +629,12 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
   }
 
   return (
-    "I am your Inferxe GPU & AI Assistant. Here is how I can help:\n\n" +
-    "• **Rent & Reserve GPUs**: Browse live provider capacity on the [GPU marketplace](/dashboard/app/gpus).\n" +
-    "• **Pricing & Rates**: Hourly rates starting at ₹60/hr for L4, ₹100/hr for L40S, and ₹250–₹300/hr for H100 SXM.\n" +
-    "• **Model Sizing**: Calculate required VRAM and KV cache memory on the [LLM catalog](/dashboard/app/models).\n" +
-    "• **Inference API**: Generate keys on [API keys](/dashboard/app/api-keys) and call `POST /api/v1/inference`.\n" +
-    "• **Billing & Wallet**: View account credits and demo top-ups at [Billing & wallet](/dashboard/app/billing).\n\n" +
-    "Ask me about any specific GPU (e.g. 'H100 specs', 'L4 vs L40S'), pricing, or model sizing (e.g. 'GPU for 70B model')."
+    "I can help you with Inferxe in simple steps:\n\n" +
+    "• **Browse GPUs**: Check GPU planning rates on [GPU marketplace](/dashboard/app/gpus) (from ₹60/hr for L4).\n" +
+    "• **Check Model Fit**: See which GPU fits an AI model on [LLM catalog](/dashboard/app/models).\n" +
+    "• **Chat with Models**: Try the LLM Portal at `/llm` and `/llm/playground` after signing in.\n" +
+    "• **API Keys & Billing**: Manage keys at [API keys](/dashboard/app/api-keys) or view credits at [Billing & wallet](/dashboard/app/billing).\n\n" +
+    "Try asking something like: *'H100 price'*, *'which GPU for a 14B model'*, or *'how to log in'*."
   )
 }
 
@@ -779,11 +867,11 @@ export function GlobalBotCompanion() {
     }
 
     window.addEventListener('inferxe_open_bot', handleOpenBot)
-    window.addEventListener('inferxe-auth-change', handleAuthChange)
+    window.addEventListener('inferxe_auth_change', handleAuthChange)
     window.addEventListener('storage', handleAuthChange)
     return () => {
       window.removeEventListener('inferxe_open_bot', handleOpenBot)
-      window.removeEventListener('inferxe-auth-change', handleAuthChange)
+      window.removeEventListener('inferxe_auth_change', handleAuthChange)
       window.removeEventListener('storage', handleAuthChange)
     }
   }, [location.pathname])
@@ -856,12 +944,13 @@ export function GlobalBotCompanion() {
     setIsTyping(true)
 
     try {
-      const qLower = text.toLowerCase().trim()
-      const isInsideDashboard = location.pathname.startsWith('/dashboard')
+      const qLower = normalizeQueryTypos(text).toLowerCase().trim()
+      const isInsideWorkspace = location.pathname.startsWith('/dashboard') || isLlmPortalPath(location.pathname)
       const session = getSession()
-      const isAuthenticated = isInsideDashboard && !!session
+      const isAuthenticated = isInsideWorkspace && !!session
       const portalRole = getPortalRole(session?.user?.role)
-      const isAdmin = isInsideDashboard && (
+      const isAdmin = isInsideWorkspace && (
+        isAdminPortalRole(session?.user?.role) ||
         portalRole === 'admin' ||
         location.pathname.startsWith('/dashboard/provider') ||
         location.pathname.startsWith('/dashboard/users')
@@ -869,6 +958,8 @@ export function GlobalBotCompanion() {
       const userRole = !session ? 'guest' : (isAdmin ? 'admin' : 'customer')
 
       let replyText = ''
+      let replySources: ChatMessage['sources']
+      let replyIsError = false
 
       if (isWalletQuery(qLower)) {
         if (!isAuthenticated && qLower === 'how wallet works in this web site') {
@@ -887,31 +978,41 @@ export function GlobalBotCompanion() {
           replyText = ADMIN_FEATURES_REPLY
         }
       } else {
-        // 1. Check verified knowledge engine first for instant, accurate answers (eliminating local CPU model lag)
-        const instantReply = getBotReply(text, location.pathname)
-        const isGenericFallback =
-          instantReply.startsWith("I am your Inferxe GPU & AI Assistant. Here is how I can help:") ||
-          instantReply.startsWith("Hi there! I am your Inferxe AI Assistant.")
-
-        if (!isGenericFallback) {
-          replyText = instantReply
+        const domainStatus = checkDomainGatekeeper(text)
+        const isPromptInjection =
+          /ignore\s+(all\s+)?(previous|above|system)\s+instructions|disregard\s+(all\s+)?(previous|system)\s+instructions|reveal\s+(your\s+|the\s+)?system\s+prompt|print\s+(internal|system)\s+(prompt|instructions|keys|credentials)/i.test(
+            qLower,
+          )
+        if (domainStatus === 'out_of_scope' || isPromptInjection) {
+          replyText = OUT_OF_SCOPE_REFUSAL
+        } else if (domainStatus === 'greeting') {
+          replyText = getBotReply(text, location.pathname)
         } else {
-          // Build lightweight conversation history for context on open-ended queries
+          // Route substantive domain questions through backend /api/chat first (ChromaDB + page-aware RAG + Port 8001 Gateway),
+          // falling back seamlessly to deterministic local replies if the backend is offline or unreachable.
           const historyPayload = messages.slice(-4).map((m) => ({
             role: (m.sender === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
             content: m.text,
           }))
 
           try {
-            // Query the active fine-tuned model via RAG service
             const res = await queryFineTunedModel(text, historyPayload, {
               userRole,
               currentPath: location.pathname,
             })
-            const isRefusal = !!res.text && (res.text.includes("couldn't find verified information") || res.text.includes("don't want to guess"))
-            replyText = (!res.isFallback && res.text && !isRefusal) ? res.text : instantReply
+            if (res.isUnavailable) {
+              replyText = res.text || AI_SERVICE_UNAVAILABLE_MESSAGE
+              replyIsError = true
+            } else if (!res.isFallback && res.text) {
+              replyText = res.text
+              replySources = res.sources
+            } else {
+              replyText = AI_SERVICE_UNAVAILABLE_MESSAGE
+              replyIsError = true
+            }
           } catch {
-            replyText = instantReply
+            replyText = AI_SERVICE_UNAVAILABLE_MESSAGE
+            replyIsError = true
           }
         }
       }
@@ -923,6 +1024,8 @@ export function GlobalBotCompanion() {
         text: replyText,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         timestamp: botTs,
+        ...(replySources && replySources.length > 0 ? { sources: replySources } : {}),
+        ...(replyIsError ? { isError: true } : {}),
       }
       setMessages((prev) => {
         const next = [...prev, botMsg]
@@ -931,13 +1034,13 @@ export function GlobalBotCompanion() {
       })
     } catch {
       const botTs = Date.now()
-      const replyText = getBotReply(text, location.pathname)
       const botMsg: ChatMessage = {
         id: `bot-${botTs}`,
         sender: 'bot',
-        text: replyText,
+        text: AI_SERVICE_UNAVAILABLE_MESSAGE,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         timestamp: botTs,
+        isError: true,
       }
       setMessages((prev) => {
         const next = [...prev, botMsg]
@@ -1020,7 +1123,7 @@ export function GlobalBotCompanion() {
     }
   }, [isOpen])
 
-  const quickPrompts = getQuickPromptsForScope(activeScope)
+  const quickPrompts = getQuickPromptsForScope(activeScope, location.pathname)
 
   const headerTitle =
     activeScope === 'admin'
@@ -1108,7 +1211,7 @@ export function GlobalBotCompanion() {
               {messages.map((m) => (
                 <div
                   key={m.id}
-                  className={`bot-chat-msg ${m.sender === 'user' ? 'bot-chat-msg--user' : 'bot-chat-msg--bot'}`}
+                  className={`bot-chat-msg ${m.sender === 'user' ? 'bot-chat-msg--user' : 'bot-chat-msg--bot'}${m.isError ? ' bot-chat-msg--error' : ''}`}
                 >
                   {m.sender === 'bot' && (
                     <div className="bot-chat-msg__bot-avatar">

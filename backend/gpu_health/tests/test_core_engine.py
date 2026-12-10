@@ -73,6 +73,7 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
 
         # Health score must still be computed from supported metrics (e.g. accessibility, memory)
         self.assertIsNotNone(report.health_score)
+        assert report.health_score is not None
         self.assertGreaterEqual(report.health_score, 80.0)
 
         # Check that thermal check was reported as UNSUPPORTED, not FAILED
@@ -85,6 +86,7 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.overall_status, HealthStatus.HEALTHY)
         self.assertEqual(report.availability_status, AvailabilityStatus.AVAILABLE)
         self.assertTrue(report.is_deployment_ready)
+        assert report.health_score is not None
         self.assertGreaterEqual(report.health_score, 90.0)
         self.assertEqual(len(report.errors), 0)
 
@@ -92,6 +94,7 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
         """Verify elevated temperature or memory pressure results in WARNING status."""
         report = await self.engine.run_all_checks("mock-gpu-1")
         self.assertEqual(report.overall_status, HealthStatus.WARNING)
+        assert report.health_score is not None
         self.assertLess(report.health_score, 90.0)
         # Recommendations should contain advice on thermal or workload
         self.assertTrue(any("temperature" in r.lower() or "thermal" in r.lower() for r in report.recommendations))
@@ -102,6 +105,7 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.overall_status, HealthStatus.CRITICAL)
         self.assertEqual(report.availability_status, AvailabilityStatus.OFFLINE)
         self.assertFalse(report.is_deployment_ready)
+        assert report.health_score is not None
         self.assertLessEqual(report.health_score, 20.0)
         self.assertTrue(any("ecc" in err.lower() or "thermal" in err.lower() for err in report.errors))
 

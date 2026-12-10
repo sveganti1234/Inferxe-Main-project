@@ -14,6 +14,10 @@ from backend.rag import server
 def fresh(monkeypatch):
     monkeypatch.setattr(server, "_embedding_cache", server.OrderedDict())
     monkeypatch.setattr(server, "RAG_EMBEDDING_CACHE_SIZE", 3)
+    monkeypatch.delenv("RAG_EMBEDDING_PROVIDER", raising=False)
+    monkeypatch.delenv("RAG_OLLAMA_EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("RAG_NVIDIA_EMBEDDING_MODEL", raising=False)
+    monkeypatch.setattr(server, "MANIFEST_PATH", "__nonexistent_manifest__.json")
 
 
 def counting_fetch(monkeypatch, result=lambda q: [float(len(q))]):
@@ -48,9 +52,11 @@ def test_failures_are_not_cached(monkeypatch):
 
 def test_lru_eviction_bounds_memory(monkeypatch):
     calls = counting_fetch(monkeypatch)
+    provider, model_name = server.active_embedding_config()
+    expected_prefix = f"{provider}:{model_name}"
     for q in ("a", "b", "c", "a", "d"):  # "b" is least recently used when "d" arrives
         server.get_query_embedding(q)
-    assert list(server._embedding_cache) == [(server.EMBEDDING_MODEL, q) for q in ("c", "a", "d")]
+    assert list(server._embedding_cache) == [(expected_prefix, q) for q in ("c", "a", "d")]
     server.get_query_embedding("b")
     assert calls.count("b") == 2
 
@@ -62,10 +68,31 @@ def test_cache_disabled_with_zero(monkeypatch):
     assert len(calls) == 2 and len(server._embedding_cache) == 0
 
 
+def test_cache_hits_for_same_provider_and_model(monkeypatch):
+    calls = counting_fetch(monkeypatch)
+    monkeypatch.setenv("RAG_EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("RAG_OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
+    a = server.get_query_embedding("gpu quota")
+    b = server.get_query_embedding("gpu quota")
+    assert a == b and len(calls) == 1
+
+
 def test_cache_is_keyed_by_model(monkeypatch):
     calls = counting_fetch(monkeypatch)
+    monkeypatch.setenv("RAG_EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("RAG_OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
     server.get_query_embedding("q")
-    monkeypatch.setattr(server, "EMBEDDING_MODEL", "another-embedding-model")
+    monkeypatch.setenv("RAG_OLLAMA_EMBEDDING_MODEL", "mxbai-embed-large")
+    server.get_query_embedding("q")
+    assert len(calls) == 2
+
+
+def test_cache_is_keyed_by_provider(monkeypatch):
+    calls = counting_fetch(monkeypatch)
+    monkeypatch.setenv("RAG_EMBEDDING_PROVIDER", "local_hash")
+    server.get_query_embedding("q")
+    monkeypatch.setenv("RAG_EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("RAG_OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
     server.get_query_embedding("q")
     assert len(calls) == 2
 
