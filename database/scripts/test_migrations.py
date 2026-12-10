@@ -500,6 +500,10 @@ def migrate_tool(srv, r):
     conn = srv.fresh_db(db)
     cur = conn.cursor()
     print("### 1g. migrate.py (status is read-only; apply needs confirmation, refuses repeats)")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import migrate  # noqa: E402  (the markers only; the CLI runs as a subprocess below)
+    r.ok("019 marker reads 'not applied' (no crash) before inference_requests exists",
+         one(cur, migrate.PENDING["019_inference_request_cost_precision.sql"][0]), False)
     for m in APPLIED:
         if m == "SEED":
             cur.execute(SEED_ADMIN)
@@ -516,7 +520,7 @@ def migrate_tool(srv, r):
         return res.returncode, res.stdout + res.stderr
 
     rc, out = run("status")
-    r.ok("status: all 13 pending migrations (both chains) reported NOT applied", (rc, out.count("NOT applied")), (0, 13))
+    r.ok("status: all 16 pending migrations (both chains, 005, 019, 020) reported NOT applied", (rc, out.count("NOT applied")), (0, 16))
     rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
     r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
          (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
@@ -531,7 +535,17 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "008_routing_decisions.sql", "--confirm", "008_routing_decisions.sql")
     r.ok("apply again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after: 2 applied, 11 pending", (out.count("NOT applied"), out.count("  applied ")), (11, 2))
+    for name in ("005_admin_permissions.sql", "019_inference_request_cost_precision.sql", "020_llm_model_endpoints.sql"):
+        rc, out = run("apply", name, "--confirm", name)
+        r.ok(f"apply {name[:3]}: applied and verified", (rc, "applied and verified" in out), (0, True))
+    r.ok("019 applied by the tool: cost is numeric(18,8)",
+         one(cur, "select numeric_precision || ',' || numeric_scale from information_schema.columns "
+                  "where table_name = 'inference_requests' and column_name = 'cost'"), "18,8")
+    rc, out = run("apply", "020_llm_model_endpoints.sql", "--confirm", "020_llm_model_endpoints.sql")
+    r.ok("apply 020 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
+    rc, out = run("status")
+    r.ok("status after: 5 applied, 11 pending", (out.count("NOT applied"), out.count("  applied ")), (11, 5))
+    r.ok("status shows 019's low-traffic warning", "apply at low traffic" in out, True)
     r.ok("status never writes: no new objects from a status run",
          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
     env.pop("MIGRATION_DATABASE_URL")

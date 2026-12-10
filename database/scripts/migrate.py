@@ -1,5 +1,6 @@
 """
-Status and one-at-a-time application of the pending migrations (007, 008, 013-018 in both chains), for the operator who has the
+Status and one-at-a-time application of the pending migrations (005_admin_permissions, 007, 008, 013-018 in both chains,
+019, 020), for the operator who has the
 approvals. It never reads .env files: the target is MIGRATION_DATABASE_URL, set by hand for the session.
 
   status                       read-only session (refused writes): which migrations are applied, and what each needs
@@ -58,6 +59,16 @@ PENDING = {
     "018_persistent_volume_download_refund.sql": (
         "select to_regprocedure('public.storage_volume_refund_download') is not null or exists (select 1 from pg_proc "
         "where proname = 'storage_volume_refund_download')", ["017_persistent_volume_limits.sql"], "Jyotirmayee and Anjana"),
+    # Added 2026-12-10. Each file is one transaction, so a failed apply leaves nothing half-done.
+    "005_admin_permissions.sql": (
+        "select to_regclass('public.admin_permissions') is not null and "
+        "to_regclass('public.admin_role_permissions') is not null", [], "diyal05 and Anjana"),
+    "019_inference_request_cost_precision.sql": (
+        # coalesce: no row (inference_requests missing) must read as "not applied", not crash the status run
+        "select coalesce((select numeric_scale = 8 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'inference_requests' and column_name = 'cost'), false)", [], "Anjana and divyateja2219"),
+    "020_llm_model_endpoints.sql": ("select to_regclass('public.llm_model_endpoints') is not null", [],
+                                    "Anjana and divyateja2219"),
 }
 NEEDED_BY = {
     "008_routing_decisions.sql": "GET /api/v1/recommend/decisions (502 without it); POST /recommend records decisions",
@@ -65,6 +76,10 @@ NEEDED_BY = {
     "016_customer_storage_usage.sql": "signed uploads and register-file: large workspace uploads (503 without it)",
     "017_rate_limit_counters.sql": "RATE_LIMIT_STORE=supabase only",
     "018_payment_orders.sql": "Paytm top-ups only (payments are off)",
+    "005_admin_permissions.sql": "admin permissions from the database (the code's built-in list is used without it)",
+    "019_inference_request_cost_precision.sql": "LLM costs to 8 decimals (rounded to 4 without it); REWRITES "
+                                                "inference_requests under an ACCESS EXCLUSIVE lock: apply at low traffic",
+    "020_llm_model_endpoints.sql": "LLM catalogue prices from the database (the built-in price table without it)",
 }
 
 
