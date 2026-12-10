@@ -4,12 +4,13 @@
  * service (/api/llm), not the GPU inference API.
  */
 import { Navigate, Route, Routes } from 'react-router-dom'
-import { BookOpen, ChartColumn, KeyRound, LayoutDashboard, LifeBuoy, Wallet, Waypoints } from 'lucide-react'
+import { BookOpen, ChartColumn, KeyRound, LifeBuoy, Wallet, Waypoints } from 'lucide-react'
 import './styles/llm.css'
 import './styles/chat.css'
 import { LlmShell } from './shell/LlmShell'
 import ChatPage from './pages/ChatPage'
 import ModelsPage from './pages/ModelsPage'
+import OverviewPage from './pages/OverviewPage'
 import SettingsPage from './pages/SettingsPage'
 import PlannedPage from './pages/PlannedPage'
 import { LLM_PATHS, LLM_PORTAL_PATH } from './paths'
@@ -21,10 +22,7 @@ export default function LlmPortalApp() {
   return (
     <Routes>
       <Route element={<LlmShell />}>
-        <Route
-          index
-          element={<PlannedPage title="Overview" icon={LayoutDashboard} sub="Your inference activity and account summary." empty="No inference activity yet." />}
-        />
+        <Route index element={<OverviewPage />} />
         <Route path={sub(LLM_PATHS.models)} element={<ModelsPage />} />
         <Route path={sub(LLM_PATHS.playground)} element={<ChatPage />} />
         <Route
