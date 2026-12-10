@@ -40,6 +40,16 @@ export interface ModelRow {
   weightsGb: Record<Quant, number>
 }
 
+/**
+ * Catalogue id -> the gateway's provider-neutral model name, for the models Inferxe serves (via OpenRouter; checked
+ * 2026-12-10). Qwen2.5 7B/14B/32B and Mistral 7B v0.3 are no longer offered by OpenRouter, so they are not served.
+ */
+export const SERVED_MODELS: Partial<Record<string, string>> = {
+  'llama-3.1-8b': 'meta-llama/llama-3.1-8b-instruct',
+  'llama-3.1-70b': 'meta-llama/llama-3.1-70b-instruct',
+  'mistral-small-24b': 'mistralai/mistral-small-24b-instruct-2501',
+}
+
 export function selectModelRows(): ModelRow[] {
   return [...MODELS]
     .sort((a, b) => a.params - b.params || a.name.localeCompare(b.name))

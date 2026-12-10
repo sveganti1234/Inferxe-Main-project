@@ -5,6 +5,7 @@ import {
   CHAT_MAX_MESSAGE_CHARS,
   ChatError,
   fetchChatAvailability,
+  fetchRoutedModels,
   fetchUsage,
   formatPrice,
   modelName,
@@ -12,6 +13,8 @@ import {
   type ChatAvailability,
   type ChatMessage,
   type ChatReply,
+  type Route,
+  type RoutedModel,
   type UsageSummary,
 } from '../data/chatClient'
 
@@ -32,10 +35,13 @@ export function ChatPanel({ model: initialModel }: { model?: string }) {
   const [availability, setAvailability] = useState<ChatAvailability | null>(null)
   const [availabilityError, setAvailabilityError] = useState<string | null>(null)
   const [model, setModel] = useState(initialModel ?? '')
+  const [routed, setRouted] = useState<RoutedModel[]>([])
+  const [route, setRoute] = useState<Route>('cheapest')
   const [usage, setUsage] = useState<UsageSummary | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [streamed, setStreamed] = useState('')
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -48,8 +54,10 @@ export function ChatPanel({ model: initialModel }: { model?: string }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchChatAvailability(controller.signal)
-      .then((a) => {
+    // Routed models are optional: without them the picker still lists every provider's models.
+    Promise.all([fetchChatAvailability(controller.signal), fetchRoutedModels(controller.signal).catch(() => [])])
+      .then(([a, r]) => {
+        setRouted(r)
         setAvailability(a)
         setModel((m) => m || a.defaultModel)
       })
@@ -66,10 +74,11 @@ export function ChatPanel({ model: initialModel }: { model?: string }) {
   useEffect(() => {
     const list = listRef.current
     if (list) list.scrollTop = list.scrollHeight
-  }, [turns, sending])
+  }, [turns, sending, streamed])
 
   const enabledModels = availability?.models.filter((m) => m.enabled) ?? []
-  const selected = enabledModels.find((m) => m.id === model)
+  const routedSelected = routed.find((m) => m.id === model)
+  const selected = enabledModels.find((m) => m.id === model) ?? routedSelected
   const unavailable =
     availabilityError ??
     (availability && !availability.enabled
@@ -86,17 +95,22 @@ export function ChatPanel({ model: initialModel }: { model?: string }) {
     setTurns(history)
     setDraft('')
     setError(null)
+    setStreamed('')
     setSending(true)
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const { reply, ...meta } = await sendChat(history.map(({ role, content }) => ({ role, content })), selected.id, controller.signal)
+      const { reply, ...meta } = await sendChat(history.map(({ role, content }) => ({ role, content })), selected.id, controller.signal, {
+        route,
+        onText: setStreamed,
+      })
       setTurns((t) => [...t, { role: 'assistant', content: reply, meta }])
       void refreshUsage()
     } catch (err) {
       setError(err instanceof ChatError ? err.message : 'The model could not answer this message.')
     } finally {
       abortRef.current = null
+      setStreamed('')
       setSending(false)
       inputRef.current?.focus()
     }
@@ -140,7 +154,27 @@ export function ChatPanel({ model: initialModel }: { model?: string }) {
               {m.provider} · {modelName(m)} — {formatPrice(m.inputPer1m, currency)} in / {formatPrice(m.outputPer1m, currency)} out per 1M tokens
             </option>
           ))}
+          {routed.length > 0 && (
+            <optgroup label="Any provider (routed, with fallback)">
+              {routed.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id === 'auto' ? 'Auto · any model' : `Any provider · ${m.id}`} ({m.providers.map((p) => p.split('/')[0]).filter((p, i, all) => all.indexOf(p) === i).join(', ')})
+                </option>
+              ))}
+            </optgroup>
+          )}
         </select>
+        {routedSelected && (
+          <>
+            <label htmlFor="chat-route" className="chat-model__label">
+              Route by
+            </label>
+            <select id="chat-route" className="select" value={route} onChange={(e) => setRoute(e.target.value as Route)} disabled={sending}>
+              <option value="cheapest">Cheapest</option>
+              <option value="fastest">Fastest (last 24 h)</option>
+            </select>
+          </>
+        )}
       </div>
 
       <div className="glass glass--deep chat-panel">
@@ -207,6 +241,7 @@ export function ChatPanel({ model: initialModel }: { model?: string }) {
                       </span>
                       {t.meta.latencyMs !== null && <span className="dim">{(t.meta.latencyMs / 1000).toFixed(2)} s</span>}
                       {t.meta.cost !== null && <span className="dim">{formatPrice(t.meta.cost, t.meta.currency)}</span>}
+                      {t.meta.fallbackFrom.length > 0 && <span className="dim">after {t.meta.fallbackFrom.join(', ')} failed</span>}
                     </p>
                   )}
                 </div>
@@ -219,9 +254,13 @@ export function ChatPanel({ model: initialModel }: { model?: string }) {
                 <Bot />
               </span>
               <div className="chat-msg__body">
-                <p className="chat-msg__text dim">
-                  <Loader2 className="spin" aria-hidden /> Thinking…
-                </p>
+                {streamed ? (
+                  <p className="chat-msg__text">{streamed}</p>
+                ) : (
+                  <p className="chat-msg__text dim">
+                    <Loader2 className="spin" aria-hidden /> Thinking…
+                  </p>
+                )}
               </div>
             </article>
           )}

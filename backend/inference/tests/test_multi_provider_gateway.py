@@ -181,6 +181,25 @@ def test_price_usage_applies_rate_and_commission(monkeypatch):
     assert bill["priced"] is True
 
 
+def test_defaults_use_current_rate_and_15_pct():
+    bill = price_usage("groq/openai/gpt-oss-20b", 1_000_000, 0)  # $0.17 per 1M input
+    assert bill["provider_cost"] == pytest.approx(0.17 * 92.55)
+    assert bill["customer_cost"] == pytest.approx(0.17 * 92.55 * 1.15)
+
+
+def test_per_model_commission_overrides_global(monkeypatch):
+    monkeypatch.setenv("LLM_INFERXE_COMMISSION_PCT", "15")
+    monkeypatch.setenv("LLM_MODEL_PRICES_JSON", '{"gemini/gemini-3.5-flash": [1.5, 9, 5]}')
+    assert price_usage("gemini/gemini-3.5-flash", 1_000_000, 0)["commission"] == pytest.approx(1.5 * 92.55 * 0.05)
+    assert price_usage("groq/openai/gpt-oss-20b", 1_000_000, 0)["commission"] == pytest.approx(0.17 * 92.55 * 0.15)
+
+
+@pytest.mark.parametrize("bad", ['[1, 2, -5]', '[1, 2, 3, 4]', '[1]'])
+def test_invalid_commission_entry_falls_back(monkeypatch, bad):
+    monkeypatch.setenv("LLM_MODEL_PRICES_JSON", '{"groq/new-model": %s}' % bad)
+    assert resolve_gateway_model("groq/new-model") is None
+
+
 def test_unpriced_model_costs_zero():
     bill = price_usage("nvidia/nemotron-3.5-bolt-e4b", 1000, 1000)
     assert bill == {"currency": "INR", "priced": False, "provider_cost": 0.0, "commission": 0.0, "customer_cost": 0.0}
