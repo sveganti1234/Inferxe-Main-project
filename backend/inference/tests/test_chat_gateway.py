@@ -1,0 +1,138 @@
+"""OpenAI-compatible chat gateway: same-model routing, fallback, streaming, catalogue table and provider stats."""
+import json
+
+import httpx
+import pytest
+from openai import RateLimitError
+
+from inference import chat_gateway as gw
+from providers import llm_router as router
+
+KEY_ENVS = ("GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "CEREBRAS_API_KEY")
+MSGS = [{"role": "user", "content": "hi there"}]
+
+
+def _rate_limited():
+    return RateLimitError("rate", response=httpx.Response(429, request=httpx.Request("POST", "https://x")), body=None)
+
+
+class FakeAdapter:
+    def __init__(self, provider_id, fail=False):
+        self.provider_id, self.fail = provider_id, fail
+
+    def is_available(self):
+        return True
+
+    def chat_complete(self, **_):
+        if self.fail:
+            raise _rate_limited()
+        return {"content": f"hi from {self.provider_id}", "finish_reason": "stop", "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}}
+
+    def chat_stream(self, **_):
+        if self.fail:
+            raise _rate_limited()
+        yield "delta", "hel"
+        yield "delta", "lo"
+        yield "finish", "stop"
+        yield "usage", {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+
+
+@pytest.fixture(autouse=True)
+def env(monkeypatch):
+    for name in (*KEY_ENVS, "LLM_MODEL_PRICES_JSON", "LLM_USD_INR_RATE", "LLM_INFERXE_COMMISSION_PCT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    router.set_catalog_loader(None)
+    gw.set_stats_repository(None)
+    yield
+    router.set_catalog_loader(None)
+
+
+def adapters(monkeypatch, groq=False, openrouter=False):
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "groq", FakeAdapter("groq", fail=groq))
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "openrouter", FakeAdapter("openrouter", fail=openrouter))
+
+
+def call(model, recorded, **kw):
+    return gw.complete(model=model, messages=MSGS, max_tokens=50, temperature=0.2, route=kw.get("route", "cheapest"), record=lambda *a: recorded.append(a))
+
+
+def test_same_model_routes_cheapest_first_and_pins_provider(monkeypatch):
+    adapters(monkeypatch)
+    assert router.route_candidates("openai/gpt-oss-20b") == ["openrouter/openai/gpt-oss-20b", "groq/openai/gpt-oss-20b"]
+    assert router.route_candidates("openai/gpt-oss-20b", "fastest", {"groq/openai/gpt-oss-20b": 300})[0] == "groq/openai/gpt-oss-20b"
+    assert router.route_candidates("groq/openai/gpt-oss-20b") == ["groq/openai/gpt-oss-20b"]
+    assert "cerebras/gpt-oss-120b" not in router.route_candidates("openai/gpt-oss-120b")  # no Cerebras key
+
+
+def test_catalog_llama_8b_routes_across_openrouter_and_cerebras(monkeypatch):
+    adapters(monkeypatch)
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "cerebras", FakeAdapter("cerebras"))
+    assert router.route_candidates("meta-llama/llama-3.1-8b-instruct") == [
+        "openrouter/meta-llama/llama-3.1-8b-instruct", "cerebras/llama3.1-8b"]  # OpenRouter is cheaper
+
+
+def test_falls_back_to_next_provider_and_records_both_attempts(monkeypatch):
+    adapters(monkeypatch, openrouter=True)
+    recorded = []
+    out = call("openai/gpt-oss-20b", recorded)
+    assert out["provider"] == "groq" and out["choices"][0]["message"]["content"] == "hi from groq"
+    assert [a["status"] for a in out["attempts"]] == ["failed", "success"]
+    assert [r[2] for r in recorded] == ["failed", "success"] and out["cost"] > 0
+
+
+def test_every_provider_rate_limited_is_429_and_unknown_model_404(monkeypatch):
+    adapters(monkeypatch, groq=True, openrouter=True)
+    with pytest.raises(gw.ChatGatewayError) as err:
+        call("openai/gpt-oss-20b", [])
+    assert err.value.status_code == 429
+    with pytest.raises(gw.ChatGatewayError) as err:
+        call("nope/x", [])
+    assert err.value.status_code == 404
+
+
+def test_stream_falls_back_before_first_token_and_ends_with_usage(monkeypatch):
+    adapters(monkeypatch, openrouter=True)
+    recorded = []
+    lines = list(gw.stream(model="openai/gpt-oss-20b", messages=MSGS, max_tokens=50, temperature=0.2, route="cheapest", record=lambda *a: recorded.append(a)))
+    chunks = [json.loads(line[6:]) for line in lines if line.startswith("data: {")]
+    assert "".join(c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"]) == "hello"
+    assert chunks[-1]["usage"]["completion_tokens"] == 2 and chunks[-1]["provider"] == "groq"
+    assert lines[-1] == "data: [DONE]\n\n" and [r[2] for r in recorded] == ["failed", "success"]
+
+
+def test_stream_closed_mid_reply_still_records_usage(monkeypatch):
+    adapters(monkeypatch)
+    recorded = []
+    events = gw.stream(model="groq/openai/gpt-oss-20b", messages=MSGS, max_tokens=50, temperature=0.2, route="cheapest", record=lambda *a: recorded.append(a))
+    next(events), next(events)
+    events.close()
+    assert recorded and recorded[0][2] == "failed" and recorded[0][4] == 1  # "hel" -> 1 estimated output token
+
+
+def test_catalogue_table_disables_and_adds_offers_and_survives_outage(monkeypatch):
+    adapters(monkeypatch)
+    router.set_catalog_loader(lambda: [
+        {"id": "openrouter/openai/gpt-oss-20b", "enabled": False},
+        {"id": "groq/other", "model": "openai/gpt-oss-20b", "input_usd_per_1m": 0.01, "output_usd_per_1m": 0.01, "commission_pct": 5, "enabled": True},
+    ])
+    assert "openrouter/openai/gpt-oss-20b" not in router.model_prices()
+    assert router.route_candidates("openai/gpt-oss-20b") == ["groq/other", "groq/openai/gpt-oss-20b"]
+    router.set_catalog_loader(lambda: 1 / 0)
+    assert "openrouter/openai/gpt-oss-20b" in router.model_prices()
+
+
+def test_stats_per_endpoint():
+    rows = [
+        {"model_name": "groq/openai/gpt-oss-20b", "status": "success", "latency_ms": 1000, "output_tokens": 50},
+        {"model_name": "groq/openai/gpt-oss-20b", "status": "failed", "latency_ms": 10, "output_tokens": 0},
+        {"model_name": "nvidia/x", "status": "success", "latency_ms": 5, "output_tokens": 1},
+    ]
+    assert gw.compute_stats(rows) == {"groq/openai/gpt-oss-20b": {"requests": 2, "success_rate": 0.5, "p50_latency_ms": 1000, "output_tokens_per_sec": 50.0}}
+
+
+def test_models_list_has_pinned_routed_and_auto(monkeypatch):
+    adapters(monkeypatch)
+    ids = [m["id"] for m in gw.list_models()["data"]]
+    assert {"groq/openai/gpt-oss-20b", "openai/gpt-oss-20b", "auto"} <= set(ids)

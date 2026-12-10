@@ -11,7 +11,6 @@ export const LLM_PATHS = {
   apiKeys: `${LLM_PORTAL_PATH}/api-keys`,
   usage: `${LLM_PORTAL_PATH}/usage`,
   billing: `${LLM_PORTAL_PATH}/billing`,
-  docs: `${LLM_PORTAL_PATH}/docs`,
   settings: `${LLM_PORTAL_PATH}/settings`,
   support: `${LLM_PORTAL_PATH}/support`,
 } as const

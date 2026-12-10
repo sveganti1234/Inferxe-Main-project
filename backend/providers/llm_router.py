@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -237,8 +238,51 @@ class OpenAICompatibleChatAdapter(BaseLlmChatAdapter):
         temperature: float = 0.2,
         model: Optional[str] = None,
     ) -> Dict[str, Any]:
+        response = self._get_client().chat.completions.create(
+            model=self._require_model(model), messages=self._chat_messages(messages, system_prompt),
+            max_tokens=max_tokens, temperature=temperature,
+        )
+        if not response.choices:
+            raise ValueError(f"Provider '{self.provider_id}' returned no choices")
+        choice = response.choices[0]
+        return {
+            "provider": self.provider_id,
+            "model": response.model or model,
+            "content": (choice.message.content if choice.message else None) or "",
+            "finish_reason": choice.finish_reason,
+            "usage": _usage_dict(response.usage),
+        }
+
+    def chat_stream(
+        self, *, messages: List[Dict[str, str]], max_tokens: int = 400, temperature: float = 0.2, model: Optional[str] = None
+    ):
+        """Yield ("delta", text), ("finish", reason) and, when the provider reports it, ("usage", usage dict).
+
+        The request is sent on the first next(): an upstream error (429, 401, 5xx) raises there, before any text,
+        so the caller can still fall back to another provider.
+        """
+        stream = self._get_client().chat.completions.create(
+            model=self._require_model(model), messages=self._chat_messages(messages, None),
+            max_tokens=max_tokens, temperature=temperature, stream=True, stream_options={"include_usage": True},
+        )
+        for chunk in stream:
+            if chunk.choices:
+                choice = chunk.choices[0]
+                text = choice.delta.content if choice.delta else None
+                if text:
+                    yield "delta", text
+                if choice.finish_reason:
+                    yield "finish", choice.finish_reason
+            if getattr(chunk, "usage", None):
+                yield "usage", _usage_dict(chunk.usage)
+
+    def _require_model(self, model: Optional[str]) -> str:
         if not model:
             raise ValueError(f"A model is required for provider '{self.provider_id}'")
+        return model
+
+    @staticmethod
+    def _chat_messages(messages: List[Dict[str, str]], system_prompt: Optional[str]) -> List[Dict[str, str]]:
         chat_messages: List[Dict[str, str]] = []
         if system_prompt and system_prompt.strip():
             chat_messages.append({"role": "system", "content": system_prompt.strip()})
@@ -249,30 +293,16 @@ class OpenAICompatibleChatAdapter(BaseLlmChatAdapter):
                 chat_messages.append({"role": role, "content": content})
         if not any(m["role"] == "user" for m in chat_messages):
             raise ValueError("At least one user message is required")
+        return chat_messages
 
-        response = self._get_client().chat.completions.create(
-            model=model, messages=chat_messages, max_tokens=max_tokens, temperature=temperature
-        )
-        if not response.choices:
-            raise ValueError(f"Provider '{self.provider_id}' returned no choices")
-        choice = response.choices[0]
-        usage = response.usage
-        prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-        completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-        total_tokens = int(getattr(usage, "total_tokens", 0) or 0)
-        # Gemini leaves hidden thinking tokens out of completion_tokens but bills them as output.
-        completion_tokens = max(completion_tokens, total_tokens - prompt_tokens)
-        return {
-            "provider": self.provider_id,
-            "model": response.model or model,
-            "content": (choice.message.content if choice.message else None) or "",
-            "finish_reason": choice.finish_reason,
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-            },
-        }
+
+def _usage_dict(usage: Any) -> Dict[str, int]:
+    prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+    completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+    total_tokens = int(getattr(usage, "total_tokens", 0) or 0)
+    # Gemini leaves hidden thinking tokens out of completion_tokens but bills them as output.
+    completion_tokens = max(completion_tokens, total_tokens - prompt_tokens)
+    return {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "total_tokens": prompt_tokens + completion_tokens}
 
 
 _DEFAULT_ADAPTERS: Dict[str, BaseLlmChatAdapter] = {
@@ -302,9 +332,13 @@ DEFAULT_MODEL_PRICES_USD: Dict[str, Tuple[float, float]] = {
     "gemini/gemini-3.5-flash-lite": (0.30, 2.50),
     "cerebras/llama3.1-8b": (0.10, 0.10),
     "cerebras/gpt-oss-120b": (0.35, 0.75),
+    # LLM Catalog models, OpenRouter list prices 2026-12-10 (openrouter.ai/api/v1/models)
+    "openrouter/meta-llama/llama-3.1-8b-instruct": (0.05, 0.08),
+    "openrouter/meta-llama/llama-3.1-70b-instruct": (0.72, 0.72),
+    "openrouter/mistralai/mistral-small-24b-instruct-2501": (0.05, 0.08),
 }
-DEFAULT_USD_INR_RATE = 85.0
-DEFAULT_COMMISSION_PCT = 20.0
+DEFAULT_USD_INR_RATE = 92.55  # mid-market 2026-12-08; providers bill USD, so a stale low rate eats the margin
+DEFAULT_COMMISSION_PCT = 15.0  # agreed range is 5-15% per model; per-model rates go in LLM_MODEL_PRICES_JSON
 
 
 def _non_negative_float(name: str, default: float) -> float:
@@ -320,20 +354,93 @@ def _non_negative_float(name: str, default: float) -> float:
     return default
 
 
-def model_prices() -> Dict[str, Tuple[float, float]]:
-    """Model id -> (input, output) USD per 1M tokens: the defaults plus LLM_MODEL_PRICES_JSON ({"id": [in, out]})."""
-    prices = dict(DEFAULT_MODEL_PRICES_USD)
+# Gateway ids whose upstream name differs from the name other providers use for the same model. Same-model routing
+# groups endpoints by canonical model: the upstream id, unless listed here (or set by the catalogue table's `model`).
+DEFAULT_MODEL_ALIASES: Dict[str, str] = {
+    "cerebras/gpt-oss-120b": "openai/gpt-oss-120b",
+    "cerebras/llama3.1-8b": "meta-llama/llama-3.1-8b-instruct",
+}
+
+# The catalogue table (llm_model_endpoints, migration 020) is read through a loader the inference service installs;
+# providers/ stays free of database code. Until the table exists, or when it is unreachable, the built-in table applies.
+CATALOG_TTL_SECONDS = 60.0
+_catalog_loader: Optional[Callable[[], List[Dict[str, Any]]]] = None
+_catalog_cache: Dict[str, Any] = {"rows": [], "fetched_at": float("-inf")}
+
+
+def set_catalog_loader(loader: Optional[Callable[[], List[Dict[str, Any]]]]) -> None:
+    global _catalog_loader
+    _catalog_loader = loader
+    _catalog_cache.update(rows=[], fetched_at=float("-inf"))
+
+
+def _catalog_rows() -> List[Dict[str, Any]]:
+    """Rows of llm_model_endpoints, refreshed at most once a minute; the last good rows survive a failed refresh."""
+    if _catalog_loader is None:
+        return []
+    now = time.monotonic()
+    if now - _catalog_cache["fetched_at"] >= CATALOG_TTL_SECONDS:
+        _catalog_cache["fetched_at"] = now
+        try:
+            _catalog_cache["rows"] = list(_catalog_loader() or [])
+        except Exception as exc:  # table missing (migration not applied) or database down: keep what we have
+            logger.warning("LLM catalogue table unavailable (%s); using the cached/built-in catalogue.", type(exc).__name__)
+    return _catalog_cache["rows"]
+
+
+def _db_catalog() -> Tuple[Dict[str, Optional[Tuple[float, ...]]], Dict[str, str]]:
+    """(id -> price tuple, or None for a disabled row; id -> canonical model) from the catalogue table."""
+    prices: Dict[str, Optional[Tuple[float, ...]]] = {}
+    aliases: Dict[str, str] = {}
+    for row in _catalog_rows():
+        try:
+            model_id = str(row["id"]).strip()
+            if row.get("enabled") is False:
+                prices[model_id] = None
+                continue
+            values = [float(row["input_usd_per_1m"]), float(row["output_usd_per_1m"])]
+            if row.get("commission_pct") is not None:
+                values.append(float(row["commission_pct"]))
+            if not all(math.isfinite(v) and v >= 0 for v in values):
+                raise ValueError(model_id)
+            prices[model_id] = tuple(values)
+            if row.get("model"):
+                aliases[model_id] = str(row["model"]).strip()
+        except (KeyError, TypeError, ValueError):
+            logger.error("Skipping an invalid llm_model_endpoints row.")
+    return prices, aliases
+
+
+def canonical_model(model_id: str) -> str:
+    """"openai/gpt-oss-20b" for "groq/openai/gpt-oss-20b": the model, whichever provider serves it."""
+    aliases = {**DEFAULT_MODEL_ALIASES, **_db_catalog()[1]}
+    return aliases.get(model_id) or model_id.partition("/")[2]
+
+
+def model_prices() -> Dict[str, Tuple[float, ...]]:
+    """Model id -> (input, output[, commission %]) USD per 1M tokens: the built-in table, then the catalogue table
+    (a disabled row removes a model), then LLM_MODEL_PRICES_JSON ({"id": [in, out]} or {"id": [in, out, commission_pct]}).
+    Without a commission % the global one applies."""
+    prices: Dict[str, Tuple[float, ...]] = dict(DEFAULT_MODEL_PRICES_USD)
+    for model_id, value in _db_catalog()[0].items():
+        if value is None:
+            prices.pop(model_id, None)
+        else:
+            prices[model_id] = value
+    base = dict(prices)
     raw = (os.getenv("LLM_MODEL_PRICES_JSON") or "").strip()
     if raw:
         try:
-            for model_id, pair in json.loads(raw).items():
-                pin, pout = float(pair[0]), float(pair[1])
-                if not (math.isfinite(pin) and math.isfinite(pout) and pin >= 0 and pout >= 0):
+            for model_id, entry in json.loads(raw).items():
+                if not 2 <= len(entry) <= 3:
                     raise ValueError(model_id)
-                prices[str(model_id).strip()] = (pin, pout)
+                values = tuple(float(v) for v in entry)
+                if not all(math.isfinite(v) and v >= 0 for v in values):
+                    raise ValueError(model_id)
+                prices[str(model_id).strip()] = values
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-            logger.error("LLM_MODEL_PRICES_JSON is invalid; using the built-in price table only.")
-            return dict(DEFAULT_MODEL_PRICES_USD)
+            logger.error("LLM_MODEL_PRICES_JSON is invalid; ignoring it.")
+            return base
     return prices
 
 
@@ -357,9 +464,10 @@ def gateway_catalog() -> List[Dict[str, Any]]:
 
 def price_usage(model_id: str, input_tokens: int, output_tokens: int) -> Dict[str, Any]:
     """Provider cost, Inferxe commission and customer price in INR. Unpriced models (e.g. NVIDIA) cost 0."""
-    pin, pout = model_prices().get((model_id or "").strip(), (0.0, 0.0))
+    entry = model_prices().get((model_id or "").strip(), (0.0, 0.0))
+    pin, pout = entry[0], entry[1]
     rate = _non_negative_float("LLM_USD_INR_RATE", DEFAULT_USD_INR_RATE)
-    commission_pct = _non_negative_float("LLM_INFERXE_COMMISSION_PCT", DEFAULT_COMMISSION_PCT)
+    commission_pct = entry[2] if len(entry) > 2 else _non_negative_float("LLM_INFERXE_COMMISSION_PCT", DEFAULT_COMMISSION_PCT)
     provider_cost = (max(0, input_tokens) * pin + max(0, output_tokens) * pout) / 1_000_000 * rate
     commission = provider_cost * commission_pct / 100
     return {
@@ -369,6 +477,38 @@ def price_usage(model_id: str, input_tokens: int, output_tokens: int) -> Dict[st
         "commission": round(commission, 8),
         "customer_cost": round(provider_cost + commission, 8),
     }
+
+
+ROUTES = ("cheapest", "fastest")
+AUTO_MODEL = "auto"
+
+
+def route_candidates(model: str, route: str = "cheapest", latency_ms: Optional[Dict[str, float]] = None) -> List[str]:
+    """Gateway ids that may answer `model`, best first.
+
+    "<provider>/<model>" pins that provider. A canonical model ("openai/gpt-oss-20b") may go to any enabled provider
+    serving it, and "auto" to any enabled model; these are ordered by customer price ("cheapest") or by recent median
+    latency ("fastest", unmeasured endpoints last), and the rest are the fallbacks.
+    """
+    model = (model or "").strip()
+    prices = model_prices()
+    if resolve_gateway_model(model) is not None:
+        return [model]
+    ids = [
+        m for m in prices
+        if m.partition("/")[0] in GATEWAY_PROVIDERS
+        and (model == AUTO_MODEL or canonical_model(m) == model)
+        and _DEFAULT_ADAPTERS[m.partition("/")[0]].is_available()
+    ]
+
+    def price(m: str) -> float:
+        p = customer_price_per_1m(m)
+        return p["input_inr_per_1m"] + p["output_inr_per_1m"]
+
+    if route == "fastest":
+        latency_ms = latency_ms or {}
+        return sorted(ids, key=lambda m: (latency_ms.get(m, math.inf), price(m), m))
+    return sorted(ids, key=lambda m: (price(m), m))
 
 
 def customer_price_per_1m(model_id: str) -> Dict[str, float]:

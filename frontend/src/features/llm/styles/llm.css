@@ -972,59 +972,6 @@
   gap: 16px;
 }
 
-/* GPU memory estimator: stop cramming 4 controls + long precision pills into one row */
-.llm-app .llm-models-host .llm-calc-controls {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px 20px;
-  align-items: start;
-  margin-bottom: 22px;
-}
-.llm-app .llm-models-host .llm-calc-controls__precision {
-  grid-column: 1 / -1;
-  max-width: 520px;
-}
-.llm-app .llm-models-host .llm-calc-controls .cx-seg {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  width: 100%;
-  max-width: 360px;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 12px;
-  flex-wrap: nowrap;
-}
-.llm-app .llm-models-host .llm-calc-controls .cx-seg__opt {
-  flex: none;
-  width: 100%;
-  height: 36px;
-  padding: 0 10px;
-  border-radius: 9px;
-  font-size: 0.84rem;
-  white-space: nowrap;
-}
-.llm-app .llm-models-host .llm-calc-controls .cx-field__hint {
-  margin-top: 8px;
-  color: var(--cx-text-3);
-  font-size: 0.82rem;
-  line-height: 1.4;
-}
-.llm-app .llm-models-host .cx-membar-wrap {
-  margin-top: 4px;
-  padding-top: 4px;
-}
-.llm-app .llm-models-host .cx-fit-summary {
-  margin-top: 4px;
-}
-@media (max-width: 900px) {
-  .llm-app .llm-models-host .llm-calc-controls {
-    grid-template-columns: 1fr;
-  }
-  .llm-app .llm-models-host .llm-calc-controls__precision {
-    max-width: none;
-  }
-}
-
 /* Shared feature page layout (Settings, Marketplace, Playground, planned pages) */
 .llm-page,
 .llm-profile-page {

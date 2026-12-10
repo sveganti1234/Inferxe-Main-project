@@ -60,7 +60,7 @@ VALID_TELEMETRY_STATUSES = frozenset({"pending", "success", "failed", "timeout"}
 INT32_MAX = 2_147_483_647
 
 TRUSTED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
-TRUSTED_TELEMETRY_RESOURCES = frozenset({"inference_requests", "routing_decisions"})
+TRUSTED_TELEMETRY_RESOURCES = frozenset({"inference_requests", "routing_decisions", "llm_model_endpoints"})
 _SAFE_ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_]{1,32}$")
 _HEX_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{32,}$")
 
@@ -723,6 +723,33 @@ class SupabaseTelemetryRepository:
 
         records = [SupabaseInferenceTelemetryRecord.from_row(row) for row in data]
         return [r for r in records if r.user_id == clean_user_id]
+
+    def list_recent_gateway_requests(self, since: datetime, *, limit: int = 1000) -> List[Dict[str, Any]]:
+        """Every customer's requests since `since`, newest first: the columns provider stats need, no user data."""
+        data = self._request_json(
+            "GET",
+            "inference_requests",
+            query_params={
+                "select": "provider_name,model_name,status,latency_ms,output_tokens",
+                "created_at": f"gte.{since.isoformat()}",
+                "order": "created_at.desc",
+                "limit": str(limit),
+            },
+        )
+        if not isinstance(data, list):
+            raise SupabaseTelemetryServiceUnavailableError("Unexpected response querying inference telemetry.")
+        return data
+
+    def list_llm_model_endpoints(self) -> List[Dict[str, Any]]:
+        """Rows of the LLM catalogue table (migration 020); raises while the table does not exist."""
+        data = self._request_json(
+            "GET",
+            "llm_model_endpoints",
+            query_params={"select": "id,model,input_usd_per_1m,output_usd_per_1m,commission_pct,enabled"},
+        )
+        if not isinstance(data, list):
+            raise SupabaseTelemetryServiceUnavailableError("Unexpected response querying the LLM catalogue.")
+        return data
 
     def record_routing_decision(
         self,

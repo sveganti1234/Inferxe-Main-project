@@ -141,12 +141,44 @@ async function renderLlm(path: string) {
 
 /* ── Models (LLM portal catalog) ── */
 describe('Models page', () => {
-  it('shows the reference catalogue, clearly labelled, with no prices or availability', async () => {
+  const card = (name: string) => document.querySelector<HTMLElement>(`article[aria-label="${name}"]`)
+  const LLAMA_8B = 'meta-llama/llama-3.1-8b-instruct'
+  beforeEach(() => {
+    handlers['GET /api/v1/models'] = () =>
+      jsonResponse(200, {
+        object: 'list',
+        data: [
+          { id: `cerebras/llama3.1-8b`, owned_by: 'cerebras', enabled: true, model: LLAMA_8B, input_inr_per_1m: 10.64, output_inr_per_1m: 10.64 },
+          { id: `openrouter/${LLAMA_8B}`, owned_by: 'openrouter', enabled: true, model: LLAMA_8B, input_inr_per_1m: 5.32, output_inr_per_1m: 8.51 },
+          { id: 'openrouter/meta-llama/llama-3.1-70b-instruct', owned_by: 'openrouter', enabled: false, model: 'meta-llama/llama-3.1-70b-instruct', input_inr_per_1m: 76.6, output_inr_per_1m: 76.6 },
+          { id: LLAMA_8B, owned_by: 'inferxe-router', enabled: true, providers: [] },
+        ],
+      })
+  })
+
+  it('shows the cheapest live price and a Playground link for served models, and never guesses the rest', async () => {
     await renderLlm('/llm/models')
     expect(text()).toMatch(/reference/i)
     expect(document.querySelectorAll('[role="listitem"]').length).toBeGreaterThan(3)
-    expect(document.querySelector('.llm-main')?.textContent ?? '').not.toMatch(/₹|\$\s?\d/)
+    const llama = card('Llama 3.1 8B Instruct')!.textContent ?? ''
+    expect(llama).toContain('₹5.32')
+    expect(llama).toContain('₹8.51')
+    expect(llama).not.toContain('₹10.64')
+    const link = [...card('Llama 3.1 8B Instruct')!.querySelectorAll('a')].find((a) => /Try in Playground/.test(a.textContent ?? ''))
+    expect(link?.getAttribute('href')).toBe(`/llm/playground?model=${encodeURIComponent(`openrouter/${LLAMA_8B}`)}`)
+    // a provider without a key is not offered; a model nobody serves says so
+    expect(card('Llama 3.1 70B Instruct')!.textContent).toContain('Not served on Inferxe yet')
+    expect(card('Qwen2.5 7B Instruct')!.textContent).toContain('Not served on Inferxe yet')
+    expect(card('Qwen2.5 7B Instruct')!.textContent).not.toMatch(/₹/)
     expect(text()).not.toMatch(/roadmap|coming soon/i)
+  })
+
+  it('says the price is unavailable, not "not served", when the price list fails', async () => {
+    handlers['GET /api/v1/models'] = () => jsonResponse(503, { detail: 'down' })
+    await renderLlm('/llm/models')
+    expect(card('Llama 3.1 8B Instruct')!.textContent).toContain('Price unavailable')
+    expect(card('Llama 3.1 8B Instruct')!.querySelector('a')).toBeNull()
+    expect(document.querySelector('.llm-main')?.textContent ?? '').not.toMatch(/₹/)
   })
 
   it('searches, shows an empty state, and clears', async () => {
@@ -158,20 +190,20 @@ describe('Models page', () => {
     expect(document.querySelectorAll('[role="listitem"]').length).toBeGreaterThan(3)
   })
 
-  it('compares up to three models and opens the estimator', async () => {
+  it('compares up to three models, with no GPU memory estimator', async () => {
     await renderLlm('/llm/models')
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label$="to comparison"]')]
     for (const b of buttons.slice(0, 4)) await click(b)
     expect(document.querySelectorAll('.cx-model button[aria-label$="from comparison"]').length).toBe(3) // 4th is refused
     expect(text()).toContain('Compare models')
-    await click(document.querySelector('button[aria-label^="Estimate GPU fit"]'))
-    expect(text()).toContain('GPU memory estimator')
-    expect(text()).toContain('Reference GPU configurations')
+    expect(document.querySelector('button[aria-label^="Estimate GPU fit"]')).toBeNull()
+    expect(text()).not.toContain('GPU memory estimator')
+    expect(text()).not.toContain('Reference GPU configurations')
   })
 
-  it('makes no network requests for the static catalogue', async () => {
+  it('makes one network request: the gateway price list', async () => {
     await renderLlm('/llm/models')
-    expect(calls()).toEqual([])
+    expect(calls()).toEqual(['GET /api/v1/models'])
   })
 })
 

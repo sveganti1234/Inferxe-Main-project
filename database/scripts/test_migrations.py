@@ -66,14 +66,16 @@ APPLIED = ["000_baseline_schema.sql", "003_supabase_rag_tables.sql", "SEED", "00
            "005_supabase_access_pattern_indexes.sql", "006_enable_rls_service_only_tables.sql",
            "009_deployment_provider_instances.sql", "009_customer_workspace_files.sql", "010_gpu_health_history.sql",
            "011_reenable_rls_backend_tables.sql", "012_deployments_access_indexes.sql"]
-PROPOSED = ["007_document_metadata_tenant_isolation.sql", "008_routing_decisions.sql",
+PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies (the dev package runs it last, step 24)
+            "007_document_metadata_tenant_isolation.sql", "008_routing_decisions.sql",
             "013_revoke_public_function_execute.sql", "014_gpu_health_history_cleanup.sql",
             "015_customer_workspace_files_revoke_public.sql", "016_customer_storage_usage.sql",
             "017_rate_limit_counters.sql", "018_payment_orders.sql",
             # Persistent volumes and API-key scopes (teammates, 2026-12-01): same numbers as other files, ordered here
             # as in database/migrations/MIGRATIONS.md.
             "013_persistent_storage_volumes.sql", "015_persistent_volume_files.sql", "016_api_key_scopes.sql",
-            "017_persistent_volume_limits.sql", "018_persistent_volume_download_refund.sql"]
+            "017_persistent_volume_limits.sql", "018_persistent_volume_download_refund.sql",
+            "019_inference_request_cost_precision.sql", "020_llm_model_endpoints.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -265,8 +267,9 @@ def recovery(srv, r):
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("44 public tables (31 baseline + 8 from migrations incl. routing_decisions, rate_limit_counters, payment_orders"
-         " + 5 persistent-volume tables)", one(cur, "select count(*) from pg_tables where schemaname='public'"), 44)
+    r.ok("47 public tables (31 baseline + 9 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+         " llm_model_endpoints + 5 persistent-volume tables + 2 admin-permission tables)",
+         one(cur, "select count(*) from pg_tables where schemaname='public'"), 47)
     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "
@@ -287,6 +290,36 @@ def recovery(srv, r):
          one(cur, "select count(*) from pg_trigger where not tgisinternal and tgname in ('set_updated_at','admin_users_update_session_version')"), 14)
     r.ok("013: service_role keeps EXECUTE on admin_set_customer_plan",
          one(cur, "select has_function_privilege('service_role', 'public.admin_set_customer_plan(text,text,timestamptz,timestamptz,text,text)', 'EXECUTE')"), True)
+    cur.execute("select conname, contype, pg_get_constraintdef(oid) from pg_constraint where conrelid in "
+                "('public.admin_permissions'::regclass, 'public.admin_role_permissions'::regclass) "
+                "and contype in ('p','f','c') order by conname")  # PostgreSQL 18 also lists NOT NULL as contype 'n'
+    r.ok("005: constraints (2 primary keys, role check, permission FK with ON DELETE CASCADE)", cur.fetchall(), [
+        ("admin_permissions_pkey", "p", "PRIMARY KEY (id)"),
+        ("admin_role_permissions_permission_id_fkey", "f",
+         "FOREIGN KEY (permission_id) REFERENCES admin_permissions(id) ON DELETE CASCADE"),
+        ("admin_role_permissions_pkey", "p", "PRIMARY KEY (role, permission_id)"),
+        ("admin_role_permissions_role_check", "c",
+         "CHECK ((role = ANY (ARRAY['superadmin'::text, 'admin'::text])))")])
+    cur.execute("select indexrelname from pg_stat_user_indexes where relname in ('admin_permissions','admin_role_permissions') "
+                "order by 1")
+    r.ok("005: indexes", [x[0] for x in cur.fetchall()],
+         ["admin_permissions_pkey", "admin_role_permissions_pkey", "idx_admin_permissions_category",
+          "idx_admin_role_permissions_permission", "idx_admin_role_permissions_role"])
+    cur.execute("select tablename, roles::text[], cmd from pg_policies where schemaname='public' "
+                "and tablename in ('admin_permissions','admin_role_permissions') order by 1")
+    r.ok("005: one policy per table, service_role only", cur.fetchall(),
+         [("admin_permissions", ["service_role"], "ALL"), ("admin_role_permissions", ["service_role"], "ALL")])
+    r.ok("005: service_role has SELECT on both tables",
+         one(cur, "select has_table_privilege('service_role','public.admin_permissions','SELECT') and "
+                  "has_table_privilege('service_role','public.admin_role_permissions','SELECT')"), True)
+    cur.execute("select (select count(*) from public.admin_permissions), "
+                "(select count(*) from public.admin_role_permissions where role='superadmin'), "
+                "(select array_agg(permission_id order by permission_id) from public.admin_role_permissions where role='admin'), "
+                "(select count(*) from public.admin_role_permissions)")
+    r.ok("005: seed after two runs (21 permissions, superadmin 21, admin the 10 operational ones, 31 role rows)",
+         cur.fetchone(), (21, 21, ["api:keys:view", "billing:invoices:view", "dashboard:view", "infra:nodes:view",
+                                   "infra:telemetry:view", "infra:workloads:view", "notebooks:view", "ssh:keys:view",
+                                   "users:manage", "users:view"], 31))
     cur.execute("CREATE FUNCTION public._migtest_new_fn() RETURNS int LANGUAGE sql AS 'select 1'")
     r.ok("013: a function created afterwards is not executable by anon",
          one(cur, "select has_function_privilege('anon', 'public._migtest_new_fn()', 'EXECUTE')"), False)
@@ -319,6 +352,15 @@ def recovery(srv, r):
          "SELECT * FROM public.customer_workspace_files"), "InsufficientPrivilege")
     r.ok("013: anon cannot call admin_set_customer_plan", as_role(cur, "anon",
          "SELECT public.admin_set_customer_plan('x','free',null,null,'a@b.c','t')"), "InsufficientPrivilege")
+    r.ok("005: service_role can read role permissions (adminSessionStore's query)", as_role(cur, "service_role",
+         "SELECT permission_id FROM public.admin_role_permissions WHERE role = 'admin'"), "allowed")
+    for role in ("anon", "authenticated"):
+        r.ok(f"005: {role} cannot read admin_role_permissions", as_role(cur, role,
+             "SELECT * FROM public.admin_role_permissions"), "InsufficientPrivilege")
+    r.ok("005: unknown role refused", as_role(cur, "postgres",
+         "INSERT INTO public.admin_role_permissions (role, permission_id) VALUES ('owner', 'dashboard:view')"), "CheckViolation")
+    r.ok("005: unknown permission refused", as_role(cur, "postgres",
+         "INSERT INTO public.admin_role_permissions (role, permission_id) VALUES ('admin', 'nope:view')"), "ForeignKeyViolation")
     cur.execute("DELETE FROM public.profiles WHERE user_id='sub-recovery-test'")
 
     print("### 1d. Rollbacks (newest first)")
@@ -350,6 +392,9 @@ def recovery(srv, r):
          "table_name='document_metadata' and column_name in ('visibility','uploaded_by_admin_id')"), 0)
     cur.execute("DROP TABLE IF EXISTS public.routing_decisions")  # 008 rollback (the file has none): new table only
     r.ok("after 008 rollback: routing_decisions gone", one(cur, "select to_regclass('public.routing_decisions') is null"), True)
+    cur.execute("DROP TABLE IF EXISTS public.admin_role_permissions, public.admin_permissions")  # 005 has no rollback section
+    r.ok("after 005 rollback: admin permission tables gone",
+         one(cur, "select to_regclass('public.admin_permissions') is null and to_regclass('public.admin_role_permissions') is null"), True)
     conn.close()
 
 

@@ -1,5 +1,4 @@
 import {
-  BookOpen,
   Box,
   ChartColumn,
   FlaskConical,
@@ -31,7 +30,6 @@ export const LLM_NAV: LlmNavItem[][] = [
     { to: LLM_PATHS.apiKeys, label: 'API Keys', icon: KeyRound },
     { to: LLM_PATHS.usage, label: 'Usage & Analytics', icon: ChartColumn },
     { to: LLM_PATHS.billing, label: 'Billing', icon: Wallet },
-    { to: LLM_PATHS.docs, label: 'Documentation', icon: BookOpen },
   ],
   [
     { to: LLM_PATHS.settings, label: 'Settings & Account', icon: Settings },

@@ -8,7 +8,7 @@ This records which migration files are reflected in the shared Supabase producti
 
 - **Never rename or renumber a file listed as applied.** Other environments and the documents refer to these names.
 - **The numbers are not unique.** `004` is used five times and `009` twice. Order within a number is the order in the table below, which is the order of their dependencies.
-- **The next free number is `019`.** Numbers 013-018 are each used twice (two independent chains, 2026-12-01); `database/scripts/migrate.py status` tracks all of them. Take the next number when you add a file, and add a row here in the same commit.
+- **The next free number is `021`.** Numbers 013-018 are each used twice (two independent chains, 2026-12-01); `database/scripts/migrate.py status` tracks all of them. Take the next number when you add a file, and add a row here in the same commit.
 - **New environments:** follow `docs/DATABASE_RECOVERY_CHECKLIST.md`, starting with `000_baseline_schema.sql`.
 - **Test every new or changed migration** with `py -3.12 database/scripts/test_migrations.py`, which builds temporary local databases only, and add its file to the `APPLIED` or `PROPOSED` list in that script. Details are in the recovery checklist, section F.
 - **Apply nothing to production without the owner's and the database owner's approval.** Run each file's pre-check first and record the result here.
@@ -27,6 +27,7 @@ This records which migration files are reflected in the shared Supabase producti
 | 004_validate.sql | Anjana | n/a | Validation queries only |
 | 005_admin_customer_plan_audit.sql | divyateja2219 | n/a | Function change; its revoke was later found missing (see 013) |
 | 005_supabase_access_pattern_indexes.sql | Anjana | applied (1/1) | |
+| 005_admin_permissions.sql | diyal05 | **NOT applied** (per `backend/auth/adminSessionStore.js`; not checked on production) | Added 2026-12-07. `admin_permissions` and `admin_role_permissions` (RLS on, one `service_role` policy each, REVOKE from PUBLIC/anon/authenticated, GRANT SELECT to `service_role`), seeded with 21 permissions: superadmin all 21, admin 10. The seed matches the code's fallback list, so applying it changes no admin's permissions. Idempotent; has its own transaction. No dependencies and nothing depends on it: the dev migration package runs it last, as step 24 (tables 39 to 41). Third file numbered 005. `service_role` also keeps every other table privilege (INSERT, UPDATE, DELETE, TRUNCATE and the rest) from Supabase's default `GRANT ALL ON TABLES` for postgres-created tables, as on the other backend tables; the backend only reads these two. |
 | 006_enable_rls_service_only_tables.sql | Anjana | n/a | RLS is on for all 36 public tables |
 | 007_document_metadata_tenant_isolation.sql | Anjana | **NOT applied (0/3)** | `document_metadata.visibility`, `uploaded_by_admin_id` and `idx_doc_metadata_org_visibility` are missing. The RAG metadata upsert (`backend/database/supabase_client.py`) sends those columns, so Supabase writes fail and fall back to the local SQLite cache. **Pending Jyothi's approval** (and Anjana's). Its 4 existing documents become `quarantined`; customers already don't see them. See `docs/MIGRATION_EXECUTION_PLAN.md` section 7. |
 | 008_routing_decisions.sql | diyal05 | **NOT applied (0/3)** | `routing_decisions` table is missing. `POST /recommend` still answers but cannot record its decision (`decision_id: null`, error logged). **Pending diyal05's approval** (and Anjana's). |
@@ -46,6 +47,8 @@ This records which migration files are reflected in the shared Supabase producti
 | 016_api_key_scopes.sql | Jyotirmayee and Anjana | **NOT applied** | `api_keys.scopes` (default `{inference}`); the verifier works before and after it. Shares 016 with the storage-usage function. |
 | 017_persistent_volume_limits.sql | Jyotirmayee and Anjana | **NOT applied** | Needs 015_persistent_volume_files. Shares 017 with the rate-limit counters. |
 | 018_persistent_volume_download_refund.sql | Jyotirmayee and Anjana | **NOT applied** | Needs 017_persistent_volume_limits. Shares 018 with payment orders. |
+| 019_inference_request_cost_precision.sql | divyateja2219 | **NOT applied** | **Pending Anjana's approval.** `inference_requests.cost` numeric(14,4) → numeric(18,8): LLM gateway prices are fractions of a paisa and were rounded to 4 decimals (or 0). Rewrites the table; run at low traffic. |
+| 020_llm_model_endpoints.sql | divyateja2219 | **NOT applied** | **Pending Anjana's approval.** LLM catalogue (`llm_model_endpoints`): per-offer prices, commission, canonical model and an on/off switch, read by the gateway once a minute. Seeded with the built-in table; until applied the gateway uses that table. |
 | backend/sql/001_make_profile_avatars_private.sql | Anjana | applied (per checklist) | |
 
 ## Tables created outside migrations (schema drift)
