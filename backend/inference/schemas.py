@@ -598,6 +598,35 @@ class InternalChatCompletionRequest(BaseModel):
     fallback_providers: Optional[List[str]] = Field(default=None, max_length=5)
 
 
+CHAT_MAX_TOTAL_CHARS = 100_000
+
+
+class ChatCompletionRequest(BaseModel):
+    """OpenAI-compatible chat completion request (POST /api/v1/chat/completions). Unknown OpenAI fields are ignored.
+
+    shortcut: text-only `content` strings; accept OpenAI content-part lists when vision models are offered.
+    """
+    model: str = Field(..., min_length=1, max_length=160, description='"<provider>/<model>", "<model>" (routed) or "auto"')
+    messages: List[InternalChatMessage] = Field(..., min_length=1, max_length=50)
+    max_tokens: Optional[int] = Field(default=None, ge=1, le=4096)
+    max_completion_tokens: Optional[int] = Field(default=None, ge=1, le=4096, description="Newer OpenAI name for max_tokens")
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    stream: bool = False
+    route: Literal["cheapest", "fastest"] = Field(default="cheapest", description="Inferxe: how a routed model picks its provider")
+
+    @field_validator("messages")
+    @classmethod
+    def validate_size(cls, v: List[InternalChatMessage]) -> List[InternalChatMessage]:
+        if sum(len(m.content) for m in v) > CHAT_MAX_TOTAL_CHARS:
+            raise ValueError(f"messages may hold at most {CHAT_MAX_TOTAL_CHARS} characters in total.")
+        if not any(m.role == "user" for m in v):
+            raise ValueError("At least one user message is required.")
+        return v
+
+    def output_tokens(self) -> int:
+        return self.max_completion_tokens or self.max_tokens or 1024
+
+
 class InternalChatCompletionResponse(BaseModel):
     success: bool = True
     provider: str

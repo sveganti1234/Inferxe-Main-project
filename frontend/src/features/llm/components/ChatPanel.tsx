@@ -22,12 +22,14 @@ import {
   CHAT_MAX_MESSAGE_CHARS,
   ChatError,
   fetchChatAvailability,
+  fetchRoutedModels,
   formatPrice,
   modelName,
   sendChat,
   type ChatAvailability,
   type ChatMessage,
   type ChatReply,
+  type RoutedModel,
 } from '../data/chatClient'
 import { LLM_PATHS } from '../paths'
 
@@ -52,9 +54,11 @@ const SUGGESTIONS: { icon: typeof Globe2; tone: string; text: string }[] = [
 export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   const [availability, setAvailability] = useState<ChatAvailability | null>(null)
   const [availabilityError, setAvailabilityError] = useState<string | null>(null)
+  const [routed, setRouted] = useState<RoutedModel[]>([])
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [streamed, setStreamed] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [chosen, setChosen] = useState<string | undefined>(pinnedModel)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -69,8 +73,12 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchChatAvailability(controller.signal)
-      .then(setAvailability)
+    // Routed models are optional: without them the picker still lists every provider's models.
+    Promise.all([fetchChatAvailability(controller.signal), fetchRoutedModels(controller.signal).catch(() => [])])
+      .then(([a, r]) => {
+        setRouted(r)
+        setAvailability(a)
+      })
       .catch((err) => {
         if (!controller.signal.aborted) {
           setAvailabilityError(err instanceof ChatError ? err.message : 'The chat service is unavailable.')
@@ -85,7 +93,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   useEffect(() => {
     const list = listRef.current
     if (list) list.scrollTop = list.scrollHeight
-  }, [turns, sending])
+  }, [turns, sending, streamed])
 
   const placeMenu = () => {
     const btn = autoBtnRef.current
@@ -128,15 +136,19 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   }, [pickerOpen])
 
   const enabledModels = availability?.models.filter((m) => m.enabled) ?? []
+  const routedChoices = routed.filter((r) => r.id !== 'auto')
   const targetModel =
-    (chosen ? enabledModels.find((m) => m.id === chosen) : undefined) ??
+    (chosen
+      ? (enabledModels.find((m) => m.id === chosen) ?? routed.find((m) => m.id === chosen))
+      : undefined) ??
+    routed.find((m) => m.id === 'auto') ??
     enabledModels.find((m) => m.id === availability?.defaultModel) ??
     enabledModels[0]
   const unavailable =
     availabilityError ??
     (availability && !availability.enabled
       ? 'No model provider is configured on the server, so the chat cannot answer yet.'
-      : availability && chosen && !enabledModels.some((m) => m.id === chosen)
+      : availability && chosen && !enabledModels.some((m) => m.id === chosen) && !routedChoices.some((m) => m.id === chosen)
         ? `${chosen} is not available right now. Pick another model.`
         : null)
   const modelLabel = chosen || 'Auto routing'
@@ -159,6 +171,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
     setTurns(history)
     setDraft('')
     setError(null)
+    setStreamed('')
     setSending(true)
     const controller = new AbortController()
     abortRef.current = controller
@@ -167,12 +180,14 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
         history.map(({ role, content: c }) => ({ role, content: c })),
         targetModel.id,
         controller.signal,
+        { route: 'cheapest', onText: setStreamed },
       )
       setTurns((t) => [...t, { role: 'assistant', content: reply, meta }])
     } catch (err) {
       setError(err instanceof ChatError ? err.message : 'The chat could not answer this message.')
     } finally {
       abortRef.current = null
+      setStreamed('')
       setSending(false)
       inputRef.current?.focus()
     }
@@ -269,6 +284,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                       </span>
                       {t.meta.latencyMs !== null && <span className="dim">{(t.meta.latencyMs / 1000).toFixed(2)} s</span>}
                       {t.meta.cost !== null && <span className="dim">{formatPrice(t.meta.cost, t.meta.currency)}</span>}
+                      {t.meta.fallbackFrom.length > 0 && <span className="dim">after {t.meta.fallbackFrom.join(', ')} failed</span>}
                     </p>
                   )}
                 </div>
@@ -281,9 +297,13 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                 <Bot />
               </span>
               <div className="chat-msg__body">
-                <p className="chat-msg__text dim">
-                  <Loader2 className="spin" aria-hidden /> {chosen ? 'Thinking…' : 'Choosing a model and thinking…'}
-                </p>
+                {streamed ? (
+                  <p className="chat-msg__text">{streamed}</p>
+                ) : (
+                  <p className="chat-msg__text dim">
+                    <Loader2 className="spin" aria-hidden /> {chosen ? 'Thinking…' : 'Choosing a model and thinking…'}
+                  </p>
+                )}
               </div>
             </article>
           )}

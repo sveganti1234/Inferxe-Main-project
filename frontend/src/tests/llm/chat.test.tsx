@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { ensureFreshSession } from '../../lib/authStore'
 import { ChatPanel } from '../../features/llm/components/ChatPanel'
-import { buildPrompt, formatPrice, trimHistory, type ChatMessage } from '../../features/llm/data/chatClient'
+import { formatPrice, trimHistory, type ChatMessage } from '../../features/llm/data/chatClient'
 import { jsonResponse } from '../customer/fixtures'
 
 vi.mock('../../lib/authStore', () => ({
@@ -29,26 +29,46 @@ const MODELS = {
   ],
 }
 
-type Body = { model: string; prompt: string; max_tokens: number }
+const ROUTED = {
+  object: 'list',
+  data: [
+    { id: 'groq/openai/gpt-oss-20b', owned_by: 'groq', enabled: true, model: 'openai/gpt-oss-20b' },
+    { id: 'openai/gpt-oss-20b', owned_by: 'inferxe-router', enabled: true, providers: ['groq/openai/gpt-oss-20b', 'openrouter/openai/gpt-oss-20b'] },
+    { id: 'auto', owned_by: 'inferxe-router', enabled: true, providers: ['groq/openai/gpt-oss-20b', 'openrouter/openai/gpt-oss-20b'] },
+  ],
+}
 
+type Body = { model: string; messages: ChatMessage[]; max_tokens: number; stream: boolean; route: string }
+
+/** A streamed reply in the OpenAI chunk format, as POST /api/v1/chat/completions sends it. */
+function sse(text: string, final: Record<string, unknown>) {
+  const chunks = [...text].map((ch) => ({ choices: [{ index: 0, delta: { content: ch } }] }))
+  const events = [...chunks, { choices: [], ...final }]
+  return new Response(`${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('')}data: [DONE]\n\n`, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  })
+}
+
+/** Fake gateway: models and streamed answers as the server would; `reply` overrides the answer. */
 function gateway(reply?: (body: Body) => Response) {
   const bodies: Body[] = []
   mockFetch.mockImplementation(async (input, init) => {
     const url = String(input)
     if (url.endsWith('/api/v1/inference/models')) return jsonResponse(200, MODELS)
+    if (url.endsWith('/api/v1/models')) return jsonResponse(200, ROUTED)
     const body = JSON.parse(String(init?.body)) as Body
     bodies.push(body)
     if (reply) return reply(body)
-    const provider = body.model.split('/')[0]
-    return jsonResponse(200, {
-      success: true,
+    const provider = body.model.includes('/') && body.model !== 'openai/gpt-oss-20b' ? body.model.split('/')[0] : 'groq'
+    return sse(`Hello from ${provider}`, {
       provider,
       model: body.model,
-      response: `Hello from ${provider}`,
       usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
       latency_ms: 840,
       cost: 0.000392,
       currency: 'INR',
+      attempts: [{ provider, status: 'success' }],
     })
   })
   return bodies
@@ -109,7 +129,7 @@ afterEach(() => {
 })
 
 describe('LLM portal Playground', () => {
-  it('renders the Playground stage with suggestions, enabled models in the picker, and sends via POST /api/v1/inference', async () => {
+  it('renders the Playground stage with suggestions, enabled models in the picker, and streams via POST /api/v1/chat/completions', async () => {
     const bodies = gateway()
     await render()
 
@@ -142,10 +162,11 @@ describe('LLM portal Playground', () => {
     expect(host.textContent).toContain('₹0.000392')
 
     expect(bodies[0].model).toBe('groq/openai/gpt-oss-20b')
-    expect(bodies[0].prompt).toBe('hello')
-    for (const [, init] of mockFetch.mock.calls) {
-      const headers = (init?.headers ?? {}) as Record<string, string>
-      expect(headers.Authorization).toBe('Bearer cognito.id.token')
+    expect(bodies[0].messages).toEqual([{ role: 'user', content: 'hello' }])
+    expect(bodies[0].stream).toBe(true)
+    for (const [input, init] of mockFetch.mock.calls) {
+      expect(String(input)).toContain('/api/v1/')
+      expect(((init?.headers ?? {}) as Record<string, string>).Authorization).toBe('Bearer cognito.id.token')
     }
   })
 
@@ -154,7 +175,7 @@ describe('LLM portal Playground', () => {
     const bodies = gateway(() =>
       fail
         ? jsonResponse(503, { detail: "Provider 'groq' is not enabled on this server." })
-        : jsonResponse(200, { provider: 'groq', model: 'groq/openai/gpt-oss-20b', response: 'ok', usage: {} }),
+        : sse('ok', { provider: 'groq', model: 'groq/openai/gpt-oss-20b', usage: { prompt_tokens: 1, completion_tokens: 1 } }),
     )
     await render('groq/openai/gpt-oss-20b')
     expect(host.textContent).toContain('groq/openai/gpt-oss-20b')
@@ -170,8 +191,43 @@ describe('LLM portal Playground', () => {
     expect(host.textContent).toContain('ok')
   })
 
+  it('routes a model to any provider and says when it fell back', async () => {
+    const bodies = gateway((body) =>
+      sse('hi', {
+        provider: 'groq',
+        model: 'groq/openai/gpt-oss-20b',
+        usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+        cost: 0.0001,
+        attempts: [{ provider: 'openrouter', status: 'failed' }, { provider: 'groq', status: 'success' }],
+        route: body.route,
+      }),
+    )
+    await render('openai/gpt-oss-20b')
+    await type('hi')
+    await submit()
+    expect(bodies[0]).toMatchObject({ model: 'openai/gpt-oss-20b', route: 'cheapest', stream: true })
+    const meta = host.querySelector('.chat-msg__meta')!.textContent ?? ''
+    expect(meta).toContain('Answered by groq/openai/gpt-oss-20b')
+    expect(meta).toContain('after openrouter failed')
+  })
+
+  it('shows an error sent mid-stream instead of a partial reply', async () => {
+    gateway(
+      () =>
+        new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: 'par' } }] })}\n\ndata: ${JSON.stringify({ error: { message: 'The provider stopped answering mid-reply. Retry the request.' } })}\n\ndata: [DONE]\n\n`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+    )
+    await render()
+    await type('hi')
+    await submit()
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('stopped answering mid-reply')
+    expect(host.querySelectorAll('.chat-msg--assistant')).toHaveLength(0)
+  })
+
   it('explains an empty reply instead of showing a blank message', async () => {
-    gateway(() => jsonResponse(200, { provider: 'openrouter', model: 'openrouter/x', response: '', usage: { prompt_tokens: 29, completion_tokens: 200 } }))
+    gateway(() => sse('', { provider: 'openrouter', model: 'openrouter/x', usage: { prompt_tokens: 29, completion_tokens: 200 } }))
     await render()
     await type('hi')
     await submit()
@@ -220,7 +276,6 @@ describe('prompt and formatting helpers', () => {
     expect(kept[0].role).toBe('user')
     expect(kept.at(-1)!.content).toBe('last')
     expect(trimHistory([{ role: 'user', content: 'x'.repeat(9000) }])[0].content.length).toBe(4000)
-    expect(buildPrompt(long).endsWith('User: last\n\nAssistant:')).toBe(true)
   })
 
   it('never shows a tiny price as zero', () => {

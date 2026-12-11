@@ -73,7 +73,8 @@ PROPOSED = ["007_document_metadata_tenant_isolation.sql", "008_routing_decisions
             # Persistent volumes and API-key scopes (teammates, 2026-12-01): same numbers as other files, ordered here
             # as in database/migrations/MIGRATIONS.md.
             "013_persistent_storage_volumes.sql", "015_persistent_volume_files.sql", "016_api_key_scopes.sql",
-            "017_persistent_volume_limits.sql", "018_persistent_volume_download_refund.sql"]
+            "017_persistent_volume_limits.sql", "018_persistent_volume_download_refund.sql",
+            "019_inference_request_cost_precision.sql", "020_llm_model_endpoints.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 

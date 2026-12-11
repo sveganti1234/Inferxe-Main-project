@@ -15,10 +15,12 @@ import threading
 import uuid
 import asyncio
 import httpx2
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
+
+from inference import chat_gateway
 
 from inference.database import check_database_connection, engine
 from inference.supabase_config import SupabaseConfigurationError, get_supabase_settings
@@ -68,6 +70,7 @@ from inference.gpu_deployment_service import (
 )
 from providers.base import ProviderCapacityUnavailableError, ProviderError, ProviderTimeoutError
 from inference.schemas import (
+    ChatCompletionRequest,
     GpuDeploymentCreateRequest,
     GpuDeploymentResponse,
     InferenceRequest,
@@ -162,6 +165,31 @@ logger = logging.getLogger("inferxe.routes")
 inference_service = InferenceService()
 
 
+async def _acquire_inference_slot(http_request: Request) -> asyncio.Semaphore:
+    """One of INFERENCE_MAX_CONCURRENCY provider-call slots, or 503 after INFERENCE_QUEUE_SECONDS. Caller releases."""
+    semaphore = getattr(http_request.app.state, "inference_slots", None)
+    if semaphore is None:
+        # Fail closed: running unlimited would silently remove the thread-pool protection.
+        raise RuntimeError("Inference limiter is not initialised: the application lifespan did not run.")
+
+    queue_seconds = http_request.app.state.inference_queue_seconds
+    if not semaphore.locked():
+        # A slot is free: acquire() returns without suspending. Not via wait_for, which with
+        # timeout=0 cancels the acquire before it runs and would reject every request.
+        await semaphore.acquire()
+    else:
+        try:
+            await asyncio.wait_for(semaphore.acquire(), timeout=queue_seconds)
+        except TimeoutError:
+            # Rejected before any provider call: no telemetry row, nothing billed.
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Inference service at capacity. Please retry shortly.",
+                headers={"Retry-After": str(max(1, queue_seconds))},
+            )
+    return semaphore
+
+
 @router.post(
     "/inference",
     response_model=InferenceResponse,
@@ -184,27 +212,7 @@ async def run_inference(
     Authentication (the dependencies above) runs before a slot is requested, so rejected keys never
     occupy one; waiting happens on the event loop and holds no worker thread.
     """
-    semaphore = getattr(http_request.app.state, "inference_slots", None)
-    if semaphore is None:
-        # Fail closed: running unlimited would silently remove the thread-pool protection.
-        raise RuntimeError("Inference limiter is not initialised: the application lifespan did not run.")
-
-    queue_seconds = http_request.app.state.inference_queue_seconds
-    if not semaphore.locked():
-        # A slot is free: acquire() returns without suspending. Not via wait_for, which with
-        # timeout=0 cancels the acquire before it runs and would reject every request.
-        await semaphore.acquire()
-    else:
-        try:
-            await asyncio.wait_for(semaphore.acquire(), timeout=queue_seconds)
-        except TimeoutError:
-            # Rejected before execute_inference: no provider call, no telemetry row, nothing billed.
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Inference service at capacity. Please retry shortly.",
-                headers={"Retry-After": str(max(1, queue_seconds))},
-            )
-
+    semaphore = await _acquire_inference_slot(http_request)
     try:
         # Execute the synchronous inference service in a threadpool
         # so the event loop is not blocked during provider calls.
@@ -235,6 +243,80 @@ def inference_models(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_ca
         "currency": "INR",
         "models": [{**m, **customer_price_per_1m(m["id"])} for m in models],
     }
+
+
+def _telemetry_recorder(api_key: Any, telemetry_repo: SupabaseTelemetryRepository) -> chat_gateway.Recorder:
+    def record(provider: str, model: str, status_: str, prompt_tokens: int, completion_tokens: int, latency_ms: int, error: Optional[str]) -> None:
+        inference_service._record_telemetry(
+            request_id=uuid.uuid4(), telemetry_repo=telemetry_repo, api_key=api_key, provider_name=provider, model=model,
+            status=status_, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, latency_ms=latency_ms,
+            error_message=error,
+        )
+    return record
+
+
+def _gateway_http_error(err: chat_gateway.ChatGatewayError) -> HTTPException:
+    return HTTPException(status_code=err.status_code, detail=err.message)
+
+
+@router.post(
+    "/chat/completions",
+    summary="OpenAI-compatible chat completions",
+    description="Point any OpenAI SDK at base_url <host>/api/v1 with an Inferxe API key. `model` is a "
+    '"<provider>/<model>" id (that provider only), a model id served by several providers (routed by `route`, '
+    'cheapest or fastest, with fallback) or "auto". `stream: true` returns server-sent events. Responses add '
+    "provider, cost (INR) and the providers tried (attempts).",
+)
+async def chat_completions(
+    http_request: Request,
+    request: ChatCompletionRequest,
+    api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
+    telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
+):
+    kwargs = dict(
+        model=request.model.strip(), messages=[m.model_dump() for m in request.messages],
+        max_tokens=request.output_tokens(), temperature=request.temperature, route=request.route,
+        record=_telemetry_recorder(api_key, telemetry_repo),
+    )
+    semaphore = await _acquire_inference_slot(http_request)
+    if not request.stream:
+        try:
+            return await run_in_threadpool(chat_gateway.complete, **kwargs)
+        except chat_gateway.ChatGatewayError as err:
+            raise _gateway_http_error(err)
+        finally:
+            semaphore.release()
+
+    try:
+        events = await run_in_threadpool(chat_gateway.stream, **kwargs)  # raises before the first byte if nothing can answer
+    except BaseException as err:
+        semaphore.release()
+        if isinstance(err, chat_gateway.ChatGatewayError):
+            raise _gateway_http_error(err)
+        raise
+
+    async def body():
+        try:
+            async for chunk in iterate_in_threadpool(events):
+                yield chunk
+        finally:
+            semaphore.release()  # held for the whole stream: a streaming reply occupies a provider call too
+            try:
+                await run_in_threadpool(events.close)  # records usage if the client disconnected mid-reply
+            except ValueError:
+                pass  # still running in its thread (cancelled mid-read); it records when it ends
+
+    return StreamingResponse(body(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.get("/models", summary="OpenAI-compatible model list", description="Every model /chat/completions accepts, with price (INR per 1M tokens) and live stats.")
+def list_chat_models(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller)):
+    return chat_gateway.list_models()
+
+
+@router.get("/inference/stats", summary="Live provider stats", description="Per provider and model over the last 24 hours: requests, success rate, median latency, output tokens per second.")
+def inference_provider_stats(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller)):
+    return chat_gateway.provider_stats()
 
 
 # Shared HTTP client for health checks to avoid creating a new TCP/TLS
