@@ -68,15 +68,15 @@ async function render(loader: () => Promise<CustomerWorkspace>) {
   await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
 }
 
-const titles = () => [...host.querySelectorAll('.cx-wishlist-card__title')].map((n) => n.textContent)
+const titles = () => [...host.querySelectorAll('.cx-listing__model')].map((n) => n.textContent)
 
 describe('Wishlist uses the saved listings from the customer API', () => {
   it('shows exactly the saved live listings with provider, region, VRAM, price and availability', async () => {
     await render(async () => workspaceWith(['gpu-h100']))
     expect(titles()).toEqual(['NVIDIA H100'])
-    const card = host.querySelector('.cx-wishlist-card')!
-    expect(card.querySelector('.cx-wishlist-card__provider')?.textContent).toBe('Yotta NM1')
-    expect(card.querySelector('.cx-wishlist-card__sub')?.textContent).toBe('80 GB VRAM · Mumbai, IN')
+    const card = host.querySelector('.cx-listing')!
+    expect(card.querySelector('.cx-listing__chips')?.textContent).toContain('Yotta NM1')
+    expect(card.querySelector('.cx-listing__subtitle')?.textContent).toBe('80 GB VRAM • Mumbai, IN')
     expect(card.textContent).toContain('/hr')
     expect(card.textContent).toContain('available')
   })
@@ -92,7 +92,7 @@ describe('Wishlist uses the saved listings from the customer API', () => {
     let saved = ['gpu-h100', 'gpu-l4']
     await render(async () => workspaceWith(saved))
     unsaveGpuListing.mockImplementation(async (id: string) => { saved = saved.filter((s) => s !== id) })
-    const remove = host.querySelectorAll<HTMLButtonElement>('.cx-wishlist-btn-remove')[0]
+    const remove = host.querySelectorAll<HTMLButtonElement>('.cx-listing__iconbtn--active')[0]
     await act(async () => { remove.click() })
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
     expect(unsaveGpuListing).toHaveBeenCalledWith('gpu-h100')
@@ -104,7 +104,7 @@ describe('Wishlist uses the saved listings from the customer API', () => {
   it('a failed removal keeps the card and shows the error', async () => {
     await render(async () => workspaceWith(['gpu-h100']))
     unsaveGpuListing.mockRejectedValue(new CustomerApiError('unavailable', 'Removal failed upstream.', 503))
-    await act(async () => { host.querySelector<HTMLButtonElement>('.cx-wishlist-btn-remove')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.cx-listing__iconbtn--active')!.click() })
     expect(titles()).toEqual(['NVIDIA H100'])
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Removal failed upstream.')
   })
