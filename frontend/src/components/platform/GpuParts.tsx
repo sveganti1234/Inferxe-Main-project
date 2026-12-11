@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion, type Variants } from 'framer-motion'
 import { Search } from 'lucide-react'
 import { GPUS, MODELS, QUANTS, type GpuStatus, type Quant } from '../../data/gpus'
-import { UTIL, estimateMemory, fmtGB, inr } from '../../lib/calc'
+import { UTIL, estimateMemory, fmtGB } from '../../lib/calc'
+import { CURRENCIES, convertFromInr, formatCompactRateFromInr, usePreferredCurrency } from '../../lib/currency'
 import { Counter } from '../ui/Counter'
 import { useTick } from './HeroTiles'
 import { EASE } from './PfHero'
@@ -115,6 +116,7 @@ function ChipDie({ arch }: { arch: string }) {
 const decimalsOf = (n: number) => (Number.isInteger(n) ? 0 : 2)
 
 export function Catalogue() {
+  const [currency] = usePreferredCurrency()
   const [filter, setFilter] = useState<Filter>('All')
   const [q, setQ] = useState('')
   const needle = q.trim().toLowerCase()
@@ -184,10 +186,30 @@ export function Catalogue() {
                   <div className="gc-card__price">
                     {g.providerRange ? (
                       <>
-                        <span>Planning range</span>
+                        <span>Planning range ({currency})</span>
                         <b>
-                          <Counter to={g.providerRange[0]} decimals={decimalsOf(g.providerRange[0])} prefix="₹" duration={1.2} />
-                          –<Counter to={g.providerRange[1]} decimals={decimalsOf(g.providerRange[1])} prefix="₹" duration={1.4} />
+                          {currency === 'INR' ? (
+                            <>
+                              <Counter to={g.providerRange[0]} decimals={decimalsOf(g.providerRange[0])} prefix="₹" duration={1.2} />
+                              –<Counter to={g.providerRange[1]} decimals={decimalsOf(g.providerRange[1])} prefix="₹" duration={1.4} />
+                            </>
+                          ) : (
+                            <>
+                              <Counter
+                                to={convertFromInr(g.providerRange[0], currency)}
+                                decimals={2}
+                                prefix={currency === 'AED' ? 'AED ' : CURRENCIES[currency].symbol}
+                                duration={1.2}
+                              />
+                              –
+                              <Counter
+                                to={convertFromInr(g.providerRange[1], currency)}
+                                decimals={2}
+                                prefix={currency === 'AED' ? 'AED ' : CURRENCIES[currency].symbol}
+                                duration={1.4}
+                              />
+                            </>
+                          )}
                           <small>/hr</small>
                         </b>
                       </>
@@ -218,11 +240,12 @@ const METRICS: { id: Metric; label: string; hint: string }[] = [
 ]
 
 export function SpecRace() {
+  const [currency] = usePreferredCurrency()
   const [metric, setMetric] = useState<Metric>('vram')
   const rows = GPUS.filter((g) => g[metric] != null).sort((a, b) => (metric === 'rate' ? a.rate! - b.rate! : b[metric]! - a[metric]!))
   const missing = GPUS.filter((g) => g[metric] == null)
   const max = Math.max(...rows.map((g) => g[metric]!))
-  const fmt = (v: number) => (metric === 'vram' ? `${v} GB` : metric === 'bandwidth' ? `${v.toLocaleString('en-IN')} GB/s` : `${inr(v)}/hr`)
+  const fmt = (v: number) => (metric === 'vram' ? `${v} GB` : metric === 'bandwidth' ? `${v.toLocaleString('en-IN')} GB/s` : `${formatCompactRateFromInr(v, currency)}/hr`)
   const hint = METRICS.find((m) => m.id === metric)!.hint
   return (
     <div className="gc-race">

@@ -114,60 +114,67 @@ describe('Saved Hardware Wishlist Feature', () => {
     expect(browseBtn?.getAttribute('href')).toBe('/dashboard/app/gpus')
   })
 
-  it('renders default saved GPU cards (L40S and H100 SXM5) with specs and pricing', async () => {
+  it('renders default saved GPU cards (L40S and H100 SXM5) with exact Marketplace card layout, specs, and pricing', async () => {
     await renderWishlist()
 
-    const cards = host.querySelectorAll('.cx-wishlist-card')
+    const grid = host.querySelector('.cx-grid.cx-grid--3.cx-listings')
+    expect(grid).not.toBeNull()
+
+    const cards = host.querySelectorAll('.cx-listing')
     expect(cards.length).toBe(2)
 
     // First card: NVIDIA L40S
     const card1 = cards[0]
-    expect(card1.querySelector('.cx-wishlist-card__title')?.textContent).toBe('NVIDIA L40S')
-    expect(card1.querySelector('.cx-wishlist-card__sub')?.textContent).toContain('48 GB VRAM')
-    expect(card1.querySelector('.cx-wishlist-card__sub')?.textContent).toContain('Mumbai, IN')
+    expect(card1.querySelector('.cx-listing__model')?.textContent).toBe('NVIDIA L40S')
+    expect(card1.querySelector('.cx-listing__subtitle')?.textContent).toContain('48 GB VRAM')
+    expect(card1.querySelector('.cx-listing__subtitle')?.textContent).toContain('Mumbai, IN')
+    expect(card1.querySelector('.cx-listing__chips')?.textContent).toContain('Yotta NM1 (Mumbai)')
+    expect(card1.querySelector('.cx-listing__specs')?.textContent).toContain('Ada Lovelace')
     expect(card1.textContent).toContain('8 GPUs')
     expect(card1.textContent).toContain('₹100/hr')
     expect(card1.textContent).toContain('Available')
+    expect(card1.textContent).toContain('Verify Readiness →')
 
     // Second card: NVIDIA H100 SXM5
     const card2 = cards[1]
-    expect(card2.querySelector('.cx-wishlist-card__title')?.textContent).toBe('NVIDIA H100 SXM5')
-    expect(card2.querySelector('.cx-wishlist-card__sub')?.textContent).toContain('80 GB VRAM')
-    expect(card2.querySelector('.cx-wishlist-card__sub')?.textContent).toContain('Mumbai, IN')
+    expect(card2.querySelector('.cx-listing__model')?.textContent).toBe('NVIDIA H100 SXM5')
+    expect(card2.querySelector('.cx-listing__subtitle')?.textContent).toContain('80 GB VRAM')
+    expect(card2.querySelector('.cx-listing__subtitle')?.textContent).toContain('Mumbai, IN')
     expect(card2.textContent).toContain('8 GPUs')
     expect(card2.textContent).toContain('₹275/hr')
 
-    // Action buttons
-    expect(card1.querySelector('.cx-wishlist-btn-deploy')?.textContent).toContain('Select & Deploy →')
-    expect(card1.querySelector('.cx-wishlist-btn-remove')?.textContent).toBe('Remove')
+    // Action buttons match the GPU Marketplace card
+    expect(card1.querySelector('.cx-listing__btn-deploy')?.textContent).toContain('Select & Deploy →')
+    expect(card1.querySelector('button[title="Share listing"]')).not.toBeNull()
+    expect(card1.textContent).toContain('Compare')
   })
 
   it('handles item removal and transitions to empty state when all removed', async () => {
     await renderWishlist()
 
-    let cards = host.querySelectorAll('.cx-wishlist-card')
+    let cards = host.querySelectorAll('.cx-listing')
     expect(cards.length).toBe(2)
 
-    // Click remove on the first card
-    const removeBtn1 = cards[0].querySelector('.cx-wishlist-btn-remove') as HTMLButtonElement
+    // Click heart button on the first card to remove it
+    const heartBtn1 = cards[0].querySelector('.cx-listing__iconbtn--active') as HTMLButtonElement
     await act(async () => {
-      removeBtn1.click()
+      heartBtn1.click()
     })
 
     // Check alert message and remaining cards
     expect(host.textContent).toContain('Removed NVIDIA L40S from your wishlist.')
-    cards = host.querySelectorAll('.cx-wishlist-card')
+    cards = host.querySelectorAll('.cx-listing')
     expect(cards.length).toBe(1)
-    expect(cards[0].querySelector('.cx-wishlist-card__title')?.textContent).toBe('NVIDIA H100 SXM5')
+    expect(cards[0].querySelector('.cx-listing__model')?.textContent).toBe('NVIDIA H100 SXM5')
 
     // Click heart button on the second card to remove it
-    const heartBtn = cards[0].querySelector('.cx-wishlist-heart-btn') as HTMLButtonElement
+    const heartBtn2 = cards[0].querySelector('.cx-listing__iconbtn--active') as HTMLButtonElement
     await act(async () => {
-      heartBtn.click()
+      heartBtn2.click()
     })
 
     // Should now show empty state
-    expect(host.querySelectorAll('.cx-wishlist-card').length).toBe(0)
+    expect(host.querySelectorAll('.cx-listing').length).toBe(0)
     expect(host.querySelector('.cx-wishlist-empty-card')).not.toBeNull()
     expect(host.textContent).toContain('Your Wishlist is Empty')
     expect(host.textContent).toContain('Browse the GPU Marketplace and click the heart icon on any instance card to bookmark it.')
@@ -181,7 +188,7 @@ describe('Saved Hardware Wishlist Feature', () => {
     localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify([]))
     await renderWishlist()
 
-    expect(host.querySelectorAll('.cx-wishlist-card').length).toBe(0)
+    expect(host.querySelectorAll('.cx-listing').length).toBe(0)
     expect(host.querySelector('.cx-wishlist-empty-card')).not.toBeNull()
     expect(host.textContent).toContain('Your Wishlist is Empty')
   })

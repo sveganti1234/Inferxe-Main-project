@@ -136,6 +136,33 @@ def now_iso() -> str:
 
 _CENT = Decimal("0.01")
 
+# Supported display & top-up currencies -> INR per 1 unit (canonical wallet balance is stored in INR).
+SUPPORTED_WALLET_CURRENCIES: Dict[str, Decimal] = {
+    "INR": Decimal("1"),
+    "USD": Decimal("85"),
+    "EUR": Decimal("92"),
+    "GBP": Decimal("108"),
+    "AED": Decimal("23.15"),
+}
+
+
+def normalize_wallet_currency(currency: Optional[str]) -> str:
+    """Validate and uppercase a wallet top-up currency code (INR, USD, EUR, GBP, AED)."""
+    code = (currency or "INR").strip().upper()
+    if code not in SUPPORTED_WALLET_CURRENCIES:
+        supported = ", ".join(SUPPORTED_WALLET_CURRENCIES.keys())
+        raise ValueError(f"Unsupported currency '{currency}'. Supported currencies: {supported}.")
+    return code
+
+
+def convert_wallet_amount_to_inr(amount, currency: Optional[str] = "INR") -> Decimal:
+    """Convert a positive amount in a supported currency into 2-decimal INR."""
+    code = normalize_wallet_currency(currency)
+    entered = _to_money(amount)
+    if code == "INR":
+        return entered
+    return _to_money(entered * SUPPORTED_WALLET_CURRENCIES[code])
+
 
 def _to_money(amount) -> Decimal:
     """Positive, finite amount as Decimal(…, 2 dp), matching the NUMERIC(14,2) wallet columns."""
@@ -1198,21 +1225,21 @@ class NotificationService:
         amount: float,
         idempotency_key: Optional[str] = None,
         admin_credit: Optional[Dict[str, Any]] = None,
+        currency: str = "INR",
     ) -> Dict[str, Any]:
         """
-        Scenario B: Money is added to a wallet (administrator credit).
+        Scenario B: Money is added to a wallet (administrator credit or demo top-up).
         `admin_credit` ({administrator_email, reason}) makes this an audited administrator credit:
         the target must be an existing customer profile, the transaction is labelled with the
         reason, and an audit_logs row is written in the same database transaction.
-        - Validates idempotency.
-        - Updates wallet balance atomically.
-        - Creates wallet transaction record.
-        - Creates WALLET_RECHARGE notification with updated balance.
+        Accepts INR, USD, EUR, GBP, or AED and converts to canonical INR wallet balance.
         All operations run in a single database transaction; if any step
         fails, the entire transaction (including the outbox event) rolls back.
         """
+        norm_currency = normalize_wallet_currency(currency)
         try:
-            amount = _to_money(amount)  # rejects NaN/inf/<=0; Decimal arithmetic below
+            original_amount = _to_money(amount)  # rejects NaN/inf/<=0; Decimal arithmetic below
+            amount = original_amount if norm_currency == "INR" else _to_money(original_amount * SUPPORTED_WALLET_CURRENCIES[norm_currency])
         except ValueError:
             raise ValueError("Recharge amount must be greater than zero") from None
 
@@ -1270,7 +1297,12 @@ class NotificationService:
             tx_cols = _get_table_columns(cur, "wallet_transactions")
             tx_id = str(uuid.uuid4()) if tx_cols.get("id") == "uuid" else f"tx_{uuid.uuid4().hex[:10]}"
             tx_now = now_iso()
-            tx_description = f"Administrator credit: {admin_credit['reason']}"[:500] if admin_credit else "Demo top-up (no payment collected)"
+            if admin_credit:
+                tx_description = f"Administrator credit: {admin_credit['reason']}"[:500]
+            elif norm_currency != "INR":
+                tx_description = f"Demo top-up ({original_amount:,.2f} {norm_currency} → ₹{amount:,.2f} INR, no payment collected)"
+            else:
+                tx_description = "Demo top-up (no payment collected)"
             if "direction" in tx_cols and "transaction_type" in tx_cols:
                 cur.execute(
                     """
@@ -1308,12 +1340,17 @@ class NotificationService:
 
             if admin_credit is not None:
                 title = "Wallet Credited by Admin"
+                amt_prefix = (
+                    f"{original_amount:,.2f} {norm_currency} (₹{amount:,.2f})"
+                    if norm_currency != "INR"
+                    else f"₹{amount:,.2f}"
+                )
                 message = (
-                    f"₹{amount:,.2f} was credited to your wallet by an administrator ({admin_credit['reason']}). "
+                    f"{amt_prefix} was credited to your wallet by an administrator ({admin_credit['reason']}). "
                     f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
                 )
                 recharge_notif_type = "WALLET_ADMIN_CREDIT"
-                recharge_meta = {
+                recharge_meta: Dict[str, Any] = {
                     "amount": float(amount),
                     "balance": float(new_balance),
                     "updated_balance": float(new_balance),
@@ -1340,10 +1377,16 @@ class NotificationService:
                 }
             else:
                 title = "Wallet Recharge Successful"
-                message = (
-                    f"₹{amount:,.2f} has been successfully added to your wallet. "
-                    f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
-                )
+                if norm_currency != "INR":
+                    message = (
+                        f"{original_amount:,.2f} {norm_currency} (₹{amount:,.2f}) has been successfully added to your wallet. "
+                        f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
+                    )
+                else:
+                    message = (
+                        f"₹{amount:,.2f} has been successfully added to your wallet. "
+                        f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
+                    )
                 recharge_notif_type = "WALLET_RECHARGE_SUCCESS"
                 recharge_meta = {
                     "amount": float(amount),
@@ -1352,6 +1395,9 @@ class NotificationService:
                     "transaction_id": tx_id,
                     "status": "completed",
                 }
+            if norm_currency != "INR":
+                recharge_meta["original_amount"] = float(original_amount)
+                recharge_meta["original_currency"] = norm_currency
             cls._notify_owner(
                 cur,
                 user_id=user_id,
@@ -1364,12 +1410,17 @@ class NotificationService:
 
             conn.commit()
 
-            return {
+            response: Dict[str, Any] = {
                 "status": "success",
                 "transaction_id": tx_id,
                 "amount": float(amount),
                 "new_balance": float(new_balance),
             }
+            if norm_currency != "INR":
+                response["currency"] = "INR"
+                response["original_amount"] = float(original_amount)
+                response["original_currency"] = norm_currency
+            return response
 
     @classmethod
     def process_wallet_debit(

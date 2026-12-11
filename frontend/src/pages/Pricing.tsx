@@ -8,7 +8,15 @@ import {
 } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { CurrencySelector } from '../components/widgets/CurrencySelector'
 import { getSession, isAdminPortalRole } from '../lib/authStore'
+import {
+  convertFromInr,
+  formatInrAs,
+  formatMoney,
+  usePreferredCurrency,
+  type CurrencyCode,
+} from '../lib/currency'
 import { usePageMeta } from '../lib/hooks'
 import {
   fetchPricingCatalog,
@@ -19,8 +27,14 @@ import {
   type PricingSort,
 } from '../lib/pricingCatalog'
 
-function splitHourlyPrice(amount: number | null): { main: string; unit: string } {
-  const formatted = formatHourlyInr(amount)
+function formatHourlyRate(amountInr: number | null, currency: CurrencyCode): string {
+  if (amountInr === null || !Number.isFinite(amountInr)) return '—'
+  if (currency === 'INR') return formatHourlyInr(amountInr)
+  return `${formatMoney(convertFromInr(amountInr, currency), currency)}/hr`
+}
+
+function splitHourlyPrice(amountInr: number | null, currency: CurrencyCode): { main: string; unit: string } {
+  const formatted = formatHourlyRate(amountInr, currency)
   if (formatted === '—') return { main: '—', unit: '' }
   return { main: formatted.slice(0, -3), unit: '/hr' }
 }
@@ -32,6 +46,7 @@ export default function Pricing() {
   )
 
   const navigate = useNavigate()
+  const [currency] = usePreferredCurrency()
 
   const [rows, setRows] = useState<PricingGpuRow[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -160,7 +175,8 @@ export default function Pricing() {
               </div>
             </div>
 
-            <div className="prx-head__right">
+            <div className="prx-head__right" style={{ flexWrap: 'wrap' }}>
+              <CurrencySelector compact label="Pricing currency" />
               <div className="prx-search">
                 <Search size={14} className="prx-search__icon" aria-hidden="true" />
                 <input
@@ -265,7 +281,7 @@ export default function Pricing() {
                     {filteredRows.map((row) => {
                       const isExpanded = Boolean(expandedIds[row.id])
                       const isUnavailable = row.availabilityStatus === 'unavailable'
-                      const priceParts = splitHourlyPrice(row.hourlyPriceInr)
+                      const priceParts = splitHourlyPrice(row.hourlyPriceInr, currency)
 
                       return (
                         <Fragment key={row.id}>
@@ -416,12 +432,12 @@ export default function Pricing() {
                                         </div>
                                         <div>
                                           <dt>On-Demand Rate</dt>
-                                          <dd className="prx-kv__mint">{formatHourlyInr(row.hourlyPriceInr)}</dd>
+                                          <dd className="prx-kv__mint">{formatHourlyRate(row.hourlyPriceInr, currency)}</dd>
                                         </div>
                                         {row.spotHourlyInr !== null && (
                                           <div>
                                             <dt>Spot Rate</dt>
-                                            <dd>{formatHourlyInr(row.spotHourlyInr)}</dd>
+                                            <dd>{formatHourlyRate(row.spotHourlyInr, currency)}</dd>
                                           </div>
                                         )}
                                         {row.hourlyPriceUsd !== null && (
@@ -433,7 +449,7 @@ export default function Pricing() {
                                         {row.listRateInrHr !== null && (
                                           <div>
                                             <dt>Marketplace Reference</dt>
-                                            <dd>{formatHourlyInr(row.listRateInrHr)}</dd>
+                                            <dd>{formatHourlyRate(row.listRateInrHr, currency)}</dd>
                                           </div>
                                         )}
                                         {row.billingUnit && (
@@ -445,7 +461,7 @@ export default function Pricing() {
                                         {row.storageInrPerGbMonth !== null && (
                                           <div>
                                             <dt>Storage Rate</dt>
-                                            <dd>₹{row.storageInrPerGbMonth.toFixed(2)}/GB-mo</dd>
+                                            <dd>{formatInrAs(row.storageInrPerGbMonth, currency)}/GB-mo</dd>
                                           </div>
                                         )}
                                         {row.sovereignIndiaHosted !== null && (
@@ -492,7 +508,7 @@ export default function Pricing() {
                                                   : null,
                                                 bm.ttftMs !== null ? `${bm.ttftMs.toFixed(0)}ms TTFT` : null,
                                                 bm.costPer1mTokensInr !== null
-                                                  ? `₹${bm.costPer1mTokensInr.toFixed(2)}/1M tok`
+                                                  ? `${formatInrAs(bm.costPer1mTokensInr, currency)}/1M tok`
                                                   : null,
                                               ]
                                                 .filter(Boolean)

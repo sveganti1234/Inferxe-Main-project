@@ -9,6 +9,17 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, CreditCard, Info, Plus, Receipt, RefreshCw, Wallet } from 'lucide-react'
+import {
+  CURRENCIES,
+  CURRENCY_OPTIONS,
+  convertCurrency,
+  convertToInr,
+  formatMoney,
+  maxTopUpInCurrency,
+  normalizeCurrency,
+  usePreferredCurrency,
+  type CurrencyCode,
+} from '../../../lib/currency'
 import { usePageMeta } from '../../../lib/hooks'
 import { CustomerApiError } from '../data/http'
 import {
@@ -37,7 +48,7 @@ import {
 } from '../data/selectors'
 import { getSection, sectionHref } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
-import { Field, Segmented, TextInput } from '../ui/controls'
+import { Field, Segmented, Select, TextInput } from '../ui/controls'
 import { Dialog } from '../ui/Dialog'
 import { Button, ButtonLink, Card, CardHeader, DataTable, Notice, PageHeader, Stat, StatusPill, type Column } from '../ui/primitives'
 import { EmptyState, ErrorState, LoadingBlock, Skeleton } from '../ui/states'
@@ -54,22 +65,35 @@ function statusTone(status: string | null): 'success' | 'warning' | 'danger' | '
 }
 
 /** The amount typed into "Add money", or the reason it cannot be used. */
-export function parseTopUpAmount(raw: string): { amount: number } | { error: string } {
+export function parseTopUpAmount(raw: string, currency: CurrencyCode = 'INR'): { amount: number } | { error: string } {
   const text = raw.trim().replace(/,/g, '')
-  if (!/^\d+(\.\d{1,2})?$/.test(text)) return { error: 'Enter an amount in rupees, for example 500 or 1250.50.' }
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return { error: 'Enter a valid amount, for example 500 or 1250.50.' }
   const amount = Number(text)
   if (amount <= 0) return { error: 'Enter an amount greater than zero.' }
-  if (amount > MAX_DEMO_TOPUP) return { error: `You can add at most ${formatCurrency(MAX_DEMO_TOPUP, 'INR')} at a time.` }
+  const maxAllowed = maxTopUpInCurrency(currency, MAX_DEMO_TOPUP)
+  if (amount > maxAllowed) return { error: `You can add at most ${formatMoney(maxAllowed, currency)} at a time.` }
   return { amount }
 }
 
-function AmountCell({ entry }: { entry: LedgerEntry }) {
+function formatDisplayedAmount(
+  amount: number | null,
+  sourceCurrency: string | null,
+  displayCurrency: CurrencyCode,
+): string | null {
+  if (amount === null || !sourceCurrency) return null
+  const from = normalizeCurrency(sourceCurrency, displayCurrency)
+  if (from === displayCurrency) return formatCurrency(amount, sourceCurrency)
+  return formatMoney(convertCurrency(amount, from, displayCurrency), displayCurrency)
+}
+
+function AmountCell({ entry, displayCurrency }: { entry: LedgerEntry; displayCurrency: CurrencyCode }) {
   if (entry.amount === null || !entry.currency) return <span className="cx-muted">—</span>
   const sign = entry.direction === 'credit' ? '+' : entry.direction === 'debit' ? '−' : ''
+  const formatted = formatDisplayedAmount(Math.abs(entry.amount), entry.currency, displayCurrency) ?? '—'
   return (
     <span className={`cx-amount${entry.direction === 'credit' ? ' cx-amount--credit' : ''}`}>
       {sign}
-      {formatCurrency(Math.abs(entry.amount), entry.currency)}
+      {formatted}
     </span>
   )
 }
@@ -82,14 +106,17 @@ export default function BillingPage() {
   const [filter, setFilter] = useState<Filter>('all')
   const [visible, setVisible] = useState(PAGE_SIZE)
 
+  const [displayCurrency, setDisplayCurrency] = usePreferredCurrency()
+
   // "Add money" dialog; ?add=money (the overview's Add money link) opens it on arrival.
   const [params, setParams] = useSearchParams()
   const [addOpen, setAddOpen] = useState(() => params.get('add') === 'money')
+  const [topUpCurrency, setTopUpCurrency] = useState<CurrencyCode>(() => displayCurrency)
   const [amountText, setAmountText] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [attemptKey, setAttemptKey] = useState(() => crypto.randomUUID())
-  const [added, setAdded] = useState<number | null>(null)
+  const [added, setAdded] = useState<{ amountInr: number; originalAmount: number; currency: CurrencyCode } | null>(null)
   const [paytmConfig, setPaytmConfig] = useState<PaytmPaymentConfigStatus | null>(null)
   const [paymentOrders, setPaymentOrders] = useState<PaymentOrderSummary[]>([])
   const [activePaytmOrderId, setActivePaytmOrderId] = useState<string | null>(null)
@@ -225,6 +252,7 @@ export default function BillingPage() {
   }
 
   const openAdd = () => {
+    setTopUpCurrency(displayCurrency)
     setAmountText('')
     setAddError(null)
     setAttemptKey(crypto.randomUUID())
@@ -236,7 +264,7 @@ export default function BillingPage() {
   }
   const submitAdd = async (e: FormEvent) => {
     e.preventDefault()
-    const parsed = parseTopUpAmount(amountText)
+    const parsed = parseTopUpAmount(amountText, topUpCurrency)
     if ('error' in parsed) {
       setAddError(parsed.error)
       return
@@ -244,9 +272,9 @@ export default function BillingPage() {
     setAdding(true)
     setAddError(null)
     try {
-      await addMoneyToWallet(parsed.amount, attemptKey)
+      const res = await addMoneyToWallet(parsed.amount, attemptKey, topUpCurrency)
       closeAdd()
-      setAdded(parsed.amount)
+      setAdded(res)
       announceNotificationsChanged()
       refresh()
       wallet.refresh()
@@ -275,7 +303,7 @@ export default function BillingPage() {
 
   // Cached balance stays visible while refreshing; after a failed refresh it is not shown as current.
   const walletData = wallet.state.status !== 'error' ? wallet.state.data : null
-  const balanceValue = walletData ? formatCurrency(walletData.balance, walletData.currency) : null
+  const balanceValue = walletData ? formatDisplayedAmount(walletData.balance, walletData.currency, displayCurrency) : null
   const balanceHint =
     wallet.state.status === 'error'
       ? 'Wallet service unavailable'
@@ -284,6 +312,15 @@ export default function BillingPage() {
           ? `Updated ${formatRelativeTime(walletData.updatedAt)}`
           : 'No wallet activity yet'
         : 'Loading…'
+
+  const maxTopUpSelected = maxTopUpInCurrency(topUpCurrency, MAX_DEMO_TOPUP)
+  const typedNumeric = Number(amountText.trim().replace(/,/g, ''))
+  const topUpHint =
+    topUpCurrency === 'INR'
+      ? `Up to ${formatMoney(maxTopUpSelected, 'INR')} at a time.`
+      : Number.isFinite(typedNumeric) && typedNumeric > 0
+        ? `Credits ≈ ${formatMoney(convertToInr(typedNumeric, topUpCurrency), 'INR')} to your INR wallet · Max ${formatMoney(maxTopUpSelected, topUpCurrency)}.`
+        : `Up to ${formatMoney(maxTopUpSelected, topUpCurrency)} at a time (1 ${topUpCurrency} = ${formatMoney(CURRENCIES[topUpCurrency].inrPerUnit, 'INR')}).`
 
   const columns: Column<LedgerEntry>[] = [
     { key: 'date', header: 'Date', render: (e) => <span className="cx-nowrap">{formatDateTime(e.at)}</span> },
@@ -308,7 +345,7 @@ export default function BillingPage() {
       ),
     },
     { key: 'desc', header: 'Description', render: (e) => e.description ?? <span className="cx-muted">—</span> },
-    { key: 'amount', header: 'Amount', numeric: true, render: (e) => <AmountCell entry={e} /> },
+    { key: 'amount', header: 'Amount', numeric: true, render: (e) => <AmountCell entry={e} displayCurrency={displayCurrency} /> },
   ]
 
   const historyBody = () => {
@@ -356,6 +393,18 @@ export default function BillingPage() {
         description="Your wallet balance and every recorded transaction."
         actions={
           <>
+            <Select
+              aria-label="Display currency"
+              value={displayCurrency}
+              onChange={(e) => setDisplayCurrency(e.target.value as CurrencyCode)}
+              style={{ width: 'auto', minWidth: 112 }}
+            >
+              {CURRENCY_OPTIONS.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} ({c.symbol})
+                </option>
+              ))}
+            </Select>
             <Button variant="secondary" onClick={refreshAll} disabled={state.status === 'loading' || wallet.state.status === 'loading'}>
               <RefreshCw size={15} /> Refresh
             </Button>
@@ -369,7 +418,11 @@ export default function BillingPage() {
       <Notice icon={<Info size={17} />}>
         {added !== null ? (
           <>
-            <strong>{formatCurrency(added, 'INR')} added to your wallet.</strong>{' '}
+            <strong>
+              {added.currency === 'INR'
+                ? `${formatMoney(added.amountInr, 'INR')} added to your wallet.`
+                : `${formatMoney(added.originalAmount, added.currency)} (${formatMoney(added.amountInr, 'INR')}) added to your wallet.`}
+            </strong>{' '}
           </>
         ) : null}
         {paytmConfig?.configured ? (
@@ -412,7 +465,7 @@ export default function BillingPage() {
             ) : (
               <Stat
                 label="Total credited"
-                value={primary ? formatCurrency(primary.credited, primary.currency) : null}
+                value={primary ? formatDisplayedAmount(primary.credited, primary.currency, displayCurrency) : null}
                 hint={primary ? `${formatInteger(credits)} credit${credits === 1 ? '' : 's'} · completed only` : 'No transactions yet'}
               />
             )}
@@ -425,7 +478,7 @@ export default function BillingPage() {
             ) : (
               <Stat
                 label="Total charged"
-                value={primary ? formatCurrency(primary.debited, primary.currency) : null}
+                value={primary ? formatDisplayedAmount(primary.debited, primary.currency, displayCurrency) : null}
                 hint={primary ? `${formatInteger(debits)} charge${debits === 1 ? '' : 's'} · completed only` : 'No transactions yet'}
               />
             )}
@@ -539,14 +592,33 @@ export default function BillingPage() {
         title="Add money"
         description={
           paytmConfig?.configured
-            ? 'Pay online via Paytm or use a demo top-up if enabled.'
-            : 'Demo top-up: the amount is credited to your wallet straight away. No payment is taken.'
+            ? 'Pay online via Paytm or use a demo top-up in INR, USD, EUR, GBP, or AED.'
+            : 'Demo top-up: choose a currency (INR, USD, EUR, GBP, or AED) and the converted amount is credited to your wallet straight away.'
         }
         onClose={closeAdd}
         dismissible={!adding && !paytmSubmitting}
       >
         <form onSubmit={submitAdd} className="cx-form" noValidate>
-          <Field label="Amount (₹)" error={addError ?? undefined} hint={`Up to ${formatCurrency(MAX_DEMO_TOPUP, 'INR')} at a time.`}>
+          <Field label="Currency">
+            {({ inputId }) => (
+              <Select
+                id={inputId}
+                aria-label="Top-up currency"
+                value={topUpCurrency}
+                onChange={(e) => {
+                  setTopUpCurrency(e.target.value as CurrencyCode)
+                  setAddError(null)
+                }}
+              >
+                {CURRENCY_OPTIONS.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code} ({c.symbol}) — {c.label}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+          <Field label={`Amount (${CURRENCIES[topUpCurrency].symbol})`} error={addError ?? undefined} hint={topUpHint}>
             {({ inputId, describedBy, invalid }) => (
               <TextInput
                 id={inputId}
@@ -557,7 +629,7 @@ export default function BillingPage() {
                 aria-describedby={describedBy}
                 aria-invalid={invalid}
                 data-autofocus
-                placeholder="500"
+                placeholder={topUpCurrency === 'INR' ? '500' : '50'}
               />
             )}
           </Field>
@@ -569,12 +641,13 @@ export default function BillingPage() {
                 type="button"
                 disabled={adding || paytmSubmitting}
                 onClick={() => {
-                  const parsed = parseTopUpAmount(amountText)
+                  const parsed = parseTopUpAmount(amountText, topUpCurrency)
                   if ('error' in parsed) {
                     setAddError(parsed.error)
                     return
                   }
-                  void startPaytmCheckout(parsed.amount)
+                  const inrAmount = topUpCurrency === 'INR' ? parsed.amount : convertToInr(parsed.amount, topUpCurrency)
+                  void startPaytmCheckout(inrAmount)
                 }}
               >
                 <CreditCard size={14} /> {paytmSubmitting ? 'Starting Paytm…' : 'Pay with Paytm'}
