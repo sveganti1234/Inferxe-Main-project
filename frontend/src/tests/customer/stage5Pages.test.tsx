@@ -8,6 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { ensureFreshSession, getSession } from '../../lib/authStore'
 import CustomerApp from '../../features/customer/CustomerApp'
+import LlmPortalApp from '../../features/llm/LlmPortalApp'
 import type { CustomerWorkspace } from '../../features/customer/data/types'
 import { emptyWorkspace, jsonResponse, workspaceEnvelope } from './fixtures'
 import { preloadCustomerPages } from './preloadPages'
@@ -103,7 +104,7 @@ async function remount(path: string) {
   await render(path)
 }
 const text = () => document.body.textContent ?? ''
-/** Page content only: the shell sidebar/topbar carry restored demo content (spend limit, trial chip). */
+/** Page content only: shell chrome is covered by consoleShell tests. */
 const pageText = () => document.querySelector('#cx-main')?.textContent ?? ''
 const pageButton = (pattern: RegExp) => [...document.querySelectorAll<HTMLElement>('#cx-main button')].find((n) => pattern.test(n.textContent ?? ''))
 const byText = (selector: string, pattern: RegExp) => [...document.querySelectorAll<HTMLElement>(selector)].find((n) => pattern.test(n.textContent ?? ''))
@@ -122,18 +123,66 @@ async function setValue(el: HTMLInputElement | HTMLTextAreaElement, value: strin
 }
 const pending = () => new Promise<Response>(() => {})
 
-/* ── Models ── */
+async function renderLlm(path: string) {
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  await act(async () => {
+    root = createRoot(host)
+    root.render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/llm/*" element={<LlmPortalApp />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+  })
+  await flush()
+}
+
+/* ── Models (LLM portal catalog) ── */
 describe('Models page', () => {
-  it('shows the reference catalogue, clearly labelled, with no prices or availability', async () => {
-    await render('/dashboard/app/models')
+  const card = (name: string) => document.querySelector<HTMLElement>(`article[aria-label="${name}"]`)
+  const LLAMA_8B = 'meta-llama/llama-3.1-8b-instruct'
+  beforeEach(() => {
+    handlers['GET /api/v1/models'] = () =>
+      jsonResponse(200, {
+        object: 'list',
+        data: [
+          { id: `cerebras/llama3.1-8b`, owned_by: 'cerebras', enabled: true, model: LLAMA_8B, input_inr_per_1m: 10.64, output_inr_per_1m: 10.64 },
+          { id: `openrouter/${LLAMA_8B}`, owned_by: 'openrouter', enabled: true, model: LLAMA_8B, input_inr_per_1m: 5.32, output_inr_per_1m: 8.51 },
+          { id: 'openrouter/meta-llama/llama-3.1-70b-instruct', owned_by: 'openrouter', enabled: false, model: 'meta-llama/llama-3.1-70b-instruct', input_inr_per_1m: 76.6, output_inr_per_1m: 76.6 },
+          { id: LLAMA_8B, owned_by: 'inferxe-router', enabled: true, providers: [] },
+        ],
+      })
+  })
+
+  it('shows the cheapest live price and a Playground link for served models, and never guesses the rest', async () => {
+    await renderLlm('/llm/models')
     expect(text()).toMatch(/reference/i)
     expect(document.querySelectorAll('[role="listitem"]').length).toBeGreaterThan(3)
-    expect(pageText()).not.toMatch(/₹|\$\s?\d/)
+    const llama = card('Llama 3.1 8B Instruct')!.textContent ?? ''
+    expect(llama).toContain('₹5.32')
+    expect(llama).toContain('₹8.51')
+    expect(llama).not.toContain('₹10.64')
+    const link = [...card('Llama 3.1 8B Instruct')!.querySelectorAll('a')].find((a) => /Try in Playground/.test(a.textContent ?? ''))
+    expect(link?.getAttribute('href')).toBe(`/llm/playground?model=${encodeURIComponent(`openrouter/${LLAMA_8B}`)}`)
+    // a provider without a key is not offered; a model nobody serves says so
+    expect(card('Llama 3.1 70B Instruct')!.textContent).toContain('Not served on Inferxe yet')
+    expect(card('Qwen2.5 7B Instruct')!.textContent).toContain('Not served on Inferxe yet')
+    expect(card('Qwen2.5 7B Instruct')!.textContent).not.toMatch(/₹/)
     expect(text()).not.toMatch(/roadmap|coming soon/i)
   })
 
+  it('says the price is unavailable, not "not served", when the price list fails', async () => {
+    handlers['GET /api/v1/models'] = () => jsonResponse(503, { detail: 'down' })
+    await renderLlm('/llm/models')
+    expect(card('Llama 3.1 8B Instruct')!.textContent).toContain('Price unavailable')
+    expect(card('Llama 3.1 8B Instruct')!.querySelector('a')).toBeNull()
+    expect(document.querySelector('.llm-main')?.textContent ?? '').not.toMatch(/₹/)
+  })
+
   it('searches, shows an empty state, and clears', async () => {
-    await render('/dashboard/app/models')
+    await renderLlm('/llm/models')
     const search = byLabel('Search models') as HTMLInputElement
     await setValue(search, 'zzzz-nothing')
     expect(text()).toContain('No models match your search')
@@ -141,20 +190,20 @@ describe('Models page', () => {
     expect(document.querySelectorAll('[role="listitem"]').length).toBeGreaterThan(3)
   })
 
-  it('compares up to three models and opens the estimator', async () => {
-    await render('/dashboard/app/models')
+  it('compares up to three models, with no GPU memory estimator', async () => {
+    await renderLlm('/llm/models')
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label$="to comparison"]')]
     for (const b of buttons.slice(0, 4)) await click(b)
     expect(document.querySelectorAll('.cx-model button[aria-label$="from comparison"]').length).toBe(3) // 4th is refused
     expect(text()).toContain('Compare models')
-    await click(document.querySelector('button[aria-label^="Estimate GPU fit"]'))
-    expect(text()).toContain('GPU memory estimator')
-    expect(text()).toContain('Reference GPU configurations')
+    expect(document.querySelector('button[aria-label^="Estimate GPU fit"]')).toBeNull()
+    expect(text()).not.toContain('GPU memory estimator')
+    expect(text()).not.toContain('Reference GPU configurations')
   })
 
-  it('makes no requests beyond the shell’s own', async () => {
-    await render('/dashboard/app/models')
-    expect(calls().every((c) => c.startsWith('GET /api/customer/workspace') || c.startsWith('GET /api/notifications') || c.startsWith('GET /api/v1/health') || c.startsWith('GET /api/workspace/settings'))).toBe(true)
+  it('makes one network request: the gateway price list', async () => {
+    await renderLlm('/llm/models')
+    expect(calls()).toEqual(['GET /api/v1/models'])
   })
 })
 
@@ -444,7 +493,7 @@ describe('Help page and assistant', () => {
   })
 
   it('no longer shows the “being rebuilt” preview for any section', async () => {
-    for (const p of ['models', 'gpus', 'playground', 'deployments', 'help']) {
+    for (const p of ['gpus', 'playground', 'deployments', 'help']) {
       await render(`/dashboard/app/${p}`)
       expect(text()).not.toContain('being rebuilt')
       act(() => root!.unmount())

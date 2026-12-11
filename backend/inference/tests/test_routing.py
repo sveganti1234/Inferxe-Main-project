@@ -14,7 +14,7 @@ if str(BACKEND_DIR) not in sys.path:
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from inference.auth import verify_customer_api_key  # noqa: E402
+from inference.auth import verify_customer_api_key, verify_inference_caller  # noqa: E402
 from inference.catalog import gpu_id, load_catalog  # noqa: E402
 from inference.main import app  # noqa: E402
 from inference.routing import estimate_memory, estimate_price, recommend  # noqa: E402
@@ -113,6 +113,7 @@ def client():
     key = SimpleNamespace(id=uuid.uuid4(), user_id="user-1", organization_id=None)
     repo = FakeTelemetryRepo()
     app.dependency_overrides[verify_customer_api_key] = lambda: key
+    app.dependency_overrides[verify_inference_caller] = lambda: key
     app.dependency_overrides[get_telemetry_repository] = lambda: repo
     with TestClient(app) as c:
         c.repo = repo

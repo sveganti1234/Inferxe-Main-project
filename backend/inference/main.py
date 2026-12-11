@@ -29,6 +29,12 @@ load_backend_env()
 
 from inference.supabase_ssh_keys import close_shared_ssh_keys_http_client
 from inference.supabase_notebooks import close_shared_notebooks_http_client
+from inference.deployment_reconciler import (
+    build_default_reconciler,
+    get_reconciler_interval_seconds,
+    is_reconciler_enabled,
+    run_reconciliation_loop,
+)
 from inference.database import (
     LEGACY_SQL_CONFIGURED,
     init_db,
@@ -38,6 +44,9 @@ from inference.database import (
     engine,
 )
 from inference.routes import router, _close_health_http_client
+from inference.chat_gateway import set_stats_repository
+from inference.supabase_telemetry import get_telemetry_repository
+from providers.llm_router import set_catalog_loader
 from gpu_health.routes import router as gpu_health_router
 from inference.notebook_proxy import router as notebook_proxy_router
 from inference.admin_auth import require_admin_session
@@ -94,6 +103,12 @@ async def lifespan(app: FastAPI):
             "Neither Supabase REST nor legacy PostgreSQL is configured in backend/.env."
         )
 
+    if supabase_configured:
+        # LLM catalogue (llm_model_endpoints) and live provider stats come from Supabase; both fall back when it is absent.
+        telemetry = get_telemetry_repository()
+        set_catalog_loader(telemetry.list_llm_model_endpoints)
+        set_stats_repository(telemetry)
+
     # Initialize inference concurrency semaphore
     max_concurrency = get_inference_max_concurrency()
     queue_seconds = get_inference_queue_seconds()
@@ -106,9 +121,31 @@ async def lifespan(app: FastAPI):
         queue_seconds,
     )
 
+    reconciler_stop = asyncio.Event()
+    reconciler_task = None
+    app.state.deployment_reconciler = None
+    if supabase_configured and is_reconciler_enabled():
+        reconciler = build_default_reconciler()
+        app.state.deployment_reconciler = reconciler
+        reconciler_task = asyncio.create_task(
+            run_reconciliation_loop(
+                reconciler,
+                get_reconciler_interval_seconds(),
+                reconciler_stop,
+            )
+        )
+
     try:
         yield
     finally:
+        reconciler_stop.set()
+        if reconciler_task is not None:
+            reconciler_task.cancel()
+            try:
+                await reconciler_task
+            except asyncio.CancelledError:
+                pass
+        app.state.deployment_reconciler = None
         app.state.inference_slots = None  # do not leave a semaphore bound to a finished loop
         close_shared_ssh_keys_http_client()
         close_shared_notebooks_http_client()

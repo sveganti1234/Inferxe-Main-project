@@ -1,11 +1,13 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
-import { Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
+import { getSession, getPortalRole } from './lib/authStore'
 import { AuthModal } from './components/auth/AuthModal'
 import { Footer } from './components/layout/Footer'
 import { Navbar } from './components/layout/Navbar'
 import { Ambient, ScrollProgress } from './components/layout/Ambient'
 import { CommandPalette } from './components/layout/CommandPalette'
+import { isLlmPortalPath } from './features/llm/paths'
 // Loaded after first paint: the assistant (and its avatar library) is not needed to render a page.
 const GlobalBotCompanion = lazy(() =>
   import('./components/bot/GlobalBotCompanion').then((m) => ({ default: m.GlobalBotCompanion })),
@@ -37,6 +39,9 @@ const AdminKeyMonitoring = lazy(() => import('./pages/dashboard/AdminKeyMonitori
 const AdminNotificationsPage = lazy(() => import('./pages/dashboard/AdminNotificationsPage'))
 const CustomerVerdeloWorkspace = lazy(() => import('./components/dashboard/CustomerVerdeloWorkspace'))
 const CustomerApp = lazy(() => import('./features/customer/CustomerApp'))
+// LLM portal (part 2): a portal of its own, loaded only when /llm is opened.
+const LlmPortalApp = lazy(() => import('./features/llm/LlmPortalApp'))
+const LlmGuard = lazy(() => import('./features/llm/LlmGuard').then((m) => ({ default: m.LlmGuard })))
 const CustomerEntryRedirect = lazy(() => import('./features/customer/CustomerEntryRedirect'))
 const LegacyWorkspaceRedirect = lazy(() => import('./features/customer/LegacyWorkspaceRedirect'))
 const SuperadminOverview = lazy(() => import('./pages/dashboard/superadmin/SuperadminOverview'))
@@ -60,6 +65,14 @@ const Login = lazy(loadLogin)
 import { AdminGuard } from './components/auth/AdminGuard'
 import { SuperadminGuard } from './components/auth/SuperadminGuard'
 import { CustomerGuard } from './components/auth/CustomerGuard'
+
+function AdminOnlyGpuHealthRoute() {
+  const session = getSession()
+  if (getPortalRole(session?.user?.role) === 'superadmin') {
+    return <Navigate to="/dashboard/super-admin" replace />
+  }
+  return <GpuHealthDashboard />
+}
 
 /** Scroll to top on route change, or to the #hash target when present. */
 function ScrollManager({ at }: { at?: Location }) {
@@ -95,25 +108,44 @@ export default function App() {
   const location = useLocation()
   const navigate = useNavigate()
   const isDashboard = location.pathname.startsWith('/dashboard')
+  const isLlmPortal = isLlmPortalPath(location.pathname)
   // /login/callback: Cognito hosted-UI return URL (Login finishes the sign-in from ?code=); an alias of /login
   const isAuth = location.pathname === '/login' || location.pathname === '/login/callback' || location.pathname === '/signup' || location.pathname === '/forgot-password'
 
   // Sign-in, sign-up and reset open as a popup over the public page the visitor came from.
   // A direct visit, a refresh, or a redirect from a protected dashboard page has no such page, so it gets the full screen.
   const lastPublicPage = useRef<Location | null>(null)
-  if (isDashboard) lastPublicPage.current = null
+  if (isDashboard || isLlmPortal) lastPublicPage.current = null
   else if (!isAuth) lastPublicPage.current = location
   const background = isAuth ? lastPublicPage.current : null
   const closeAuthModal = useCallback(() => {
     if (background) navigate(`${background.pathname}${background.search}${background.hash}`)
   }, [background, navigate])
   // Load the sign-in form in the background on public pages, so the popup opens with it already rendered.
-  const onPublicPage = !isDashboard && !isAuth
+  const onPublicPage = !isDashboard && !isLlmPortal && !isAuth
   useEffect(() => {
     if (!onPublicPage) return
     const id = window.setTimeout(() => void loadLogin(), 1500)
     return () => window.clearTimeout(id)
   }, [onPublicPage])
+
+  if (isLlmPortal) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <ScrollManager />
+        <Suspense fallback={<PageFallback />}>
+          <LlmGuard>
+            <Routes location={location}>
+              <Route path="/llm/*" element={<LlmPortalApp />} />
+            </Routes>
+          </LlmGuard>
+        </Suspense>
+        <Suspense fallback={null}>
+          <GlobalBotCompanion />
+        </Suspense>
+      </MotionConfig>
+    )
+  }
 
   if (isDashboard) {
     return (
@@ -185,15 +217,7 @@ export default function App() {
 
               <Route path="/dashboard" element={<DashboardOverview />} />
               <Route path="/dashboard/notifications" element={<AdminNotificationsPage />} />
-              <Route path="/dashboard/gpu-health" element={<GpuHealthDashboard />} />
-              <Route
-                path="/dashboard/superadmin/gpu-health"
-                element={
-                  <SuperadminGuard>
-                    <GpuHealthDashboard />
-                  </SuperadminGuard>
-                }
-              />
+              <Route path="/dashboard/gpu-health" element={<AdminOnlyGpuHealthRoute />} />
               <Route path="/dashboard/customers" element={<CustomerManagement />} />
               <Route path="/dashboard/users" element={<UsersList />} />
               <Route path="/dashboard/users/add" element={<AddUser />} />
@@ -302,7 +326,13 @@ export default function App() {
       <Navbar />
       <CommandPalette />
       <ScrollManager at={page} />
-      <AnimatePresence mode="wait" initial={false}>
+      <AnimatePresence
+        mode="wait"
+        initial={false}
+        onExitComplete={() => {
+          if (!page.hash) window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior })
+        }}
+      >
         <motion.main
           id="main"
           key={page.pathname}
@@ -321,6 +351,7 @@ export default function App() {
               <Route path="/pricing" element={<Pricing />} />
               <Route path="/security" element={<Security />} />
               <Route path="/company" element={<Company />} />
+              <Route path="/company/:section" element={<Company />} />
               <Route path="/contact" element={<Contact />} />
               <Route path="/privacy" element={<Legal kind="privacy" />} />
               <Route path="/terms" element={<Legal kind="terms" />} />

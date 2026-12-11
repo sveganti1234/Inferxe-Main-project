@@ -5,9 +5,10 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from email.message import Message
 from unittest.mock import MagicMock
 
-import pytest
+import pytest  # type: ignore
 
 from backend.rag import server
 
@@ -41,7 +42,7 @@ def test_success_resets_and_ttl_expiry_retries(monkeypatch):
 
 
 @pytest.mark.parametrize("err", [socket.timeout("timed out"), TimeoutError("read timed out"),
-                                 urllib.error.HTTPError("u", 500, "busy", {}, None)])
+                                 urllib.error.HTTPError("u", 500, "busy", Message(), None)])
 def test_timeouts_and_http_errors_do_not_mark_down(monkeypatch, err):
     monkeypatch.setattr(server.urllib.request, "urlopen", lambda req, timeout: (_ for _ in ()).throw(err))
     with pytest.raises(type(err)):
@@ -69,6 +70,7 @@ def test_cache_disabled_with_zero_ttl(monkeypatch):
 
 def test_real_closed_port_second_embedding_is_immediate(monkeypatch):
     # A genuinely closed local port (Ollama not running). On Windows each refused attempt costs ~2s.
+    monkeypatch.setenv("RAG_EMBEDDING_PROVIDER", "ollama")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]  # closed once the socket is released

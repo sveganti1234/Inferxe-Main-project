@@ -58,32 +58,52 @@ const server = http.createServer((req, res) => {
   })
 })
 
-/**
- * Is the process already listening on `port` this same Inferxe auth/customer API?
- * An unauthenticated GET /api/customer/workspace is answered by this server with a JSON 401
- * ({ ok: false, error: "...authentication..." }); an unrelated application will not produce that.
- */
-function probeExistingInferxeServer(port) {
+function httpProbeJson(port, path) {
   return new Promise((resolve) => {
     const req = http.get(
-      { host: '127.0.0.1', port, path: '/api/customer/workspace', timeout: 5000 },
+      { host: '127.0.0.1', port, path, timeout: 5000, headers: { Accept: 'application/json', apikey: 'local-probe' } },
       (res) => {
         let body = ''
         res.setEncoding('utf8')
         res.on('data', (chunk) => { if (body.length < 4096) body += chunk })
         res.on('end', () => {
-          try {
-            const json = JSON.parse(body)
-            resolve(res.statusCode === 401 && json?.ok === false && /authentication/i.test(String(json?.error || '')))
-          } catch {
-            resolve(false)
-          }
+          let json = null
+          try { json = JSON.parse(body) } catch { /* non-JSON */ }
+          resolve({ status: res.statusCode || 0, json, body })
         })
       },
     )
-    req.on('error', () => resolve(false))
-    req.on('timeout', () => { req.destroy(); resolve(false) })
+    req.on('error', () => resolve({ status: 0, json: null, body: '' }))
+    req.on('timeout', () => { req.destroy(); resolve({ status: 0, json: null, body: '' }) })
   })
+}
+
+/**
+ * Is the process already listening on `port` this same Inferxe auth/customer API?
+ * An unauthenticated GET /api/customer/workspace is answered by this server with a JSON 401
+ * ({ ok: false, error: "...authentication..." }); an unrelated application will not produce that.
+ * When local mock Supabase is enabled, /rest/v1/profiles must also answer (not fall through to 404),
+ * otherwise a stale Cursor port-forward is treated as healthy and profile sync stays broken.
+ */
+async function probeExistingInferxeServer(port) {
+  const workspace = await httpProbeJson(port, '/api/customer/workspace')
+  const looksLikeAuth =
+    workspace.status === 401 &&
+    workspace.json?.ok === false &&
+    /authentication/i.test(String(workspace.json?.error || ''))
+  if (!looksLikeAuth) return false
+
+  if (String(process.env.INFERXE_LOCAL_MOCK_SUPABASE || '').trim() === '1') {
+    const profiles = await httpProbeJson(port, '/rest/v1/profiles?select=user_id&limit=1')
+    if (profiles.status === 404) {
+      console.warn(
+        `[Inferxe] Port ${port} answers customer auth but /rest/v1/profiles is missing ` +
+          `(local mock is enabled). Not reusing this listener — free the port or set ADMIN_AUTH_PORT.`,
+      )
+      return false
+    }
+  }
+  return true
 }
 
 server.on('error', async (err) => {

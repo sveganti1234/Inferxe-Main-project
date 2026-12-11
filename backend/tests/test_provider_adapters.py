@@ -2,13 +2,15 @@
 Unit & Contract Test Suite for GPU Provider Adapters
 ====================================================
 Tests adherence to BaseGpuProvider contract, lifecycle state machine,
-pricing normalization, and typed error handling.
+pricing normalization, dynamic plugin discovery, and typed error handling.
 """
 
+import json
 import sys
-from pathlib import Path
 import unittest
-from unittest.mock import AsyncMock, MagicMock
+from pathlib import Path
+from typing import Any, Dict
+
 import httpx
 
 # Ensure backend root is on sys.path
@@ -16,24 +18,31 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from providers.types import (
-    GpuOffering,
-    ProvisionRequest,
-    InstanceStatusEnum,
-    PricingTypeEnum,
-)
-from providers.base import (
+from providers.base import (  # noqa: E402
     BaseGpuProvider,
     ProviderAuthenticationError,
     ProviderCapacityUnavailableError,
+    ProviderError,
     ProviderInstanceNotFoundError,
     ProviderQuotaExceededError,
-    ProviderError,
 )
-from providers.mock_adapter import MockGpuProvider
-from providers.jarvislabs.adapter import JarvisLabsGpuProvider
-from providers.jarvislabs.client import JarvisLabsClient
-from providers.registry import ProviderRegistry, get_provider, list_available_providers
+from providers.mock_adapter import MockGpuProvider  # noqa: E402
+from providers.registry import ProviderRegistry, get_provider  # noqa: E402
+from providers.types import (  # noqa: E402
+    InstanceStatusEnum,
+    PricingTypeEnum,
+    ProvisionRequest,
+)
+
+try:
+    from providers.jarvislabs.adapter import JarvisLabsGpuProvider  # noqa: E402
+    from providers.jarvislabs.config import JarvisLabsConfig  # noqa: E402
+
+    _HAS_JARVISLABS = True
+except ImportError:
+    JarvisLabsGpuProvider = None  # type: ignore[assignment,misc]
+    JarvisLabsConfig = None  # type: ignore[assignment,misc]
+    _HAS_JARVISLABS = False
 
 
 class TestMockGpuProviderContract(unittest.IsolatedAsyncioTestCase):
@@ -51,7 +60,7 @@ class TestMockGpuProviderContract(unittest.IsolatedAsyncioTestCase):
         offerings = await self.provider.list_offerings()
         self.assertIsInstance(offerings, list)
         self.assertGreaterEqual(len(offerings), 5)
-        
+
         gpu_ids = {o.gpu_id for o in offerings}
         self.assertIn("l4", gpu_ids)
         self.assertIn("l40s", gpu_ids)
@@ -84,12 +93,14 @@ class TestMockGpuProviderContract(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(handle.provider_instance_id)
         self.assertEqual(handle.status, InstanceStatusEnum.RUNNING)
         self.assertEqual(handle.hourly_price_inr, 118.0)
+        assert handle.service_url is not None
         self.assertTrue(handle.service_url.startswith("http://10.244."))
 
         # 2. Status
         status = await self.provider.get_instance_status(handle.provider_instance_id)
         self.assertEqual(status.status, InstanceStatusEnum.RUNNING)
         self.assertTrue(status.service_healthy)
+        assert status.temperature_celsius is not None
         self.assertGreater(status.temperature_celsius, 0)
 
         # 3. Pause
@@ -121,13 +132,51 @@ class TestMockGpuProviderContract(unittest.IsolatedAsyncioTestCase):
             await self.provider.provision_instance(req)
 
 
+@unittest.skipUnless(_HAS_JARVISLABS, "Optional jarvislabs provider plugin is not installed.")
 class TestJarvisLabsProviderAdapter(unittest.IsolatedAsyncioTestCase):
-    """Verifies that JarvisLabsGpuProvider correctly maps payloads and handles errors."""
+    """Verifies JarvisLabsGpuProvider (built on RestGpuProvider + ProviderHttpClient)."""
 
     async def asyncSetUp(self):
-        self.mock_client = MagicMock(spec=JarvisLabsClient)
-        self.mock_client.is_configured = True
-        self.provider = JarvisLabsGpuProvider(client=self.mock_client)
+        self.state: Dict[str, Any] = {"status_code": 200, "error_body": None, "create_status": 200}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if self.state["status_code"] != 200:
+                return httpx.Response(self.state["status_code"], json=self.state["error_body"] or {})
+            if request.method == "GET" and path.endswith("/gpu_types"):
+                return httpx.Response(200, json={"gpu_types": []})
+            if request.method == "POST" and path.endswith("/instances"):
+                if self.state["create_status"] != 200:
+                    return httpx.Response(self.state["create_status"], json={"error": "No GPUs available in region"})
+                body = json.loads(request.content.decode("utf-8"))
+                return httpx.Response(
+                    200,
+                    json={
+                        "instance_id": "jl-inst-987654",
+                        "ip": "20.198.54.12",
+                        "ssh_port": 22022,
+                        "status": "creating",
+                        "name": body.get("name"),
+                    },
+                )
+            if request.method == "GET" and path.endswith("/instances/jl-inst-987654"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "instance_id": "jl-inst-987654",
+                        "status": "running",
+                        "duration": 3600,
+                        "gpu_utilization": 88.5,
+                        "memory_used": 42.0,
+                        "temperature": 72.0,
+                        "power_draw": 310.0,
+                    },
+                )
+            return httpx.Response(404, json={"error": "Instance not found"})
+
+        assert JarvisLabsConfig is not None and JarvisLabsGpuProvider is not None
+        cfg = JarvisLabsConfig(enabled=True, api_key="jl-test-key", api_url="https://jl.test/v1")
+        self.provider = JarvisLabsGpuProvider(config=cfg, transport=httpx.MockTransport(handler))
 
     async def test_implements_interface(self):
         self.assertIsInstance(self.provider, BaseGpuProvider)
@@ -147,10 +196,8 @@ class TestJarvisLabsProviderAdapter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(h100_spot.pricing_type, PricingTypeEnum.SPOT)
 
     async def test_unconfigured_client_fails_with_auth_error(self):
-        unconfigured_client = MagicMock(spec=JarvisLabsClient)
-        unconfigured_client.is_configured = False
-        unconfigured_provider = JarvisLabsGpuProvider(client=unconfigured_client)
-
+        assert JarvisLabsConfig is not None and JarvisLabsGpuProvider is not None
+        unconfigured = JarvisLabsGpuProvider(config=JarvisLabsConfig(enabled=True, api_key=""))
         req = ProvisionRequest(
             deployment_id="dep-1",
             customer_id="c-1",
@@ -158,16 +205,9 @@ class TestJarvisLabsProviderAdapter(unittest.IsolatedAsyncioTestCase):
             model_name="test-model",
         )
         with self.assertRaises(ProviderAuthenticationError):
-            await unconfigured_provider.provision_instance(req)
+            await unconfigured.provision_instance(req)
 
     async def test_provision_success_mapping(self):
-        self.mock_client.create_instance = AsyncMock(return_value={
-            "instance_id": "jl-inst-987654",
-            "ip": "20.198.54.12",
-            "ssh_port": 22022,
-            "status": "creating",
-        })
-
         req = ProvisionRequest(
             deployment_id="dep-real-001",
             customer_id="cust-100",
@@ -185,16 +225,6 @@ class TestJarvisLabsProviderAdapter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(handle.hourly_price_inr, 118.0)
 
     async def test_status_mapping(self):
-        self.mock_client.get_instance = AsyncMock(return_value={
-            "instance_id": "jl-inst-987654",
-            "status": "running",
-            "duration": 3600,
-            "gpu_utilization": 88.5,
-            "memory_used": 42.0,
-            "temperature": 72.0,
-            "power_draw": 310.0,
-        })
-
         status = await self.provider.get_instance_status("jl-inst-987654")
         self.assertEqual(status.status, InstanceStatusEnum.RUNNING)
         self.assertEqual(status.uptime_seconds, 3600)
@@ -203,49 +233,54 @@ class TestJarvisLabsProviderAdapter(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(status.service_healthy)
 
     async def test_http_error_mapping(self):
-        req_mock = MagicMock()
-        
         # 401 Unauthorized
-        resp_401 = httpx.Response(401, json={"error": "Invalid API token"}, request=req_mock)
-        self.mock_client.get_instance = AsyncMock(side_effect=httpx.HTTPStatusError("Auth error", request=req_mock, response=resp_401))
+        self.state["status_code"] = 401
+        self.state["error_body"] = {"error": "Invalid API token"}
         with self.assertRaises(ProviderAuthenticationError):
             await self.provider.get_instance_status("inst-1")
 
         # 404 Not Found
-        resp_404 = httpx.Response(404, json={"error": "Instance not found"}, request=req_mock)
-        self.mock_client.get_instance = AsyncMock(side_effect=httpx.HTTPStatusError("Not found", request=req_mock, response=resp_404))
+        self.state["status_code"] = 404
+        self.state["error_body"] = {"error": "Instance not found"}
         with self.assertRaises(ProviderInstanceNotFoundError):
             await self.provider.get_instance_status("inst-unknown")
 
         # 429 Quota Exceeded
-        resp_429 = httpx.Response(429, json={"error": "GPU quota reached"}, request=req_mock)
-        self.mock_client.get_instance = AsyncMock(side_effect=httpx.HTTPStatusError("Quota", request=req_mock, response=resp_429))
+        self.state["status_code"] = 429
+        self.state["error_body"] = {"error": "GPU quota reached"}
+        self.provider.http.max_get_retries = 1
         with self.assertRaises(ProviderQuotaExceededError):
             await self.provider.get_instance_status("inst-1")
 
         # 503 Capacity Unavailable
-        resp_503 = httpx.Response(503, json={"error": "No GPUs available in region"}, request=req_mock)
-        self.mock_client.create_instance = AsyncMock(side_effect=httpx.HTTPStatusError("Capacity", request=req_mock, response=resp_503))
+        self.state["status_code"] = 200
+        self.state["create_status"] = 503
         req = ProvisionRequest(deployment_id="d1", customer_id="c1", gpu_id="h100-sxm5", model_name="m1")
         with self.assertRaises(ProviderCapacityUnavailableError):
             await self.provider.provision_instance(req)
 
 
 class TestProviderRegistry(unittest.TestCase):
-    """Verifies provider lookup and registration."""
+    """Verifies provider lookup, auto-discovery, and removal safety."""
 
-    def test_default_providers_registered(self):
+    def test_mock_registered_and_optional_plugins_auto_discovered(self):
         registry = ProviderRegistry()
         providers = registry.list_providers()
         self.assertIn("mock", providers)
-        self.assertIn("jarvislabs", providers)
+        if _HAS_JARVISLABS:
+            self.assertIn("jarvislabs", providers)
+
+        # Core registry without auto-discovery stays valid even with zero cloud plugins
+        core_only = ProviderRegistry(enabled=["mock"], discover_plugins=False)
+        self.assertEqual(core_only.list_providers(), ["mock"])
 
     def test_get_provider_success(self):
         mock_p = get_provider("mock")
         self.assertEqual(mock_p.provider_id, "mock")
 
-        jl_p = get_provider("jarvislabs")
-        self.assertEqual(jl_p.provider_id, "jarvislabs")
+        if _HAS_JARVISLABS:
+            jl_p = get_provider("jarvislabs")
+            self.assertEqual(jl_p.provider_id, "jarvislabs")
 
     def test_get_unknown_provider_raises_error(self):
         with self.assertRaises(ProviderError) as ctx:

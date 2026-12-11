@@ -11,11 +11,12 @@ import logging
 import os
 import shlex
 import sys
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 os.environ["INFERXE_TEST_MODE"] = "1"
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
@@ -145,8 +146,36 @@ class TestReadinessProbe(unittest.TestCase):
 
     def test_private_and_local_hosts_are_never_probed(self):
         meta = {"port_mappings": {str(NOTEBOOK_SERVICE_PORT): 40000}}
-        for host in ("10.244.1.42", "127.0.0.1", "169.254.169.254", "192.168.1.5", "::1", "fd00::1"):
+        for host in ("10.244.1.42", "127.0.0.1", "169.254.169.254", "192.168.1.5", "::1", "fd00::1",
+                     "::ffff:127.0.0.1", "localhost", "metadata.google.internal", "svc.local"):
             self.assertIsNone(jupyter_base_url({"ssh_host": host, "metadata": meta}), host)
+
+    def test_hostname_dns_ssrf_and_rebinding_are_blocked(self):
+        meta = {"port_mappings": {str(NOTEBOOK_SERVICE_PORT): 40000}}
+
+        def fake_resolve(ips):
+            return lambda *_args: [(None, None, None, None, (ip, 40000)) for ip in ips]
+
+        # Private, loopback, link-local, or mixed DNS responses are rejected.
+        for bad_ips in (["127.0.0.1"], ["169.254.169.254"], ["10.0.0.1"], ["8.8.8.8", "10.0.0.2"], ["::ffff:127.0.0.1"], []):
+            self.assertIsNone(
+                jupyter_base_url({"ssh_host": "gpu.provider.example", "metadata": meta}, resolver=fake_resolve(bad_ips)),
+                bad_ips,
+            )
+
+        # Unresolvable or malformed hostnames fail closed.
+        def failing_resolver(*_args):
+            raise OSError("dns failure")
+
+        self.assertIsNone(jupyter_base_url({"ssh_host": "gpu.provider.example", "metadata": meta}, resolver=failing_resolver))
+        for malformed in ("evil.com/path", "user@8.8.8.8", "bad host"):
+            self.assertIsNone(jupyter_base_url({"ssh_host": malformed, "metadata": meta}, resolver=fake_resolve(["8.8.8.8"])))
+
+        # Valid public hostnames pin to the resolved global IP (blocks DNS rebinding TOCTOU).
+        self.assertEqual(
+            jupyter_base_url({"ssh_host": "gpu.provider.example", "metadata": meta}, resolver=fake_resolve(["93.184.216.34"])),
+            "http://93.184.216.34:40000",
+        )
 
 
 class TestStatusTransitions(unittest.TestCase):
@@ -178,6 +207,8 @@ class TestStatusTransitions(unittest.TestCase):
         self.assertEqual(self.status(self.deployment("failed")), ("failed", False))
         self.assertEqual(self.status(self.deployment("stopped"), current="running"), ("stopped", False))
         self.assertEqual(self.status(self.deployment("terminated"), current="running"), ("terminated", False))
+        self.assertEqual(self.status(self.deployment("completed"), current="running"), ("terminated", False))
+        self.assertEqual(self.status(self.deployment("cancelled"), current="starting"), ("terminated", False))
 
     def test_failed_startup_stays_failed_after_its_instance_is_terminated(self):
         self.assertEqual(self.status(self.deployment("terminated"), current="failed"), ("failed", False))
@@ -352,6 +383,87 @@ class TestNormalDeploymentCompatibility(NotebookGpuTestCase):
         self.assertEqual(container["env_vars"], {})
         self.assertNotIn("workload", row["metadata"])
         self.assertEqual(self.service.get("alice", row["id"])["status"], "running")
+
+
+class TestReadinessSyncPerformance(NotebookGpuTestCase):
+    def _create_public_notebook(self, name: str, key: str) -> dict:
+        resp = self.create(name=name, idempotency_key=key)
+        self.assertEqual(resp.status_code, 201, resp.text)
+        body = resp.json()
+        instance_id = self.deployments.rows[body["deployment_id"]]["provider_instance_id"]
+        handle = self.mock_provider._instances[instance_id]
+        self.mock_provider._instances[instance_id] = handle.model_copy(update={"host_ip": PUBLIC_IPV4})
+        self.deployments.rows[body["deployment_id"]]["ssh_host"] = PUBLIC_IPV4
+        return body
+
+    def test_running_notebook_skips_dns_and_readiness_probe(self):
+        body = self._create_public_notebook("already-ready", "nb-key-running")
+        self.assertEqual(
+            notebook_service.get_notebook(
+                self.notebooks, "alice", body["id"], deployments=self.service, probe=ready
+            ).status,
+            "running",
+        )
+
+        probe_calls = []
+        with patch.object(
+            notebook_service, "jupyter_base_url", side_effect=AssertionError("must not resolve running notebook URL")
+        ):
+            nb = notebook_service.get_notebook(
+                self.notebooks,
+                "alice",
+                body["id"],
+                deployments=self.service,
+                probe=lambda url: probe_calls.append(url) or False,
+            )
+            listed = notebook_service.list_user_notebooks(
+                self.notebooks,
+                "alice",
+                deployments=self.service,
+                probe=lambda url: probe_calls.append(url) or False,
+            )
+
+        self.assertEqual(nb.status, "running")
+        self.assertEqual([item.status for item in listed], ["running"])
+        self.assertEqual(probe_calls, [])
+
+    def test_list_user_notebooks_probes_starting_notebooks_concurrently_and_skips_running(self):
+        running_nb = self._create_public_notebook("already-ready", "nb-key-ready-0")
+        self.assertEqual(
+            notebook_service.get_notebook(
+                self.notebooks, "alice", running_nb["id"], deployments=self.service, probe=ready
+            ).status,
+            "running",
+        )
+        starting_bodies = [
+            self._create_public_notebook(f"starting-{idx}", f"nb-key-start-{idx}")
+            for idx in range(3)
+        ]
+
+        # A Barrier of 3 proves all three starting notebooks are probed concurrently:
+        # sequential execution would time out with BrokenBarrierError.
+        barrier = threading.Barrier(3, timeout=1.5)
+        lock = threading.Lock()
+        probed_urls = []
+
+        def concurrent_probe(url: str) -> bool:
+            with lock:
+                probed_urls.append(url)
+            barrier.wait()
+            return True
+
+        listed = notebook_service.list_user_notebooks(
+            self.notebooks,
+            "alice",
+            deployments=self.service,
+            probe=concurrent_probe,
+        )
+
+        self.assertEqual(len(probed_urls), 3)
+        by_id = {str(nb.id): nb for nb in listed}
+        self.assertEqual(by_id[running_nb["id"]].status, "running")
+        for body in starting_bodies:
+            self.assertEqual(by_id[body["id"]].status, "running")
 
 
 if __name__ == "__main__":

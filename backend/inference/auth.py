@@ -245,6 +245,37 @@ def verify_customer_api_key(
     return _require_scope(_authenticate_api_key(authorization, repo), "inference")
 
 
+class SessionCaller:
+    """A signed-in customer using their Cognito session (the LLM portal) instead of an API key.
+
+    Carries the same attributes inference telemetry reads from an API key record; there is no key, so its ids are None.
+    """
+
+    __slots__ = ("user_id",)
+    id = None
+    organization_id = None
+    deployment_id = None
+
+    def __init__(self, user_id: str) -> None:
+        self.user_id = user_id
+
+
+def verify_inference_caller(
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    repo: SupabaseAPIKeyRepository = Depends(get_api_key_repository),
+) -> Any:
+    """Inference routes: an Inferxe API key with the 'inference' scope, or a verified Cognito ID token.
+
+    The browser portal holds only the customer's session, never a raw API key (keys are stored hashed), so a
+    3-segment JWT is verified as a Cognito sign-in (signature, issuer, audience, expiry, active profile) and
+    usage is recorded against that customer. Inferxe keys (inf_<env>_<urlsafe>) never contain a dot.
+    """
+    parts = (authorization or "").strip().split()
+    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].count(".") == 2:
+        return SessionCaller(str(require_cognito_user(authorization)))
+    return verify_customer_api_key(authorization, repo)
+
+
 def require_api_key_scope(scope: str) -> Callable[..., SupabaseAPIKeyRecord]:
     """Dependency factory for scoped routes, e.g. Depends(require_api_key_scope('volumes:read'))."""
     if scope not in API_KEY_SCOPES:

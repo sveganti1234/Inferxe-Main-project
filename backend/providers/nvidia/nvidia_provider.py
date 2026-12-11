@@ -8,7 +8,7 @@ _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[2])  # b
 if _GUARD_DIR not in _sys.path:
     _sys.path.append(_GUARD_DIR)
 from isolation_guard import load_dotenv  # noqa: E402  (tests never load the project .env: isolation_guard.py)
-import httpx
+import httpx2
 from openai import OpenAI
 
 
@@ -50,27 +50,44 @@ class NVIDIAProvider:
         self.client = OpenAI(
             base_url=base_url,
             api_key=api_key,
-            timeout=httpx.Timeout(60.0, connect=5.0),
+            timeout=httpx2.Timeout(60.0, connect=5.0),
             max_retries=1
         )
 
     def generate(
         self,
-        prompt: str,
+        prompt: str = "",
         max_tokens: int = 500,
         temperature: float = 0.2,
         model: Optional[str] = None,
+        *,
+        system_prompt: Optional[str] = None,
+        messages: Optional[list] = None,
     ) -> dict:
-        """Send a prompt to NVIDIA and return its response and usage."""
+        """Send a prompt or chat messages to NVIDIA and return its response and usage."""
+        chat_messages = []
+        if system_prompt and system_prompt.strip():
+            chat_messages.append({"role": "system", "content": system_prompt.strip()})
 
-        if not prompt or not prompt.strip():
-            raise ValueError("Prompt cannot be empty")
+        if messages:
+            for item in messages:
+                role = str((item or {}).get("role") or "").strip().lower()
+                content = str((item or {}).get("content") or "").strip()
+                if role in ("user", "assistant", "system") and content:
+                    if role == "system" and system_prompt:
+                        continue
+                    chat_messages.append({"role": role, "content": content})
+        else:
+            if not prompt or not prompt.strip():
+                raise ValueError("Prompt cannot be empty")
+            chat_messages.append({"role": "user", "content": prompt})
+
+        if not any(m["role"] == "user" for m in chat_messages):
+            raise ValueError("At least one user message is required")
 
         response = self.client.chat.completions.create(
             model=model or self.model,
-            messages=[
-                {"role": "user", "content": prompt}
-            ],
+            messages=chat_messages,
             max_tokens=max_tokens,
             temperature=temperature
         )

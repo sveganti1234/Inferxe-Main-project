@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
@@ -11,6 +11,9 @@ import {
   maxTopUpInCurrency,
   setPreferredCurrency,
 } from '../lib/currency'
+import { jsonResponse } from './customer/fixtures'
+
+const mockFetch = vi.mocked(globalThis.fetch)
 
 let host: HTMLDivElement
 let root: Root | null = null
@@ -18,6 +21,39 @@ let root: Root | null = null
 beforeEach(() => {
   localStorage.clear()
   setPreferredCurrency('INR')
+  mockFetch.mockReset()
+  mockFetch.mockImplementation(async (input) => {
+    const path = String(input).split('?')[0]
+    if (path.endsWith('/api/v1/gpus')) {
+      return jsonResponse(200, {
+        success: true,
+        count: 1,
+        gpus: [
+          {
+            id: 'l4',
+            name: 'NVIDIA L4',
+            architecture: 'Ada Lovelace',
+            vram_gb: 24,
+            list_rate_inr_hr: 60,
+            offers: [
+              {
+                id: 'e2e-networks:l4',
+                provider_id: 'e2e-networks',
+                provider_name: 'E2E Networks',
+                gpu_id: 'l4',
+                on_demand_hourly_inr: 85,
+                spot_hourly_inr: 42.5,
+              },
+            ],
+          },
+        ],
+      })
+    }
+    if (path.endsWith('/api/v1/gpu/offerings')) {
+      return jsonResponse(200, { success: true, count: 0, offerings: [] })
+    }
+    return jsonResponse(404, {})
+  })
   if (typeof globalThis.IntersectionObserver === 'undefined') {
     globalThis.IntersectionObserver = class {
       observe() {}
@@ -73,6 +109,11 @@ describe('5-currency utility (INR, USD, EUR, GBP, AED)', () => {
         </MemoryRouter>,
       )
     })
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
 
     const pricingGroup = host.querySelector('[role="group"][aria-label="Pricing currency"]')
     expect(pricingGroup).not.toBeNull()
@@ -86,22 +127,21 @@ describe('5-currency utility (INR, USD, EUR, GBP, AED)', () => {
     ])
 
     // Default is INR
-    expect(host.textContent).toContain('Indicative provider on-demand range (INR/hr)')
+    expect(host.querySelector('.prx-price')?.textContent).toBe('₹85.00/hr')
 
     // Switch through USD, EUR, GBP, AED
-    for (const [label, expectedCode] of [
-      ['$ USD', 'USD'],
-      ['€ EUR', 'EUR'],
-      ['£ GBP', 'GBP'],
-      ['AED', 'AED'],
+    for (const [label, expectedFragment] of [
+      ['$ USD', '$1.00/hr'],
+      ['€ EUR', '€0.92/hr'],
+      ['£ GBP', '£0.79/hr'],
+      ['AED', '3.67/hr'],
     ] as const) {
       const btn = buttons.find((b) => b.textContent?.trim() === label)!
       await act(async () => {
         btn.click()
       })
       expect(btn.getAttribute('aria-pressed')).toBe('true')
-      expect(host.textContent).toContain(`(${expectedCode}/hr)`)
-      expect(host.textContent).toContain(`Estimated monthly infrastructure cost (${expectedCode})`)
+      expect(host.querySelector('.prx-price')?.textContent).toContain(expectedFragment)
     }
   })
 })

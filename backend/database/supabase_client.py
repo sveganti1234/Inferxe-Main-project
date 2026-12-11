@@ -23,7 +23,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional, cast
 from datetime import datetime, timezone
 import sys as _sys
 _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # backend/
@@ -33,10 +33,13 @@ from isolation_guard import load_dotenv  # noqa: E402  (tests never load the pro
 
 logger = logging.getLogger("inferxe.supabase")
 
-# Load environment variables from the repository root .env
+# Load environment variables from repository root .env and backend/.env without overriding process env
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DOTENV_PATH = ROOT_DIR / ".env"
+BACKEND_DOTENV_PATH = ROOT_DIR / "backend" / ".env"
 load_dotenv(DOTENV_PATH, override=False)
+if BACKEND_DOTENV_PATH.is_file():
+    load_dotenv(BACKEND_DOTENV_PATH, override=False)
 
 # Local fallback cache DB path
 CACHE_DB_PATH = ROOT_DIR / "database" / "inferxe_rag_cache.db"
@@ -136,9 +139,9 @@ def _create_client(url: str, key: str):
             from supabase.lib.client_options import ClientOptions  # older 2.x layout
         options = ClientOptions(
             postgrest_client_timeout=SUPABASE_CLIENT_TIMEOUT_SECONDS,
-            storage_client_timeout=SUPABASE_CLIENT_TIMEOUT_SECONDS,
+            storage_client_timeout=int(SUPABASE_CLIENT_TIMEOUT_SECONDS),
         )
-        return create_client(url, key, options=options)
+        return create_client(url, key, options=cast(Any, options))
     except (ImportError, TypeError) as opt_err:
         logger.warning("Supabase client options unavailable (%s); using library default timeouts.", type(opt_err).__name__)
         return create_client(url, key)
@@ -339,11 +342,11 @@ def list_document_metadata(
     (a server-verified organization id) are returned; `uploaded_by` / `organization_id` filters cannot widen it,
     and no organization means no rows. Admin callers (restricted=False) may filter freely.
     """
-    limit = max(1, min(int(limit), 100))
+    limit = max(1, min(limit, 100))
     if restricted:
-        if not restrict_to_organization or not _UUID_RE.match(str(restrict_to_organization)):
+        if not restrict_to_organization or not _UUID_RE.match(restrict_to_organization):
             return []
-        organization_id = str(restrict_to_organization)
+        organization_id = restrict_to_organization
 
     client = get_supabase_client()
     if client:
@@ -357,7 +360,7 @@ def list_document_metadata(
                 if organization_id:
                     query = query.eq("organization_id", organization_id)
             res = query.order("created_at", desc=True).limit(limit).execute()
-            return list(res.data or []) if hasattr(res, "data") else []
+            return [dict(r) for r in (res.data or []) if isinstance(r, dict)] if hasattr(res, "data") else []
         except Exception:
             pass
 
@@ -546,7 +549,7 @@ def get_chat_history(
             query = query.eq("organization_id", organization_id)
 
         res = query.order("created_at", desc=True).limit(limit).execute()
-        rows = list(reversed(res.data)) if hasattr(res, "data") and res.data else []
+        rows = [dict(r) for r in reversed(res.data) if isinstance(r, dict)] if hasattr(res, "data") and res.data else []
         logger.info(f"Retrieved {len(rows)} chat history records from Supabase (session={session_id}, user={user_id}).")
         return rows
     except Exception as e:
@@ -574,17 +577,19 @@ def get_chat_sessions(
             query = query.eq("organization_id", organization_id)
 
         res = query.order("created_at", desc=True).limit(limit * 5).execute()
-        rows = res.data if hasattr(res, "data") else []
+        rows = res.data if hasattr(res, "data") and res.data else []
 
         seen_sessions = set()
         sessions = []
         for r in rows:
+            if not isinstance(r, dict):
+                continue
             sid = r.get("session_id")
             if sid and sid not in seen_sessions:
                 seen_sessions.add(sid)
                 sessions.append({
                     "session_id": sid,
-                    "title": r.get("question", "")[:60],
+                    "title": str(r.get("question") or "")[:60],
                     "last_active": r.get("created_at"),
                     "user_id": r.get("user_id"),
                     "organization_id": r.get("organization_id"),

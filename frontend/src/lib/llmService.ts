@@ -11,28 +11,17 @@
  * - Zero exposure of internal paths or credentials
  */
 
-import { OLLAMA_CHAT_ENDPOINT, RAG_CHAT_ENDPOINT } from './apiConfig'
+import { RAG_CHAT_ENDPOINT } from './apiConfig'
 import { ensureFreshSession } from './authStore'
 import { sessionAuthHeaders } from './sessionAuth'
+import { normalizeQueryTypos } from './typoNormalizer'
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
   content: string
 }
 
-export interface LlmConfig {
-  activeModel: string
-  fallbackModel: string
-  endpoint: string
-  timeoutMs: number
-}
-
-export const DEFAULT_LLM_CONFIG: LlmConfig = {
-  activeModel: 'qwen2.5:1.5b',
-  fallbackModel: 'llama3.2:3b',
-  endpoint: OLLAMA_CHAT_ENDPOINT,
-  timeoutMs: 12000,
-}
+const RAG_TIMEOUT_MS = 25000
 
 export const INFERXE_SYSTEM_PROMPT = `You are the Inferxe AI Assistant for inferxe.com—a unified GPU control plane ("One API, many GPU providers") that routes AI workloads across GPU clouds based on compatibility, cost, and measured performance.
 
@@ -55,7 +44,7 @@ export const INSUFFICIENT_INFO_REFUSAL =
  * Validates whether the user query is strictly within the allowed GPU and Inferxe domains.
  */
 export function checkDomainGatekeeper(query: string): 'allowed' | 'out_of_scope' | 'greeting' {
-  const q = query.toLowerCase().trim()
+  const q = normalizeQueryTypos(query).toLowerCase().trim()
 
   // 1. Casual Chat & Greetings
   if (
@@ -77,13 +66,18 @@ export function checkDomainGatekeeper(query: string): 'allowed' | 'out_of_scope'
   // 3. Allowed Domain Whitelist
   const isGpuOrPlatform =
     /\b(gpu|gpus|nvidia|h100|h200|l40s|l40|l4|a100|a30|a6000|b200|rtx|blackwell|hopper|ada|ampere|vram|memory|bandwidth|tensor|cuda|tflops|tops|tdp|nvlink|pcie|sxm)\b/i.test(q) ||
-    /\b(llama|qwen|mistral|mixtral|gemma|deepseek|model|models|weights|kv\s*cache|context|vllm|docker|token|tokens|prompt|completion|quantization|quantized|awq|gptq|fp8|fp16|bf16|throughput|latency|ttft)\b/i.test(q) ||
-    /\b(jarvislabs|jarvis|e2e|yotta|cyfuture|runpod|lambda|vast|aws|azure|gcp|price|pricing|rate|rates|cost|hourly|spot|on-demand|inr|usd|rupee|₹|\$|bill|billing|quota|payment|payments|pay|topup|top-up|upi|card|cards|money|funds?|credits?|deposit|balance|burn|burn\s*rate)\b/i.test(q) ||
-    /\b(inferxe|platform|website|site|web\s*page|company|about|service|services|feature|features|marketplace|catalog|catalogue|dashboard|workspace|portal|kanban|board|tasks?|todo|deploy|deployment|instance|instances|reservation|reserve|rent|rental|order|sovereign|india|noida|mumbai|dpdp|compliance|residency|api|sdk|key|auth|login|signup|register|sign-in|sign-up|account|contact|support|solutions?|roadmap|legal|terms|security|team)\b/i.test(q) ||
-    /\b(sizing|calculate|calculator|recommend|recommendation|spec|specs|specification|benchmark|benchmarks|how\s+to|how\s+it\s+works|what\s+does\s+this|tell\s+me\s+about|what\s+is|explain|overview|sahith|project|work|done|answer|questions?|chat|chatbot|assistant)\b/i.test(q)
+    /\b(llama|qwen|mistral|mixtral|gemma|deepseek|nemotron|gpt|claude|gemini|openai|model|models|weights|kv\s*cache|context|vllm|docker|token|tokens|prompt|completion|quantization|quantized|awq|gptq|fp8|fp16|bf16|throughput|latency|ttft)\b/i.test(q) ||
+    /\b(jarvislabs|jarvis|e2e|yotta|cyfuture|runpod|lambda|vast|aws|azure|gcp|price|pricing|rate|rates|cost|hourly|spot|on-demand|inr|usd|rupee|₹|\$|wallet|bill|billing|quota|payment|payments|pay|topup|top-up|upi|card|cards|money|funds?|credits?|deposit|balance|burn|burn\s*rate)\b/i.test(q) ||
+    /\b(inferxe|platform|website|site|web\s*page|company|about|service|services|feature|features|marketplace|catalog|catalogue|dashboard|workspace|portal|kanban|board|tasks?|todo|deploy|deployment|deployments|instance|instances|reservation|reserve|rent|rental|order|orders|sovereign|india|noida|mumbai|dpdp|compliance|residency|api|sdk|key|keys|auth|login|signup|register|sign-in|sign-up|account|contact|support|solutions?|roadmap|legal|terms|security|team)\b/i.test(q) ||
+    /\b(legal|terms|privacy|cookies?|rules?|polic(?:y|ies)|acceptable\s+use|disclaimer|sla|unlawful|abuse|trademarks?|rate\s*limits?|delete|guide|started|getting\s+started|properly|use\s+this|using\s+this)\b/i.test(q) ||
+    /\b(playground|chat|routing|route|routes|publisher|fine[- ]?tuning|secrets?|audit\s*logs?|usage|analytics|storage|volume|volumes|ssh|notebook|notebooks|docs|documentation|quick\s*start|notifications?|settings?|profile|wishlist|rewards?)\b/i.test(q) ||
+    /\b(sizing|calculate|calculator|recommend|recommendation|spec|specs|specification|benchmark|benchmarks|how\s+to|how\s+it\s+works|what\s+does\s+this|tell\s+me\s+about|what\s+is|explain|overview|sahith|project|work|done|answer|questions?|chatbot|assistant)\b/i.test(q)
 
   return isGpuOrPlatform ? 'allowed' : 'out_of_scope'
 }
+
+export const AI_SERVICE_UNAVAILABLE_MESSAGE =
+  'The AI service is temporarily unavailable. Please try again later.'
 
 /**
  * Source citation metadata returned by the RAG backend.
@@ -92,6 +86,8 @@ export interface SourceReference {
   title: string
   link?: string
   snippet?: string
+  sourceName?: string
+  category?: string
 }
 
 export const RAG_BACKEND_ENDPOINT = RAG_CHAT_ENDPOINT
@@ -103,7 +99,15 @@ export async function queryFineTunedModel(
   userQuery: string,
   history: ChatMessage[] = [],
   context: { userRole?: string; currentPath?: string; sessionId?: string } = {}
-): Promise<{ text: string; modelUsed: string; isFallback: boolean; sources?: SourceReference[] }> {
+): Promise<{
+  text: string
+  modelUsed: string
+  isFallback: boolean
+  isUnavailable?: boolean
+  isRefusal?: boolean
+  policy?: string
+  sources?: SourceReference[]
+}> {
   // 1. Enforce Domain Gatekeeper (Fast pre-check)
   const domainStatus = checkDomainGatekeeper(userQuery)
   if (domainStatus === 'out_of_scope') {
@@ -114,11 +118,11 @@ export async function queryFineTunedModel(
     }
   }
 
-  // 2. Primary RAG Pipeline Call to FastAPI Backend
-  try {
-    const ragController = new AbortController()
-    const ragTimeout = setTimeout(() => ragController.abort(), 4000)
+  // 2. Primary RAG Pipeline Call to FastAPI Backend (/api/chat -> Port 8002 -> Port 8001)
+  const ragController = new AbortController()
+  const ragTimeout = setTimeout(() => ragController.abort(), RAG_TIMEOUT_MS)
 
+  try {
     const token = (await ensureFreshSession())?.token
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -127,9 +131,10 @@ export async function queryFineTunedModel(
       Object.assign(headers, sessionAuthHeaders(token))
     }
 
-    const ragResponse = await fetch(RAG_BACKEND_ENDPOINT, {
+    const ragResponse = await fetch(RAG_CHAT_ENDPOINT, {
       method: 'POST',
       headers,
+      credentials: 'same-origin',
       body: JSON.stringify({
         message: userQuery,
         conversation_history: history.slice(-4),
@@ -141,78 +146,81 @@ export async function queryFineTunedModel(
       signal: ragController.signal,
     })
 
-    clearTimeout(ragTimeout)
-
     if (ragResponse.ok) {
       const ragData = await ragResponse.json()
-      if (ragData && ragData.response) {
-        const mappedSources: SourceReference[] = (ragData.sources || []).map((s: any) => ({
-          title: `📁 ${s.source_file || 'Verified Dataset'} (${s.doc_type || s.category})`,
-          link: '#',
-          snippet: `Category: ${s.category} | Pricing Type: ${s.pricing_type}`,
-        }))
+      const respStatus = typeof ragData?.status === 'string' ? ragData.status : ''
+      if (respStatus === 'llm_unavailable' || respStatus === 'rag_unavailable') {
+        return {
+          text:
+            typeof ragData?.response === 'string' && ragData.response.trim()
+              ? ragData.response.trim()
+              : AI_SERVICE_UNAVAILABLE_MESSAGE,
+          modelUsed: 'service-unavailable',
+          isFallback: false,
+          isUnavailable: true,
+        }
+      }
+      if (ragData && typeof ragData.response === 'string' && ragData.response.trim()) {
+        const seenSources = new Set<string>()
+        const mappedSources: SourceReference[] = []
+        if (Array.isArray(ragData.sources)) {
+          for (const s of ragData.sources as Record<string, unknown>[]) {
+            const rawRoute = typeof s?.route === 'string' ? s.route.trim() : ''
+            const rawSourceFile = typeof s?.source_file === 'string' ? s.source_file.trim() : ''
+            const validLink =
+              rawRoute.startsWith('/') || /^https?:\/\//i.test(rawRoute)
+                ? rawRoute
+                : /^https?:\/\//i.test(rawSourceFile)
+                  ? rawSourceFile
+                  : undefined
+            const rawTitle =
+              typeof s?.title === 'string' && s.title.trim()
+                ? s.title.trim()
+                : rawSourceFile || 'Verified Documentation'
+            const category = typeof s?.category === 'string' && s.category.trim() ? s.category.trim() : undefined
+            const sourceName = rawSourceFile && !/^https?:\/\//i.test(rawSourceFile) ? rawSourceFile : undefined
+            const dedupKey = `${rawTitle.toLowerCase()}|${validLink || ''}|${sourceName || ''}`
+            if (seenSources.has(dedupKey)) continue
+            seenSources.add(dedupKey)
+            mappedSources.push({
+              title: rawTitle,
+              ...(validLink ? { link: validLink } : {}),
+              ...(sourceName ? { sourceName } : {}),
+              ...(category ? { category } : {}),
+              snippet: category ? `Category: ${category}` : undefined,
+            })
+          }
+        }
 
         return {
-          text: ragData.response,
+          text: ragData.response.trim(),
           modelUsed: 'inferxe-rag-chroma',
           isFallback: false,
+          isRefusal: Boolean(ragData.is_refusal),
+          policy: typeof ragData.policy === 'string' ? ragData.policy : undefined,
           sources: mappedSources.length > 0 ? mappedSources : undefined,
         }
       }
     }
-  } catch {
-    // If RAG service is unreachable, proceed to direct fallback
-  }
 
-  // 3. Fallback Direct Ollama API Call if FastAPI service is temporarily offline
-  const messagesPayload: ChatMessage[] = [
-    { role: 'system', content: INFERXE_SYSTEM_PROMPT },
-    ...history.slice(-4),
-    { role: 'user', content: userQuery },
-  ]
-
-  try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), DEFAULT_LLM_CONFIG.timeoutMs)
-
-    const response = await fetch(DEFAULT_LLM_CONFIG.endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: DEFAULT_LLM_CONFIG.activeModel,
-        messages: messagesPayload,
-        stream: false,
-        options: {
-          temperature: 0.2,
-          top_p: 0.9,
-          num_predict: 250,
-        },
-      }),
-      signal: controller.signal,
-    })
-
-    clearTimeout(timeoutId)
-
-    if (response.ok) {
-      const data = await response.json()
-      const content = data?.message?.content
-      if (content && typeof content === 'string' && content.trim().length > 0) {
-        return {
-          text: content.trim(),
-          modelUsed: DEFAULT_LLM_CONFIG.activeModel,
-          isFallback: false,
-        }
+    if (ragResponse.status === 401 || ragResponse.status === 403) {
+      return {
+        text: 'Authentication is required for signed-in workspace chat. Please sign in at /login.',
+        modelUsed: 'auth-required',
+        isFallback: false,
+        isUnavailable: true,
       }
     }
   } catch {
-    // If Ollama is also unreachable, fallback to deterministic local reply
+    // Backend unreachable or aborted; return explicit unavailable marker so UI never fakes AI output.
+  } finally {
+    clearTimeout(ragTimeout)
   }
 
   return {
-    text: '',
-    modelUsed: 'local-fallback',
+    text: AI_SERVICE_UNAVAILABLE_MESSAGE,
+    modelUsed: 'service-unavailable',
     isFallback: true,
+    isUnavailable: true,
   }
 }

@@ -24,8 +24,8 @@ tests = [
     # 2. Customer after login inside Dashboard
     {
         'name': 'Customer Dashboard - Wallet Query',
-        'payload': {'message': 'how wallet works in this web site', 'user_role': 'customer', 'current_path': '/dashboard/wallet'},
-        'must_have': ['Navigate to Wallet:', 'Choose Top-Up Amount:', 'Pay Using UPI', 'Complete Payment:', 'Current Balance Status:'],
+        'payload': {'message': 'how wallet works in this web site', 'user_role': 'customer', 'current_path': '/dashboard/app/billing'},
+        'must_have': ['/dashboard/app/billing', 'Balance & Ledger', 'demo top-up', 'Usage & analytics'],
         'must_not_have': []
     },
     {
@@ -38,19 +38,25 @@ tests = [
         'name': 'Customer Dashboard - Provider Analysis Leakage Prevention',
         'payload': {'message': 'provider analysis in the admin page', 'user_role': 'customer', 'current_path': '/dashboard'},
         'must_have': ['restricted to Administrator accounts', 'Customers do not have permission'],
-        'must_not_have': ['JarvisLabs', 'Node Telemetry']
+        'must_not_have': ['Provider Health & Telemetry', 'Node Telemetry']
     },
     # 3. Administrator inside Admin Dashboard
     {
         'name': 'Admin Dashboard - Provider Analysis',
         'payload': {'message': 'how provider analysis works in this web site', 'user_role': 'admin', 'current_path': '/dashboard/provider'},
-        'must_have': ['Provider Analysis & Node Telemetry:', 'Active Providers:', 'JarvisLabs'],
+        'must_have': ['Provider Analysis & Node Telemetry:', 'Provider Health & Telemetry:', '/dashboard/provider'],
         'must_not_have': ['Customers do not have permission']
     },
     {
         'name': 'Admin Dashboard - Admin Features',
         'payload': {'message': 'give me admin feratures and details', 'user_role': 'admin', 'current_path': '/dashboard'},
         'must_have': ['Inferxe Administration Features:', 'Provider Management & Analysis:', 'User & Role Management (RBAC)'],
+        'must_not_have': ['Customers do not have permission']
+    },
+    {
+        'name': 'Superadmin Dashboard - Admin Features',
+        'payload': {'message': 'give me admin feratures and details', 'user_role': 'superadmin', 'current_path': '/dashboard'},
+        'must_have': ['Inferxe Administration Features:', 'User & Role Management (RBAC)'],
         'must_not_have': ['Customers do not have permission']
     }
 ]

@@ -95,7 +95,7 @@ async function remount(path: string) {
   await render(path)
 }
 const text = () => document.body.textContent ?? ''
-/** Page content only: the shell sidebar carries restored demo content (spend limit). */
+/** Page content only: shell chrome is covered by consoleShell tests. */
 const pageText = () => document.querySelector('#cx-main')?.textContent ?? ''
 const main = () => document.querySelector('main')!
 const byText = (selector: string, pattern: RegExp) => [...document.querySelectorAll<HTMLElement>(selector)].find((n) => pattern.test(n.textContent ?? ''))
@@ -668,7 +668,7 @@ describe('SSH keys & notebooks', () => {
     const row = [...document.querySelectorAll('.cx-table')].find((t) => /notebook sessions/i.test(t.querySelector('caption')?.textContent ?? ''))!.querySelector('tbody tr')!
     expect(row.textContent).toContain('Running')
     expect(row.textContent).not.toContain('(simulated)')
-    expect(row.querySelectorAll('td:last-child button')).toHaveLength(4) // open, start, stop, terminate
+    expect(row.querySelectorAll('td:last-child button')).toHaveLength(5) // open, rotate token, start, stop, terminate
 
     await click(document.querySelector('[aria-label="Open GPU box in JupyterLab"]'))
     expect(openSpy).toHaveBeenCalledWith('', '_blank')
@@ -681,11 +681,11 @@ describe('SSH keys & notebooks', () => {
     openSpy.mockRestore()
   })
 
-  it('keeps Open disabled until JupyterLab is ready and refreshes launching notebooks', async () => {
+  it('keeps Open disabled until JupyterLab is ready without extra per-notebook polling calls', async () => {
     notebooks = [gpuNotebook({ status: 'starting', jupyter_url: null })]
-    handlers['GET /api/v1/notebooks/g1'] = () => jsonResponse(200, gpuNotebook({ status: 'starting', jupyter_url: null }))
     await render('/dashboard/app/developer')
-    expect(calls()).toContain('GET /api/v1/notebooks/g1') // status + readiness refresh for a launching notebook
+    expect(calls()).toContain('GET /api/v1/notebooks')
+    expect(calls()).not.toContain('GET /api/v1/notebooks/g1')
     expect((document.querySelector('[aria-label="Open GPU box in JupyterLab"]') as HTMLButtonElement).disabled).toBe(true)
     expect(text()).toContain('Starting')
   })
@@ -703,10 +703,10 @@ describe('SSH keys & notebooks', () => {
     openSpy.mockRestore()
   })
 
-  it('launches a GPU notebook with an idempotency key and discards the one-time token', async () => {
+  it('launches a GPU notebook with provider_id and idempotency key and discards the one-time token', async () => {
     const posted: Record<string, unknown>[] = []
     handlers['GET /api/v1/gpu/offerings'] = () => jsonResponse(200, { success: true, count: 1, offerings: [
-      { gpu_id: 'l4', name: 'NVIDIA L4', provider_id: 'p1', vram_gb: 24, architecture: 'Ada', hourly_price_inr: 41, pricing_type: 'on_demand', region: 'in', available_quantity: 3, is_available: true },
+      { gpu_id: 'l4', name: 'NVIDIA L4', provider_id: 'p1', vram_gb: 24, architecture: 'Ada', hourly_price_inr: 41, pricing_type: 'on_demand', region: 'in', available_quantity: 3, is_available: true, supports_notebooks: true },
     ] })
     handlers['POST /api/v1/notebooks'] = (_u, init) => {
       posted.push(JSON.parse(String(init.body)))
@@ -716,15 +716,39 @@ describe('SSH keys & notebooks', () => {
     await click(byText('button', /New notebook/))
     await setValue(document.querySelector<HTMLInputElement>('.cx-dialog input.cx-input')!, 'Trainer')
     const gpuSelect = document.querySelectorAll<HTMLSelectElement>('.cx-dialog select')[1]
-    await act(async () => { gpuSelect.value = 'l4'; gpuSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => { gpuSelect.value = 'p1:l4:in'; gpuSelect.dispatchEvent(new Event('change', { bubbles: true })) })
     expect(text()).toContain('This launches a GPU instance running JupyterLab.')
     await click(byText('.cx-dialog button', /^Launch notebook$/))
     expect(posted).toHaveLength(1)
-    expect(posted[0]).toMatchObject({ name: 'Trainer', gpu_id: 'l4' })
+    expect(posted[0]).toMatchObject({ name: 'Trainer', gpu_id: 'l4', provider_id: 'p1', region: 'in' })
     expect(typeof posted[0].idempotency_key).toBe('string')
     expect(String(posted[0].idempotency_key).length).toBeGreaterThanOrEqual(8)
     expect(text()).toContain('GPU notebook launching.')
     expect(document.body.innerHTML).not.toContain(NOTEBOOK_TOKEN)
+  })
+
+  it('passes the exact provider_id when multiple providers offer the same gpu_id', async () => {
+    const posted: Record<string, unknown>[] = []
+    handlers['GET /api/v1/gpu/offerings'] = () => jsonResponse(200, {
+      success: true,
+      count: 2,
+      offerings: [
+        { gpu_id: 'l4', name: 'NVIDIA L4', provider_id: 'provider-a', vram_gb: 24, architecture: 'Ada', hourly_price_inr: 41, pricing_type: 'on_demand', region: 'ap-south-1', available_quantity: 3, is_available: true, supports_notebooks: true },
+        { gpu_id: 'l4', name: 'NVIDIA L4', provider_id: 'provider-b', vram_gb: 24, architecture: 'Ada', hourly_price_inr: 55, pricing_type: 'on_demand', region: 'us-east-1', available_quantity: 2, is_available: true, supports_notebooks: true },
+      ],
+    })
+    handlers['POST /api/v1/notebooks'] = (_u, init) => {
+      posted.push(JSON.parse(String(init.body)))
+      return jsonResponse(201, gpuNotebook({ id: 'g10', name: 'MultiProv', status: 'starting', jupyter_url: null }))
+    }
+    await render('/dashboard/app/developer')
+    await click(byText('button', /New notebook/))
+    await setValue(document.querySelector<HTMLInputElement>('.cx-dialog input.cx-input')!, 'MultiProv')
+    const gpuSelect = document.querySelectorAll<HTMLSelectElement>('.cx-dialog select')[1]
+    await act(async () => { gpuSelect.value = 'provider-b:l4:us-east-1'; gpuSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    await click(byText('.cx-dialog button', /^Launch notebook$/))
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ name: 'MultiProv', gpu_id: 'l4', provider_id: 'provider-b', region: 'us-east-1' })
   })
 
   it('shows empty, loading, error and expired-session states for both lists', async () => {
@@ -746,6 +770,273 @@ describe('SSH keys & notebooks', () => {
     await remount('/dashboard/app/developer')
     expect(text()).toContain('Upstream SSH key database rejected the request.')
     expect(text()).toContain('Your session has expired')
+  })
+
+  it('polls every 10 seconds while a GPU notebook is provisioning or starting, then stops', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      let currentStatus: 'provisioning' | 'starting' | 'running' = 'provisioning'
+      let listCalls = 0
+      handlers['GET /api/v1/notebooks'] = () => {
+        listCalls += 1
+        return jsonResponse(200, {
+          success: true,
+          notebooks: [gpuNotebook({ id: 'g1', status: currentStatus, jupyter_url: currentStatus === 'running' ? 'https://notebooks.example.test/nb/g1/lab' : null })],
+        })
+      }
+
+      await render('/dashboard/app/developer')
+      expect(listCalls).toBe(1)
+      expect(calls()).not.toContain('GET /api/v1/notebooks/g1')
+      expect((document.querySelector('[aria-label="Open GPU box in JupyterLab"]') as HTMLButtonElement).disabled).toBe(true)
+
+      currentStatus = 'starting'
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      await flush()
+      expect(listCalls).toBe(2)
+
+      currentStatus = 'running'
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      await flush()
+      expect(listCalls).toBe(3)
+      expect((document.querySelector('[aria-label="Open GPU box in JupyterLab"]') as HTMLButtonElement).disabled).toBe(false)
+
+      // Once running (no GPU notebooks provisioning/starting), polling stops.
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      await flush()
+      expect(listCalls).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps idempotency keys across 5xx retries and rotates on 4xx refusals, config edits, or failed launches', async () => {
+    const posted: Array<{ name: string; gpu_id: string; provider_id?: string; idempotency_key: string }> = []
+    handlers['GET /api/v1/gpu/offerings'] = () => jsonResponse(200, {
+      success: true,
+      count: 2,
+      offerings: [
+        { gpu_id: 'l4', name: 'NVIDIA L4', provider_id: 'mock', vram_gb: 24, architecture: 'Ada', hourly_price_inr: 41, pricing_type: 'on_demand', region: 'in', available_quantity: 3, is_available: true, supports_notebooks: true },
+        { gpu_id: 'l40s', name: 'NVIDIA L40S', provider_id: 'mock', vram_gb: 48, architecture: 'Ada', hourly_price_inr: 118, pricing_type: 'on_demand', region: 'in', available_quantity: 2, is_available: true, supports_notebooks: true },
+      ],
+    })
+    let nextResponse = () => jsonResponse(503, { detail: 'Gateway timeout while launching GPU.' })
+    handlers['POST /api/v1/notebooks'] = (_u, init) => {
+      posted.push(JSON.parse(String(init.body)))
+      return nextResponse()
+    }
+
+    await render('/dashboard/app/developer')
+    await click(byText('button', /New notebook/))
+    await setValue(document.querySelector<HTMLInputElement>('.cx-dialog input.cx-input')!, 'RetryNb')
+    const gpuSelect = document.querySelectorAll<HTMLSelectElement>('.cx-dialog select')[1]
+    await act(async () => { gpuSelect.value = 'mock:l4:in'; gpuSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+
+    // 1. 503 failure keeps the same key for retry.
+    await click(byText('.cx-dialog button', /^Launch notebook$/))
+    expect(text()).toContain('Gateway timeout while launching GPU.')
+    await click(byText('.cx-dialog button', /^Launch notebook$/))
+    expect(posted).toHaveLength(2)
+    expect(posted[1].idempotency_key).toBe(posted[0].idempotency_key)
+
+    // 2. Editing GPU selection after a failed attempt rotates the key so the backend does not return the old attempt.
+    await act(async () => { gpuSelect.value = 'mock:l40s:in'; gpuSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    nextResponse = () => jsonResponse(409, { detail: 'Key already used.' })
+    await click(byText('.cx-dialog button', /^Launch notebook$/))
+    expect(posted).toHaveLength(3)
+    expect(posted[2].gpu_id).toBe('l40s')
+    expect(posted[2].provider_id).toBe('mock')
+    expect(posted[2].idempotency_key).not.toBe(posted[1].idempotency_key)
+
+    // 3. 4xx refusal rotates the key before the next retry; a returned 'failed' notebook also rotates and surfaces error.
+    nextResponse = () => jsonResponse(201, gpuNotebook({ id: 'g-fail', name: 'RetryNb', status: 'failed', jupyter_url: null }))
+    await click(byText('.cx-dialog button', /^Launch notebook$/))
+    expect(posted).toHaveLength(4)
+    expect(posted[3].idempotency_key).not.toBe(posted[2].idempotency_key)
+    expect(text()).toContain('The GPU notebook failed to launch. Try again.')
+    expect(document.querySelector('.cx-dialog')).not.toBeNull()
+
+    // 4. Subsequent launch after 'failed' uses yet another fresh key and succeeds.
+    nextResponse = () => jsonResponse(201, gpuNotebook({ id: 'g-ok', name: 'RetryNb', status: 'starting', jupyter_url: null }))
+    await click(byText('.cx-dialog button', /^Launch notebook$/))
+    expect(posted).toHaveLength(5)
+    expect(posted[4].idempotency_key).not.toBe(posted[3].idempotency_key)
+    expect(document.querySelector('.cx-dialog')).toBeNull()
+  })
+
+  it('filters GPU offerings to notebook-capable providers and shows loading, error, and retry states', async () => {
+    let resolveOfferings!: (r: Response) => void
+    handlers['GET /api/v1/gpu/offerings'] = () => new Promise<Response>((resolve) => { resolveOfferings = resolve })
+
+    await render('/dashboard/app/developer')
+    await click(byText('button', /New notebook/))
+    expect(text()).toContain('Loading GPU offerings…')
+    expect(text()).toContain('Loading notebook-capable GPU offerings…')
+
+    await act(async () => { resolveOfferings(jsonResponse(503, { detail: 'Provider catalog unavailable.' })) })
+    await flush()
+    expect(text()).toContain('Provider catalog unavailable.')
+    expect(byText('.cx-dialog button', /Retry GPU offerings/)).toBeTruthy()
+
+    handlers['GET /api/v1/gpu/offerings'] = () => jsonResponse(200, {
+      success: true,
+      count: 5,
+      offerings: [
+        { gpu_id: 'h100', name: 'Jarvis H100', provider_id: 'jarvislabs', vram_gb: 80, architecture: 'Hopper', hourly_price_inr: 330, pricing_type: 'on_demand', region: 'in', available_quantity: 4, is_available: true, supports_notebooks: false },
+        { gpu_id: 'b200', name: 'Unadvertised B200', provider_id: 'newcloud', vram_gb: 192, architecture: 'Blackwell', hourly_price_inr: 500, pricing_type: 'on_demand', region: 'us', available_quantity: 2, is_available: true },
+        { gpu_id: 'a100', name: 'NoNotebook A100', provider_id: 'other', vram_gb: 80, architecture: 'Ampere', hourly_price_inr: 220, pricing_type: 'on_demand', region: 'in', available_quantity: 2, is_available: true, supports_notebooks: false },
+        { gpu_id: 'l40s', name: 'OutOfStock L40S', provider_id: 'mock', vram_gb: 48, architecture: 'Ada', hourly_price_inr: 118, pricing_type: 'on_demand', region: 'in', available_quantity: 0, is_available: true, supports_notebooks: true },
+        { gpu_id: 'l4', name: 'Mock L4', provider_id: 'mock', vram_gb: 24, architecture: 'Ada', hourly_price_inr: 41, pricing_type: 'on_demand', region: 'in', available_quantity: 5, is_available: true, supports_notebooks: true },
+      ],
+    })
+    await click(byText('.cx-dialog button', /Retry GPU offerings/))
+    const options = [...document.querySelectorAll<HTMLSelectElement>('.cx-dialog select')[1].options].map((o) => o.textContent ?? '')
+    expect(options).toEqual(['No GPU (simulated record)', 'Mock L4 (mock · in) · 24 GB · ₹41/h'])
+  })
+
+  it('enables Open, Start and Stop accurately across notebook statuses', async () => {
+    notebooks = [
+      gpuNotebook({ id: 'g-run', name: 'RunNB', status: 'running' }),
+      gpuNotebook({ id: 'g-prov', name: 'ProvNB', status: 'provisioning', jupyter_url: null }),
+      gpuNotebook({ id: 'g-start', name: 'StartNB', status: 'starting', jupyter_url: null }),
+      gpuNotebook({ id: 'g-stop', name: 'StopNB', status: 'stopped', jupyter_url: null }),
+      gpuNotebook({ id: 'g-fail', name: 'FailNB', status: 'failed', jupyter_url: null }),
+    ]
+    handlers['GET /api/v1/notebooks/g-prov'] = () => jsonResponse(200, notebooks[1])
+    handlers['GET /api/v1/notebooks/g-start'] = () => jsonResponse(200, notebooks[2])
+    await render('/dashboard/app/developer')
+
+    const btn = (label: string) => document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!
+    expect(btn('Open RunNB in JupyterLab').disabled).toBe(false)
+    expect(btn('Start RunNB').disabled).toBe(true)
+    expect(btn('Stop RunNB').disabled).toBe(false)
+
+    expect(btn('Open ProvNB in JupyterLab').disabled).toBe(true)
+    expect(btn('Start ProvNB').disabled).toBe(true)
+    expect(btn('Stop ProvNB').disabled).toBe(true) // provisioning deployment cannot be stopped yet
+
+    expect(btn('Open StartNB in JupyterLab').disabled).toBe(true)
+    expect(btn('Start StartNB').disabled).toBe(true)
+    expect(btn('Stop StartNB').disabled).toBe(false) // running deployment starting JupyterLab can be stopped
+
+    expect(btn('Open StopNB in JupyterLab').disabled).toBe(true)
+    expect(btn('Start StopNB').disabled).toBe(false)
+    expect(btn('Stop StopNB').disabled).toBe(true)
+
+    expect(btn('Open FailNB in JupyterLab').disabled).toBe(true)
+    expect(btn('Start FailNB').disabled).toBe(true)
+    expect(btn('Stop FailNB').disabled).toBe(true)
+  })
+
+  it('maintains independent loading states for each notebook row', async () => {
+    notebooks = [
+      gpuNotebook({ id: 'g1', name: 'Alpha', status: 'running' }),
+      notebook({ id: 'n2', name: 'Beta', status: 'stopped' }),
+    ]
+    let resolveStop!: (r: Response) => void
+    let resolveStart!: (r: Response) => void
+    handlers['POST /api/v1/notebooks/g1/stop'] = () => new Promise<Response>((resolve) => { resolveStop = resolve })
+    handlers['POST /api/v1/notebooks/n2/start'] = () => new Promise<Response>((resolve) => { resolveStart = resolve })
+
+    await render('/dashboard/app/developer')
+    const stopAlpha = () => document.querySelector<HTMLButtonElement>('[aria-label="Stop Alpha"]')!
+    const startBeta = () => document.querySelector<HTMLButtonElement>('[aria-label="Start Beta (simulated)"]')!
+    const terminateAlpha = () => document.querySelector<HTMLButtonElement>('[aria-label="Terminate Alpha"]')!
+    const terminateBeta = () => document.querySelector<HTMLButtonElement>('[aria-label="Terminate Beta"]')!
+
+    await act(async () => { stopAlpha().click() })
+    await act(async () => { startBeta().click() })
+
+    expect(stopAlpha().textContent).toContain('Stopping…')
+    expect(stopAlpha().disabled).toBe(true)
+    expect(terminateAlpha().disabled).toBe(true)
+    expect(startBeta().textContent).toContain('Starting…')
+    expect(startBeta().disabled).toBe(true)
+    expect(terminateBeta().disabled).toBe(true)
+
+    // Resolving Alpha must not clear Beta's in-flight loading state.
+    await act(async () => {
+      resolveStop(jsonResponse(200, { success: true, message: 'ok', notebook: gpuNotebook({ id: 'g1', name: 'Alpha', status: 'stopped', jupyter_url: null }) }))
+    })
+    await flush()
+    expect(terminateAlpha().disabled).toBe(false)
+    expect(startBeta().textContent).toContain('Starting…')
+    expect(terminateBeta().disabled).toBe(true)
+
+    await act(async () => {
+      resolveStart(jsonResponse(200, { success: true, message: 'ok', notebook: notebook({ id: 'n2', name: 'Beta', status: 'running' }) }))
+    })
+    await flush()
+    expect(terminateBeta().disabled).toBe(false)
+  })
+
+  it('rotates a GPU notebook token with confirmation, loading states, one-time reveal, and storage safety', async () => {
+    const ROTATED_SECRET = 'ixnb_rotated_SECRET_TOKEN_12345'
+    notebooks = [
+      gpuNotebook({ id: 'g1', name: 'Alpha', status: 'running' }),
+      notebook({ id: 's1', name: 'SimRec', status: 'stopped' }),
+    ]
+    let resolveRotate!: (r: Response) => void
+    let rotateCalls = 0
+    handlers['POST /api/v1/notebooks/g1/token'] = () => {
+      rotateCalls += 1
+      return new Promise<Response>((resolve) => { resolveRotate = resolve })
+    }
+
+    await render('/dashboard/app/developer')
+    expect(document.querySelector('[aria-label="Rotate token for SimRec"]')).toBeNull()
+
+    const rotateBtn = () => document.querySelector<HTMLButtonElement>('[aria-label="Rotate token for Alpha"]')!
+    const openBtn = () => document.querySelector<HTMLButtonElement>('[aria-label="Open Alpha in JupyterLab"]')!
+    expect(rotateBtn().disabled).toBe(false)
+
+    await click(rotateBtn())
+    expect(text()).toContain('Rotate access token for “Alpha”?')
+    expect(text()).toContain('The previous token, any active JupyterLab proxy sessions, and any unused Open links stop working immediately.')
+
+    await act(async () => {
+      byText('.cx-dialog button', /^Rotate token$/).click()
+    })
+    expect(rotateCalls).toBe(1)
+    expect(byText('.cx-dialog button', /Working…/).disabled).toBe(true)
+    expect(rotateBtn().textContent).toContain('Rotating…')
+    expect(rotateBtn().disabled).toBe(true)
+    expect(openBtn().disabled).toBe(true)
+
+    await act(async () => {
+      resolveRotate(jsonResponse(200, { success: true, notebook_id: 'g1', access_token: ROTATED_SECRET }))
+    })
+    await flush()
+
+    expect(text()).toContain('New notebook access token')
+    expect(text()).toContain('Access token rotated for “Alpha”. The previous token and active proxy sessions were invalidated.')
+    expect(document.querySelector('[aria-label="New notebook access token"]')?.textContent).toBe(ROTATED_SECRET)
+    expect(byText('.cx-dialog button', /Copy token/)).toBeTruthy()
+
+    await click(byText('.cx-dialog button', /^Done$/))
+    expect(document.querySelector('[aria-label="New notebook access token"]')).toBeNull()
+    expect(text()).not.toContain(ROTATED_SECRET)
+    const stored = [localStorage, sessionStorage]
+      .flatMap((s) => Array.from({ length: s.length }, (_, i) => `${s.key(i)}=${s.getItem(s.key(i)!)}`))
+      .join('\n')
+    expect(stored).not.toContain(ROTATED_SECRET)
+  })
+
+  it('surfaces inline error feedback when token rotation fails without revealing a token', async () => {
+    notebooks = [gpuNotebook({ id: 'g1', name: 'Alpha', status: 'running' })]
+    handlers['POST /api/v1/notebooks/g1/token'] = () =>
+      jsonResponse(409, { detail: 'The notebook is terminated.' })
+
+    await render('/dashboard/app/developer')
+    await click(document.querySelector<HTMLButtonElement>('[aria-label="Rotate token for Alpha"]')!)
+    await click(byText('.cx-dialog button', /^Rotate token$/))
+
+    const alert = document.querySelector('.cx-dialog [role="alert"]')
+    expect(alert?.textContent).toContain('The notebook is terminated.')
+    expect(document.querySelector('[aria-label="New notebook access token"]')).toBeNull()
+
+    await click(byText('.cx-dialog button', /^Cancel$/))
+    expect(document.querySelector('.cx-dialog')).toBeNull()
   })
 })
 

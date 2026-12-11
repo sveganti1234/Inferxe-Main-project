@@ -219,7 +219,7 @@
   --brand: var(--cx-accent);
   --brand-hi: var(--cx-accent);
   --brand-hi2: var(--cx-accent-2);
-  --brand-lo: var(--cx-accent);
+  --brand-lo: #e8efe9;
   --brand-ink: var(--cx-accent-ink);
   --brand-soft: var(--cx-accent-soft);
   --brand-glow: var(--cx-accent-glow);
@@ -1587,7 +1587,7 @@
   --brand: var(--cx-accent);
   --brand-hi: var(--cx-accent);
   --brand-hi2: var(--cx-accent-2);
-  --brand-lo: var(--cx-accent-3);
+  --brand-lo: #123d2b;
   --brand-ink: var(--cx-accent-ink);
   --brand-soft: var(--cx-accent-soft);
   --brand-glow: var(--cx-accent-glow);
@@ -1890,3 +1890,53 @@
   background: var(--cx-surface-2) !important;
 }
 .adm-console .dash-shell.adm-console__pages .chip--lime { color: var(--cx-accent) !important; background: var(--cx-accent-soft) !important; }
+
+/* ==========================================================================
+   Active Deployments Rack (DashboardOverview.tsx), both themes.
+   ========================================================================== */
+.adm-console .dash-shell.adm-console__pages .dash-deploy-header {
+  border: 1px solid var(--cx-border) !important;
+  border-radius: 14px !important;
+  background: var(--cx-surface) !important;
+  color: var(--cx-text-3) !important;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.adm-console[data-cx-theme='light'] .dash-shell.adm-console__pages .dash-deploy-header {
+  background: rgba(255, 255, 255, 0.72) !important;
+}
+.adm-console .dash-shell.adm-console__pages .dash-deploy-row.glass {
+  border-radius: 16px !important;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+.adm-console .dash-shell.adm-console__pages .dash-deploy-row.glass:hover {
+  background: var(--cx-surface-hover) !important;
+  border-color: var(--cx-border-2) !important;
+  transform: translateY(-1px);
+}
+.adm-console[data-cx-theme='light'] .dash-shell.adm-console__pages .dash-deploy-row.glass:hover {
+  background: rgba(255, 255, 255, 0.92) !important;
+  border-color: var(--cx-border) !important;
+}
+.adm-console .dash-shell.adm-console__pages .dash-deploy-gpu-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 11px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--cx-border-2) !important;
+  background: var(--cx-surface-2) !important;
+  color: var(--cx-text) !important;
+  font-family: var(--cx-font-mono, var(--font-mono));
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.adm-console[data-cx-theme='light'] .dash-shell.adm-console__pages .dash-deploy-gpu-badge {
+  border-color: var(--cx-border) !important;
+  background: rgba(16, 44, 30, 0.06) !important;
+  color: var(--cx-text) !important;
+}

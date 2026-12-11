@@ -9,7 +9,7 @@
  * The page never shows connection commands, raw Jupyter URLs or access tokens (the data adapter drops
  * them) and labels anything simulated as such.
  */
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ExternalLink, FlaskConical, KeyRound, Play, Plus, RefreshCw, Square, SquareTerminal, Trash2 } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import {
@@ -21,6 +21,7 @@ import {
   listSshKeys,
   openNotebook,
   removeSshKey,
+  rotateNotebookToken,
   runNotebookAction,
   validateSshPublicKey,
   type NotebookAction,
@@ -29,13 +30,13 @@ import {
 } from '../data/developer'
 import { CustomerApiError } from '../data/http'
 import { formatDate, formatRelativeTime } from '../data/selectors'
-import { fetchGpuOfferings, type GpuOffering } from '../data/serviceClients'
+import { fetchGpuOfferings, isNotebookCapableOffering, type GpuOffering } from '../data/serviceClients'
 import { useAsyncResource, type AsyncResource } from '../data/useAsyncResource'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
 import { AvailabilityBadge } from '../ui/AvailabilityBadge'
-import { Field, InlineStatus, Select, TextArea, TextInput } from '../ui/controls'
+import { CopyButton, Field, InlineStatus, Select, TextArea, TextInput } from '../ui/controls'
 import { ConfirmDialog, Dialog } from '../ui/Dialog'
 import { Button, Card, CardHeader, DataTable, Notice, PageHeader, StatusPill, type Column, type PillTone } from '../ui/primitives'
 import { EmptyState, ErrorState, LoadingBlock } from '../ui/states'
@@ -227,6 +228,10 @@ function SshKeysCard({ keys, onChanged }: { keys: AsyncResource<SshKeyView[]>; o
 
 /* ───────────────────────── Notebooks (simulated) ───────────────────────── */
 
+function offeringOptionValue(offering: GpuOffering): string {
+  return `${offering.provider_id}:${offering.gpu_id}:${offering.region}`
+}
+
 function NotebooksCard({
   notebooks,
   sshKeys,
@@ -239,67 +244,153 @@ function NotebooksCard({
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState('')
   const [sshKeyId, setSshKeyId] = useState('')
-  const [gpuId, setGpuId] = useState('') // '' = simulated record
+  const [selectedOfferingKey, setSelectedOfferingKey] = useState('') // '' = simulated record
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey)
+  const attemptedSubmitRef = useRef(false)
   const [offerings, setOfferings] = useState<GpuOffering[]>([])
-  const [opening, setOpening] = useState<string | null>(null)
+  const [offeringsLoading, setOfferingsLoading] = useState(false)
+  const [offeringsError, setOfferingsError] = useState<string | null>(null)
+  const [offeringsReloadNonce, setOfferingsReloadNonce] = useState(0)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
-  const [busy, setBusy] = useState<{ id: string; action: NotebookAction } | null>(null)
+  const [rowBusy, setRowBusy] = useState<Record<string, NotebookAction | 'open' | 'rotate'>>({})
   const [rowMessage, setRowMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
   const [terminateTarget, setTerminateTarget] = useState<NotebookView | null>(null)
   const [terminateError, setTerminateError] = useState<string | null>(null)
+  const [rotateTarget, setRotateTarget] = useState<NotebookView | null>(null)
+  const [rotateError, setRotateError] = useState<string | null>(null)
+  const [revealedToken, setRevealedToken] = useState<{ notebookName: string; accessToken: string } | null>(null)
 
   const list = notebooks.state.data ?? []
   const loadError = notebooks.state.status === 'error' ? notebooks.state.error : null
   const keyName = (id: string | null) => (id === null ? 'None' : (sshKeys.find((k) => k.id === id)?.name ?? 'Deleted key'))
 
+  // Poll every 10s while any GPU notebook is provisioning or starting; stop once none are launching.
+  const hasLaunchingGpu = list.some((n) => n.gpuBacked && n.status === 'starting')
+  const refreshNotebooks = notebooks.refresh
+  useEffect(() => {
+    if (!hasLaunchingGpu || loadError?.kind === 'unauthenticated') return
+    const timer = window.setInterval(() => {
+      refreshNotebooks()
+    }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [hasLaunchingGpu, loadError?.kind, refreshNotebooks])
+
+  const selectedOffering = offerings.find((o) => offeringOptionValue(o) === selectedOfferingKey) ?? null
+
   useEffect(() => {
     if (!createOpen) return
     const controller = new AbortController()
+    setOfferingsLoading(true)
+    setOfferingsError(null)
     fetchGpuOfferings(controller.signal)
-      .then((list) => setOfferings(list.filter((o) => o.is_available)))
-      .catch(() => setOfferings([])) // GPU choice is optional; simulated records still work
+      .then((all) => {
+        if (controller.signal.aborted) return
+        const supported = all.filter(isNotebookCapableOffering)
+        setOfferings(supported)
+        setSelectedOfferingKey((current) =>
+          current && !supported.some((o) => offeringOptionValue(o) === current) ? '' : current,
+        )
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || (err as { name?: string })?.name === 'AbortError') return
+        setOfferings([])
+        setSelectedOfferingKey('')
+        setOfferingsError(errorMessage(err, 'GPU offerings could not be loaded. You can retry or create a simulated record.'))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setOfferingsLoading(false)
+      })
     return () => controller.abort()
-  }, [createOpen])
+  }, [createOpen, offeringsReloadNonce])
+
+  const setBusyFor = useCallback((id: string, op: NotebookAction | 'open' | 'rotate' | null) => {
+    setRowBusy((prev) => {
+      if (op === null) {
+        if (!(id in prev)) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      }
+      return { ...prev, [id]: op }
+    })
+  }, [])
+
+  // Rotate the idempotency key when inputs change after an earlier failed attempt so a modified
+  // launch configuration never returns the previous attempt's notebook record.
+  const resetKeyAfterEdit = () => {
+    if (attemptedSubmitRef.current) {
+      attemptedSubmitRef.current = false
+      setIdempotencyKey(newIdempotencyKey())
+    }
+  }
 
   const openCreate = () => {
     setName('')
     setSshKeyId('')
-    setGpuId('')
-    setIdempotencyKey(newIdempotencyKey()) // one key per dialog: a retried submit never launches a second GPU
+    setSelectedOfferingKey('')
+    attemptedSubmitRef.current = false
+    setIdempotencyKey(newIdempotencyKey()) // one key per launch attempt: a network/5xx retry never launches a second GPU
     setCreateError(null)
     setCreateOpen(true)
   }
 
   const submitCreate = async (e: FormEvent) => {
     e.preventDefault()
+    if (creating) return
     if (!name.trim()) return setCreateError('Give the notebook a name.')
     setCreating(true)
     setCreateError(null)
+    attemptedSubmitRef.current = true
+    const keyForAttempt = idempotencyKey
     try {
-      await createNotebook(name, sshKeyId || null, gpuId ? { gpuId, idempotencyKey } : undefined)
+      const created = await createNotebook(
+        name,
+        sshKeyId || null,
+        selectedOffering
+          ? {
+              gpuId: selectedOffering.gpu_id,
+              providerId: selectedOffering.provider_id,
+              region: selectedOffering.region,
+              idempotencyKey: keyForAttempt,
+            }
+          : undefined,
+      )
+      attemptedSubmitRef.current = false
+      setIdempotencyKey(newIdempotencyKey())
+      if (created.status === 'failed') {
+        setCreateError('The GPU notebook failed to launch. Try again.')
+        notebooks.refresh()
+        return
+      }
       setCreateOpen(false)
       setRowMessage(
-        gpuId
+        selectedOffering
           ? { tone: 'success', text: 'GPU notebook launching. JupyterLab starts with the instance; Open becomes available once it is ready.' }
           : { tone: 'success', text: 'Simulated notebook record created. No GPU or Jupyter server was provisioned.' },
       )
       notebooks.refresh()
       onChanged()
     } catch (err) {
-      setCreateError(errorMessage(err, gpuId ? 'The GPU notebook could not be launched.' : 'The notebook record could not be created.'))
+      // Rotate the key on 4xx refusals (invalid request, spent/ended key) so the next submit starts fresh;
+      // keep the same key on 5xx/network errors so retrying attaches to any in-flight GPU launch.
+      if (err instanceof CustomerApiError && err.status !== null && err.status < 500) {
+        attemptedSubmitRef.current = false
+        setIdempotencyKey(newIdempotencyKey())
+      }
+      setCreateError(errorMessage(err, selectedOffering ? 'The GPU notebook could not be launched.' : 'The notebook record could not be created.'))
     } finally {
       setCreating(false)
     }
   }
 
   const open = async (notebook: NotebookView) => {
+    if (rowBusy[notebook.id]) return
     setRowMessage(null)
     // Open the tab inside the click so pop-up blockers allow it, then point it at the single-use link.
     const tab = window.open('', '_blank')
     if (tab) tab.opener = null
-    setOpening(notebook.id)
+    setBusyFor(notebook.id, 'open')
     try {
       const url = await openNotebook(notebook.id)
       if (tab) tab.location.href = url
@@ -309,16 +400,17 @@ function NotebooksCard({
       setRowMessage({ tone: 'error', text: errorMessage(err, 'The notebook could not be opened.') })
       notebooks.refresh()
     } finally {
-      setOpening(null)
+      setBusyFor(notebook.id, null)
     }
   }
 
   const act = async (action: NotebookAction, notebook: NotebookView) => {
-    setBusy({ id: notebook.id, action })
+    if (rowBusy[notebook.id]) return
+    setBusyFor(notebook.id, action)
     setRowMessage(null)
     try {
       await runNotebookAction(action, notebook.id)
-      setTerminateTarget(null)
+      setTerminateTarget((current) => (current?.id === notebook.id ? null : current))
       setRowMessage({
         tone: 'success',
         text: notebook.gpuBacked
@@ -338,7 +430,31 @@ function NotebooksCard({
       if (action === 'terminate') setTerminateError(message)
       else setRowMessage({ tone: 'error', text: message })
     } finally {
-      setBusy(null)
+      setBusyFor(notebook.id, null)
+    }
+  }
+
+  const rotateToken = async (notebook: NotebookView) => {
+    if (rowBusy[notebook.id]) return
+    setBusyFor(notebook.id, 'rotate')
+    setRotateError(null)
+    setRowMessage(null)
+    try {
+      const accessToken = await rotateNotebookToken(notebook.id)
+      setRotateTarget((current) => (current?.id === notebook.id ? null : current))
+      setRevealedToken({ notebookName: notebook.name, accessToken })
+      setRowMessage({
+        tone: 'success',
+        text: `Access token rotated for “${notebook.name}”. The previous token and active proxy sessions were invalidated.`,
+      })
+      notebooks.refresh()
+    } catch (err) {
+      setRotateError(errorMessage(err, 'The notebook access token could not be rotated.'))
+      if (err instanceof CustomerApiError && (err.status === 404 || err.status === 409)) {
+        notebooks.refresh()
+      }
+    } finally {
+      setBusyFor(notebook.id, null)
     }
   }
 
@@ -358,29 +474,47 @@ function NotebooksCard({
       header: <span className="cx-sr-only">Actions</span>,
       numeric: true,
       render: (n) => {
-        const working = busy?.id === n.id
+        const rowOp = rowBusy[n.id]
+        const working = Boolean(rowOp)
         const suffix = n.gpuBacked ? '' : ' (simulated)'
+        const canOpen = n.gpuBacked && n.status === 'running'
+        const canRotateToken = n.gpuBacked && n.status !== 'terminated'
+        const canStart = n.status === 'stopped' || (!n.gpuBacked && n.status === 'failed')
+        const canStop = n.status === 'running' || (n.status === 'starting' && !n.isProvisioning)
+        const canTerminate = n.status !== 'terminated'
         return (
           <div className="cx-row-actions">
             {n.gpuBacked ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void open(n)}
-                disabled={working || opening === n.id || n.status !== 'running'}
-                aria-label={`Open ${n.name} in JupyterLab`}
-                title={n.status === 'running' ? 'Open JupyterLab in a new tab' : 'Available once JupyterLab is ready'}
-              >
-                <ExternalLink size={14} /> {opening === n.id ? 'Opening…' : 'Open'}
-              </Button>
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void open(n)}
+                  disabled={working || !canOpen}
+                  aria-label={`Open ${n.name} in JupyterLab`}
+                  title={canOpen ? 'Open JupyterLab in a new tab' : 'Available once JupyterLab is ready'}
+                >
+                  <ExternalLink size={14} /> {rowOp === 'open' ? 'Opening…' : 'Open'}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => { setRotateError(null); setRotateTarget(n) }}
+                  disabled={working || !canRotateToken}
+                  aria-label={`Rotate token for ${n.name}`}
+                  title="Issue a new access token and invalidate the previous one"
+                >
+                  <KeyRound size={14} /> {rowOp === 'rotate' ? 'Rotating…' : 'Rotate token'}
+                </Button>
+              </>
             ) : null}
-            <Button variant="ghost" size="sm" onClick={() => void act('start', n)} disabled={working || n.status === 'running' || n.status === 'starting'} aria-label={`Start ${n.name}${suffix}`}>
-              <Play size={14} /> Start
+            <Button variant="ghost" size="sm" onClick={() => void act('start', n)} disabled={working || !canStart} aria-label={`Start ${n.name}${suffix}`}>
+              <Play size={14} /> {rowOp === 'start' ? 'Starting…' : 'Start'}
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => void act('stop', n)} disabled={working || n.status === 'stopped'} aria-label={`Stop ${n.name}${suffix}`}>
-              <Square size={13} /> Stop
+            <Button variant="ghost" size="sm" onClick={() => void act('stop', n)} disabled={working || !canStop} aria-label={`Stop ${n.name}${suffix}`}>
+              <Square size={13} /> {rowOp === 'stop' ? 'Stopping…' : 'Stop'}
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => { setTerminateError(null); setTerminateTarget(n) }} disabled={working} aria-label={`Terminate ${n.name}`}>
+            <Button variant="ghost" size="sm" onClick={() => { setTerminateError(null); setTerminateTarget(n) }} disabled={working || !canTerminate} aria-label={`Terminate ${n.name}`}>
               <Trash2 size={14} />
             </Button>
           </div>
@@ -388,6 +522,14 @@ function NotebooksCard({
       },
     },
   ]
+
+  const gpuFieldHint = offeringsLoading
+    ? 'Loading notebook-capable GPU offerings…'
+    : offerings.length === 0 && !offeringsError
+      ? 'No notebook-capable GPU offerings are currently available. You can still create a simulated record.'
+      : 'Without a GPU the notebook is a simulated record. The server picks a provider that supports notebooks.'
+  const terminatingBusy = terminateTarget !== null && rowBusy[terminateTarget.id] === 'terminate'
+  const rotatingBusy = rotateTarget !== null && rowBusy[rotateTarget.id] === 'rotate'
 
   return (
     <>
@@ -440,7 +582,7 @@ function NotebooksCard({
         open={createOpen}
         title="New notebook"
         description={
-          gpuId
+          selectedOffering
             ? 'This launches a GPU instance running JupyterLab. The GPU is billed while it runs; stop or terminate it when you are done.'
             : 'This adds a simulated record to your account. No GPU, Jupyter server or SSH server is provisioned.'
         }
@@ -450,15 +592,35 @@ function NotebooksCard({
         <form className="cx-form" onSubmit={submitCreate} noValidate>
           <Field label="Notebook name" hint={`Up to ${NOTEBOOK_NAME_MAX} characters.`}>
             {({ inputId, describedBy }) => (
-              <TextInput id={inputId} value={name} onChange={(e) => setName(e.target.value)} maxLength={NOTEBOOK_NAME_MAX} autoComplete="off" aria-describedby={describedBy} data-autofocus placeholder="Fine-tuning scratchpad" />
+              <TextInput
+                id={inputId}
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  resetKeyAfterEdit()
+                }}
+                maxLength={NOTEBOOK_NAME_MAX}
+                autoComplete="off"
+                aria-describedby={describedBy}
+                data-autofocus
+                placeholder="Fine-tuning scratchpad"
+              />
             )}
           </Field>
           <Field
             label="SSH key (optional)"
-            hint={gpuId ? 'Installed on the GPU instance for SSH access.' : 'Stored on the record. It has no effect while the runtime is simulated.'}
+            hint={selectedOffering ? 'Installed on the GPU instance for SSH access.' : 'Stored on the record. It has no effect while the runtime is simulated.'}
           >
             {({ inputId, describedBy }) => (
-              <Select id={inputId} value={sshKeyId} onChange={(e) => setSshKeyId(e.target.value)} aria-describedby={describedBy}>
+              <Select
+                id={inputId}
+                value={sshKeyId}
+                onChange={(e) => {
+                  setSshKeyId(e.target.value)
+                  resetKeyAfterEdit()
+                }}
+                aria-describedby={describedBy}
+              >
                 <option value="">None</option>
                 {sshKeys.map((k) => (
                   <option key={k.id} value={k.id}>{k.name}</option>
@@ -466,26 +628,86 @@ function NotebooksCard({
               </Select>
             )}
           </Field>
-          <Field label="GPU" hint="Without a GPU the notebook is a simulated record. The server picks a provider that supports notebooks.">
-            {({ inputId, describedBy }) => (
-              <Select id={inputId} value={gpuId} onChange={(e) => setGpuId(e.target.value)} aria-describedby={describedBy}>
+          <Field label="GPU" hint={gpuFieldHint} error={offeringsError}>
+            {({ inputId, describedBy, invalid }) => (
+              <Select
+                id={inputId}
+                value={selectedOfferingKey}
+                onChange={(e) => {
+                  setSelectedOfferingKey(e.target.value)
+                  resetKeyAfterEdit()
+                }}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+                aria-busy={offeringsLoading}
+              >
                 <option value="">No GPU (simulated record)</option>
+                {offeringsLoading ? (
+                  <option value="" disabled>Loading GPU offerings…</option>
+                ) : null}
                 {offerings.map((o) => (
-                  <option key={`${o.provider_id}:${o.gpu_id}`} value={o.gpu_id}>
-                    {`${o.name} · ${o.vram_gb} GB · ₹${o.hourly_price_inr}/h`}
+                  <option key={offeringOptionValue(o)} value={offeringOptionValue(o)}>
+                    {`${o.name} (${o.provider_id} · ${o.region}) · ${o.vram_gb} GB · ₹${o.hourly_price_inr}/h`}
                   </option>
                 ))}
               </Select>
             )}
           </Field>
+          {offeringsError ? (
+            <div className="cx-form__actions cx-form__actions--start">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setOfferingsReloadNonce((n) => n + 1)}
+                disabled={offeringsLoading || creating}
+              >
+                {offeringsLoading ? 'Retrying…' : 'Retry GPU offerings'}
+              </Button>
+            </div>
+          ) : null}
           {createError ? <p className="cx-form-error" role="alert">{createError}</p> : null}
           <div className="cx-dialog__foot cx-dialog__foot--inline">
             <Button variant="ghost" onClick={() => setCreateOpen(false)} disabled={creating}>Cancel</Button>
             <Button variant="primary" type="submit" disabled={creating}>
-              {creating ? (gpuId ? 'Launching…' : 'Creating…') : gpuId ? 'Launch notebook' : 'Create record'}
+              {creating ? (selectedOffering ? 'Launching…' : 'Creating…') : selectedOffering ? 'Launch notebook' : 'Create record'}
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      <ConfirmDialog
+        open={rotateTarget !== null}
+        title={`Rotate access token for “${rotateTarget?.name ?? ''}”?`}
+        description="The previous token, any active JupyterLab proxy sessions, and any unused Open links stop working immediately."
+        confirmLabel="Rotate token"
+        busy={rotatingBusy}
+        error={rotateError}
+        danger={false}
+        onConfirm={() => rotateTarget && void rotateToken(rotateTarget)}
+        onCancel={() => { if (!rotatingBusy) { setRotateError(null); setRotateTarget(null) } }}
+      />
+
+      <Dialog
+        open={revealedToken !== null}
+        title="New notebook access token"
+        description="Shown once. Copy this token now if you use direct token sign-in; Inferxe does not store or display it again. Your previous token and active sessions stopped working immediately."
+        onClose={() => setRevealedToken(null)}
+        footer={<Button variant="primary" onClick={() => setRevealedToken(null)}>Done</Button>}
+      >
+        {revealedToken ? (
+          <div className="cx-stack">
+            <div className="cx-secret">
+              <code className="cx-secret__value" aria-label="New notebook access token">
+                {revealedToken.accessToken}
+              </code>
+              <CopyButton text={revealedToken.accessToken} label="Copy token" />
+            </div>
+            <p className="cx-muted cx-small">
+              <strong>{revealedToken.notebookName}</strong>
+            </p>
+          </div>
+        ) : null}
       </Dialog>
 
       <ConfirmDialog
@@ -497,10 +719,10 @@ function NotebooksCard({
             : 'The simulated notebook is marked as terminated and removed from this list. No real infrastructure is affected.'
         }
         confirmLabel="Terminate"
-        busy={busy?.action === 'terminate'}
+        busy={terminatingBusy}
         error={terminateError}
         onConfirm={() => terminateTarget && void act('terminate', terminateTarget)}
-        onCancel={() => setTerminateTarget(null)}
+        onCancel={() => { if (!terminatingBusy) setTerminateTarget(null) }}
       />
     </>
   )

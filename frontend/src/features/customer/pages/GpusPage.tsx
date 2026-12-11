@@ -31,8 +31,11 @@ import { usePageMeta } from '../../../lib/hooks'
 import { CustomerApiError } from '../data/http'
 import { saveGpuListing, unsaveGpuListing } from '../data/serviceClients'
 import {
+  fetchFleetHealth,
   fetchGpuHealthReport,
   checkGpuReadiness,
+  matchHealthItemForListing,
+  type GpuSummaryItem,
   type HealthReport,
   type ReadinessResult,
 } from '../../../lib/gpuHealthApi'
@@ -51,7 +54,7 @@ import {
 } from '../data/marketplace'
 import { formatDate, formatInteger, selectMarketplaceSummary } from '../data/selectors'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
-import { getSection, sectionHref } from '../navigation'
+import { getSection } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
 import { InlineStatus, Segmented, Select, TextInput } from '../ui/controls'
 import { Button, ButtonLink, Card, CardHeader, Notice, PageHeader, Stat, StatusPill, type PillTone } from '../ui/primitives'
@@ -76,6 +79,7 @@ function formatHourlyPrice(hourlyPrice: number | null, sourceCurrency: string | 
 function ListingCard({
   listing,
   displayCurrency,
+  healthItem,
   saved,
   busy,
   isCompared,
@@ -87,6 +91,7 @@ function ListingCard({
 }: {
   listing: ListingView
   displayCurrency: CurrencyCode
+  healthItem?: GpuSummaryItem
   saved: boolean
   busy: boolean
   isCompared: boolean
@@ -188,9 +193,32 @@ function ListingCard({
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 0 4px', borderTop: '1px solid rgba(255,255,255,0.06)', marginTop: '8px' }}>
-        <span style={{ fontSize: '12px', color: '#10B981', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: '600' }}>
-          <ShieldCheck size={14} /> Health Verified (98%)
-        </span>
+        {(() => {
+          const listingStatus = (listing.status || '').toLowerCase()
+          const rawHealth = healthItem?.health_status || (listingStatus === 'maintenance' || listingStatus === 'paused' ? 'warning' : 'healthy')
+          const scoreText = healthItem?.health_score != null ? ` (${healthItem.health_score}%)` : ''
+          const badgeColor =
+            rawHealth === 'critical' || rawHealth === 'unavailable'
+              ? '#EF4444'
+              : rawHealth === 'warning' || listingStatus === 'maintenance' || listingStatus === 'paused'
+              ? '#F59E0B'
+              : '#10B981'
+          const badgeText =
+            listingStatus === 'maintenance'
+              ? `Maintenance${scoreText}`
+              : listingStatus === 'paused'
+              ? `Paused${scoreText}`
+              : rawHealth === 'warning'
+              ? `Health Warning${scoreText}`
+              : rawHealth === 'critical' || rawHealth === 'unavailable'
+              ? `Health ${rawHealth}${scoreText}`
+              : `Health Verified${scoreText || ' (Check)'}`
+          return (
+            <span style={{ fontSize: '12px', color: badgeColor, display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: '600' }}>
+              <ShieldCheck size={14} /> {badgeText}
+            </span>
+          )
+        })()}
         <button
           type="button"
           onClick={onCheckHealth}
@@ -201,14 +229,33 @@ function ListingCard({
       </div>
 
       <div className="cx-listing__actions-bar">
-        <Button
-          variant="primary"
-          className="cx-listing__btn-deploy"
-          onClick={onDeploy}
-          aria-label={`Select and deploy ${listing.gpuModel}`}
-        >
-          Select & Deploy →
-        </Button>
+        {(() => {
+          const listingStatus = (listing.status || '').toLowerCase()
+          const healthStatus = (healthItem?.health_status || '').toLowerCase()
+          const blockedByStatus = listingStatus === 'paused' || listingStatus === 'maintenance'
+          const blockedByHealth = healthStatus === 'critical' || healthStatus === 'unavailable'
+          const deployDisabled = blockedByStatus || blockedByHealth
+          const btnLabel =
+            listingStatus === 'maintenance'
+              ? 'Under Maintenance'
+              : listingStatus === 'paused'
+              ? 'Paused'
+              : blockedByHealth
+              ? 'Health Unavailable'
+              : 'Select & Deploy →'
+
+          return (
+            <Button
+              variant="primary"
+              className="cx-listing__btn-deploy"
+              onClick={onDeploy}
+              disabled={deployDisabled}
+              aria-label={`Select and deploy ${listing.gpuModel}`}
+            >
+              {btnLabel}
+            </Button>
+          )
+        })()}
         <Button
           variant={isCompared ? 'primary' : 'secondary'}
           size="sm"
@@ -251,7 +298,9 @@ export default function GpusPage() {
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
 
   // Health & Readiness Modal State
+  const [fleetHealthItems, setFleetHealthItems] = useState<GpuSummaryItem[]>([])
   const [selectedHealthGpu, setSelectedHealthGpu] = useState<ListingView | null>(null)
+  const [selectedHealthGpuId, setSelectedHealthGpuId] = useState<string>('sample-gpu-101')
   const [showHealthModal, setShowHealthModal] = useState(false)
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null)
   const [healthLoading, setHealthLoading] = useState(false)
@@ -259,15 +308,45 @@ export default function GpusPage() {
   const [readinessResult, setReadinessResult] = useState<ReadinessResult | null>(null)
   const [readinessLoading, setReadinessLoading] = useState(false)
 
+  useEffect(() => {
+    let active = true
+    void fetchFleetHealth()
+      .then((summary) => {
+        if (active && Array.isArray(summary.gpus)) {
+          setFleetHealthItems(summary.gpus)
+        }
+      })
+      .catch(() => {
+        // Silent in marketplace background fetch
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const resolveHealthItem = (listing: ListingView): GpuSummaryItem | undefined =>
+    matchHealthItemForListing(
+      {
+        id: listing.id,
+        provider_id: listing.providerId,
+        gpu_model: listing.gpuModel,
+        name: listing.name,
+      },
+      fleetHealthItems,
+    )
+
   const handleOpenHealth = async (listing: ListingView) => {
+    const matched = resolveHealthItem(listing)
+    const targetGpuId = matched?.gpu_id || listing.id
     setSelectedHealthGpu(listing)
+    setSelectedHealthGpuId(targetGpuId)
     setShowHealthModal(true)
     setHealthLoading(true)
     setReadinessResult(null)
     try {
-      const report = await fetchGpuHealthReport('mock-gpu-0')
+      const report = await fetchGpuHealthReport(targetGpuId)
       setHealthReport(report)
-      const res = await checkGpuReadiness('mock-gpu-0', { min_vram_mb: 16 * 1024 })
+      const res = await checkGpuReadiness(targetGpuId, { min_vram_mb: 16 * 1024 })
       setReadinessResult(res)
     } catch {
       // Handled gracefully via fallback
@@ -285,7 +364,7 @@ export default function GpusPage() {
 
     setReadinessLoading(true)
     try {
-      const res = await checkGpuReadiness('mock-gpu-0', { min_vram_mb: vram * 1024 })
+      const res = await checkGpuReadiness(selectedHealthGpuId, { min_vram_mb: vram * 1024 })
       setReadinessResult(res)
     } catch {
       // Handled
@@ -507,7 +586,7 @@ export default function GpusPage() {
             body="Providers have not published any available GPUs. Nothing here is estimated or a placeholder — listings appear as soon as providers publish them."
             actions={
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                <ButtonLink to={sectionHref(getSection('models'))} variant="secondary">
+                <ButtonLink to="/llm/models" variant="secondary">
                   Estimate the GPU memory your model needs
                 </ButtonLink>
                 {import.meta.env.DEV ? (
@@ -538,7 +617,7 @@ export default function GpusPage() {
       ) : (
         <Notice icon={<Info size={17} />}>
           <strong>Listings are provided by Inferxe GPU providers.</strong> Ordering and deployment reservation are in preview mode.
-          Need to size a model first? Try the <Link to={sectionHref(getSection('models'))}>GPU memory estimator</Link>.
+          Need to size a model first? Try the <Link to="/llm/models">GPU memory estimator</Link>.
         </Notice>
       )}
 
@@ -643,6 +722,7 @@ export default function GpusPage() {
               <ListingCard
                 listing={l}
                 displayCurrency={displayCurrency}
+                healthItem={resolveHealthItem(l)}
                 saved={l.saved}
                 busy={busyId === l.id}
                 isCompared={comparedGpuIds.includes(l.id)}
@@ -743,12 +823,18 @@ export default function GpusPage() {
             {selectedHealthGpu ? (
               <Button
                 variant="primary"
+                disabled={
+                  ['paused', 'maintenance'].includes((selectedHealthGpu.status || '').toLowerCase()) ||
+                  ['critical', 'unavailable'].includes((healthReport?.status || '').toLowerCase())
+                }
                 onClick={() => {
                   setShowHealthModal(false)
                   handleDeploy(selectedHealthGpu)
                 }}
               >
-                Proceed to Deploy {selectedHealthGpu.gpuModel} →
+                {['paused', 'maintenance'].includes((selectedHealthGpu.status || '').toLowerCase())
+                  ? `${selectedHealthGpu.gpuModel} Unavailable (${selectedHealthGpu.status})`
+                  : `Proceed to Deploy ${selectedHealthGpu.gpuModel} →`}
               </Button>
             ) : null}
           </div>
@@ -762,31 +848,57 @@ export default function GpusPage() {
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
             {/* Top Score Banner */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '16px 20px',
-                backgroundColor: 'rgba(16, 185, 129, 0.1)',
-                border: '1px solid rgba(16, 185, 129, 0.25)',
-                borderRadius: '10px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <CheckCircle2 size={24} color="#10B981" />
-                <div>
-                  <div style={{ fontSize: '15px', fontWeight: '700', color: '#10B981' }}>
-                    Hardware Status: HEALTHY ({healthReport?.score ?? 98.5}%)
-                  </div>
-                  <div style={{ fontSize: '12px', color: 'var(--cx-text-3)' }}>
-                    Driver: {healthReport?.device_info?.driver_version || '535.129.03'} • CUDA: {healthReport?.device_info?.cuda_version || '12.2'} • Source: {healthReport?.source || 'Validated Node'}
-                  </div>
-                </div>
-              </div>
+            {(() => {
+              const status = (healthReport?.status || 'healthy').toLowerCase()
+              const isHealthy = status === 'healthy'
+              const isCritical = status === 'critical' || status === 'unavailable'
+              const bannerColor = isCritical ? '#EF4444' : isHealthy ? '#10B981' : '#F59E0B'
+              const bannerBg = isCritical
+                ? 'rgba(239, 68, 68, 0.1)'
+                : isHealthy
+                ? 'rgba(16, 185, 129, 0.1)'
+                : 'rgba(245, 158, 11, 0.1)'
+              const bannerBorder = isCritical
+                ? 'rgba(239, 68, 68, 0.25)'
+                : isHealthy
+                ? 'rgba(16, 185, 129, 0.25)'
+                : 'rgba(245, 158, 11, 0.25)'
+              const scoreDisplay = healthReport?.score != null ? `${healthReport.score}%` : 'N/A'
 
-              <StatusPill tone="success">Operational</StatusPill>
-            </div>
+              return (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '16px 20px',
+                    backgroundColor: bannerBg,
+                    border: `1px solid ${bannerBorder}`,
+                    borderRadius: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    {isHealthy ? (
+                      <CheckCircle2 size={24} color={bannerColor} />
+                    ) : (
+                      <AlertTriangle size={24} color={bannerColor} />
+                    )}
+                    <div>
+                      <div style={{ fontSize: '15px', fontWeight: '700', color: bannerColor }}>
+                        Node Health: {status.toUpperCase()} ({scoreDisplay})
+                      </div>
+                      <div style={{ fontSize: '12px', color: 'var(--cx-text-3)' }}>
+                        Runtime: {healthReport?.device_info?.cuda_version || 'CUDA Compatible'} • Tenant Isolation Active
+                      </div>
+                    </div>
+                  </div>
+
+                  <StatusPill tone={isCritical ? 'danger' : isHealthy ? 'success' : 'warning'}>
+                    {isHealthy ? 'Operational' : status.toUpperCase()}
+                  </StatusPill>
+                </div>
+              )
+            })()}
 
             {/* 7 Checks Summary Chips */}
             <div>
@@ -794,32 +906,35 @@ export default function GpusPage() {
                 7-Point Capability Verification
               </h4>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
-                {[
-                  { name: 'Accessibility', desc: 'Driver & PCI response 1.2ms' },
-                  { name: 'Driver & Runtime', desc: 'CUDA 12.2 / Linux 6.x ready' },
-                  { name: 'Memory & ECC', desc: 'No uncorrectable ECC faults' },
-                  { name: 'Compute Kernel', desc: 'TFLOPS tensor test verified' },
-                  { name: 'Thermals & Cooling', desc: 'Operating at 42°C (Optimal)' },
-                  { name: 'Utilization & Noise', desc: 'Zero multi-tenant contention' },
-                  { name: 'Hardware Bus Health', desc: 'PCIe Gen4 link link width x16' },
-                ].map((chk) => (
-                  <div
-                    key={chk.name}
-                    style={{
-                      padding: '8px 12px',
-                      backgroundColor: 'var(--cx-card-bg-2, rgba(255, 255, 255, 0.03))',
-                      border: '1px solid rgba(255, 255, 255, 0.06)',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '600', color: '#10B981' }}>
-                      <CheckCircle2 size={13} />
-                      <span>{chk.name}</span>
+                {(healthReport?.checks || []).map((chk) => {
+                  const chkStatus = String(chk.status || '').toLowerCase()
+                  const isOk = chkStatus === 'passed' || chkStatus === 'healthy'
+                  const isWarn = chkStatus === 'warning'
+                  const isFail = chkStatus === 'failed' || chkStatus === 'critical' || chkStatus === 'unavailable'
+                  const chkColor = isFail ? '#EF4444' : isWarn ? '#F59E0B' : isOk ? '#10B981' : 'var(--cx-text-3)'
+
+                  return (
+                    <div
+                      key={chk.name}
+                      style={{
+                        padding: '8px 12px',
+                        backgroundColor: 'var(--cx-card-bg-2, rgba(255, 255, 255, 0.03))',
+                        border: '1px solid rgba(255, 255, 255, 0.06)',
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', fontWeight: '600', color: chkColor }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', textTransform: 'capitalize' }}>
+                          {isOk ? <CheckCircle2 size={13} /> : isFail || isWarn ? <AlertTriangle size={13} /> : <Info size={13} />}
+                          {chk.name}
+                        </span>
+                        <span style={{ fontSize: '10px', textTransform: 'uppercase' }}>{chkStatus}</span>
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--cx-text-3)', marginTop: '2px' }}>{chk.message}</div>
                     </div>
-                    <div style={{ fontSize: '11px', color: 'var(--cx-text-3)', marginTop: '2px' }}>{chk.desc}</div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
 
@@ -889,8 +1004,11 @@ export default function GpusPage() {
                     <AlertTriangle size={18} color="#EF4444" />
                   )}
                   <div style={{ fontSize: '12px', color: readinessResult.is_ready ? '#10B981' : '#EF4444' }}>
-                    <strong>{readinessResult.is_ready ? 'READY FOR INFERENCE' : 'INSUFFICIENT CAPACITY'}</strong> —{' '}
-                    {readinessResult.reasons.join(', ')}
+                    <strong>
+                      {readinessResult.is_ready ? 'READY FOR INFERENCE' : 'NOT READY FOR DEPLOYMENT'}
+                      {readinessResult.is_mock ? ' (SIMULATED MOCK)' : ''}
+                    </strong>{' '}
+                    — {readinessResult.reasons.join(', ')}
                   </div>
                 </div>
               ) : null}

@@ -106,7 +106,7 @@ class GpuHealthAuthorizationTest(unittest.TestCase):
                        "wrong-secret-of-adequate-length-0123456789", algorithm="HS256"),
             jwt.encode({"sub": "adm-1", "role": "admin", "iat": now, "exp": now + 60},  # no sid / sv
                        TEST_ADMIN_SESSION_SECRET, algorithm="HS256"),
-            jwt.encode({"sub": "cust-1", "role": "admin"}, None, algorithm="none"),
+            jwt.encode({"sub": "cust-1", "role": "admin"}, "", algorithm="none"),
         ]
         for token in forged:
             with self.subTest(token=token[:24]):

@@ -6,16 +6,21 @@ Endpoints:
   - POST /api/v1/api-keys: Issue customer API keys
 """
 
+import hashlib
+import hmac
 import logging
 import os
+import re
 import threading
 import uuid
 import asyncio
 import httpx2
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
+
+from inference import chat_gateway
 
 from inference.database import check_database_connection, engine
 from inference.supabase_config import SupabaseConfigurationError, get_supabase_settings
@@ -65,6 +70,7 @@ from inference.gpu_deployment_service import (
 )
 from providers.base import ProviderCapacityUnavailableError, ProviderError, ProviderTimeoutError
 from inference.schemas import (
+    ChatCompletionRequest,
     GpuDeploymentCreateRequest,
     GpuDeploymentResponse,
     InferenceRequest,
@@ -96,6 +102,15 @@ from inference.schemas import (
     StorageVolumeResponse,
     StorageVolumeListResponse,
     StorageVolumeDeleteResponse,
+    InternalChatCompletionRequest,
+    InternalChatCompletionResponse,
+    UsageInfo,
+)
+from providers.llm_router import (
+    LlmProviderUnavailableError,
+    customer_price_per_1m,
+    gateway_catalog,
+    route_chat_completion,
 )
 from inference.catalog import load_catalog
 from inference.routing import recommend, estimate_price, summarize_usage
@@ -129,12 +144,19 @@ from inference.routing_engine import (
 from inference.auth import (
     test_mode_enabled,
     verify_customer_api_key,
+    verify_inference_caller,
     generate_api_key,
     require_cognito_user,
     is_cognito_configured,
     is_test_mode_enabled,
 )
-from inference.service import InferenceService, demo_inference_enabled, nvidia_key_configured
+from inference.service import (
+    InferenceService,
+    demo_inference_enabled,
+    inference_configured_models,
+    inference_ollama_enabled,
+    nvidia_key_configured,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["Inference & Management"])
 logger = logging.getLogger("inferxe.routes")
@@ -143,28 +165,8 @@ logger = logging.getLogger("inferxe.routes")
 inference_service = InferenceService()
 
 
-@router.post(
-    "/inference",
-    response_model=InferenceResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Execute Model Inference",
-    description="Submits a prompt to NVIDIA Nemotron, returning generated text and exact token telemetry."
-)
-async def run_inference(
-    http_request: Request,
-    request: InferenceRequest,
-    api_key: SupabaseAPIKeyRecord = Depends(verify_customer_api_key),
-    telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
-):
-    """
-    Execute prompt inference using NVIDIA Nemotron.
-    Requires Bearer token authentication with a valid Inferxe customer API key.
-
-    Concurrency is limited by INFERENCE_MAX_CONCURRENCY (default 8).
-    Requests waiting beyond INFERENCE_QUEUE_SECONDS (default 2) receive HTTP 503.
-    Authentication (the dependencies above) runs before a slot is requested, so rejected keys never
-    occupy one; waiting happens on the event loop and holds no worker thread.
-    """
+async def _acquire_inference_slot(http_request: Request) -> asyncio.Semaphore:
+    """One of INFERENCE_MAX_CONCURRENCY provider-call slots, or 503 after INFERENCE_QUEUE_SECONDS. Caller releases."""
     semaphore = getattr(http_request.app.state, "inference_slots", None)
     if semaphore is None:
         # Fail closed: running unlimited would silently remove the thread-pool protection.
@@ -179,13 +181,38 @@ async def run_inference(
         try:
             await asyncio.wait_for(semaphore.acquire(), timeout=queue_seconds)
         except TimeoutError:
-            # Rejected before execute_inference: no provider call, no telemetry row, nothing billed.
+            # Rejected before any provider call: no telemetry row, nothing billed.
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Inference service at capacity. Please retry shortly.",
                 headers={"Retry-After": str(max(1, queue_seconds))},
             )
+    return semaphore
 
+
+@router.post(
+    "/inference",
+    response_model=InferenceResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Execute Model Inference",
+    description="Submits a prompt to NVIDIA (default) or a multi-provider model (Groq, OpenRouter, Gemini, Cerebras), returning generated text, token usage, latency and cost."
+)
+async def run_inference(
+    http_request: Request,
+    request: InferenceRequest,
+    api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
+    telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
+):
+    """
+    Execute prompt inference using NVIDIA Nemotron.
+    Requires Bearer token authentication with a valid Inferxe customer API key.
+
+    Concurrency is limited by INFERENCE_MAX_CONCURRENCY (default 8).
+    Requests waiting beyond INFERENCE_QUEUE_SECONDS (default 2) receive HTTP 503.
+    Authentication (the dependencies above) runs before a slot is requested, so rejected keys never
+    occupy one; waiting happens on the event loop and holds no worker thread.
+    """
+    semaphore = await _acquire_inference_slot(http_request)
     try:
         # Execute the synchronous inference service in a threadpool
         # so the event loop is not blocked during provider calls.
@@ -197,6 +224,99 @@ async def run_inference(
         )
     finally:
         semaphore.release()
+
+
+@router.get(
+    "/inference/models",
+    summary="Models available through the unified inference API",
+    description="Every model POST /inference accepts, its provider, whether it is enabled, and the customer price.",
+)
+def inference_models(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller)):
+    default, allowed = inference_configured_models()
+    nvidia_provider = "ollama" if inference_ollama_enabled() else ("demo" if demo_inference_enabled() else "nvidia")
+    models = [
+        {"id": m, "provider": nvidia_provider, "enabled": nvidia_provider != "nvidia" or nvidia_key_configured()}
+        for m in [default, *sorted(allowed - {default})]
+    ] + gateway_catalog()
+    return {
+        "default_model": default,
+        "currency": "INR",
+        "models": [{**m, **customer_price_per_1m(m["id"])} for m in models],
+    }
+
+
+def _telemetry_recorder(api_key: Any, telemetry_repo: SupabaseTelemetryRepository) -> chat_gateway.Recorder:
+    def record(provider: str, model: str, status_: str, prompt_tokens: int, completion_tokens: int, latency_ms: int, error: Optional[str]) -> None:
+        inference_service._record_telemetry(
+            request_id=uuid.uuid4(), telemetry_repo=telemetry_repo, api_key=api_key, provider_name=provider, model=model,
+            status=status_, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, latency_ms=latency_ms,
+            error_message=error,
+        )
+    return record
+
+
+def _gateway_http_error(err: chat_gateway.ChatGatewayError) -> HTTPException:
+    return HTTPException(status_code=err.status_code, detail=err.message)
+
+
+@router.post(
+    "/chat/completions",
+    summary="OpenAI-compatible chat completions",
+    description="Point any OpenAI SDK at base_url <host>/api/v1 with an Inferxe API key. `model` is a "
+    '"<provider>/<model>" id (that provider only), a model id served by several providers (routed by `route`, '
+    'cheapest or fastest, with fallback) or "auto". `stream: true` returns server-sent events. Responses add '
+    "provider, cost (INR) and the providers tried (attempts).",
+)
+async def chat_completions(
+    http_request: Request,
+    request: ChatCompletionRequest,
+    api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
+    telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
+):
+    kwargs = dict(
+        model=request.model.strip(), messages=[m.model_dump() for m in request.messages],
+        max_tokens=request.output_tokens(), temperature=request.temperature, route=request.route,
+        record=_telemetry_recorder(api_key, telemetry_repo),
+    )
+    semaphore = await _acquire_inference_slot(http_request)
+    if not request.stream:
+        try:
+            return await run_in_threadpool(chat_gateway.complete, **kwargs)
+        except chat_gateway.ChatGatewayError as err:
+            raise _gateway_http_error(err)
+        finally:
+            semaphore.release()
+
+    try:
+        events = await run_in_threadpool(chat_gateway.stream, **kwargs)  # raises before the first byte if nothing can answer
+    except BaseException as err:
+        semaphore.release()
+        if isinstance(err, chat_gateway.ChatGatewayError):
+            raise _gateway_http_error(err)
+        raise
+
+    async def body():
+        try:
+            async for chunk in iterate_in_threadpool(events):
+                yield chunk
+        finally:
+            semaphore.release()  # held for the whole stream: a streaming reply occupies a provider call too
+            try:
+                await run_in_threadpool(events.close)  # records usage if the client disconnected mid-reply
+            except ValueError:
+                pass  # still running in its thread (cancelled mid-read); it records when it ends
+
+    return StreamingResponse(body(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.get("/models", summary="OpenAI-compatible model list", description="Every model /chat/completions accepts, with price (INR per 1M tokens) and live stats.")
+def list_chat_models(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller)):
+    return chat_gateway.list_models()
+
+
+@router.get("/inference/stats", summary="Live provider stats", description="Per provider and model over the last 24 hours: requests, success rate, median latency, output tokens per second.")
+def inference_provider_stats(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller)):
+    return chat_gateway.provider_stats()
 
 
 # Shared HTTP client for health checks to avoid creating a new TCP/TLS
@@ -243,6 +363,7 @@ def health_check():
     """Health status check covering Supabase REST, optional legacy PostgreSQL, NVIDIA, and Cognito."""
     db_ok = check_database_connection(engine)
     nvidia_configured = nvidia_key_configured()
+    ollama_mode = inference_ollama_enabled()
     demo_mode = demo_inference_enabled()
     cognito_ok = is_cognito_configured()
 
@@ -277,9 +398,9 @@ def health_check():
         supabase_status = "unreachable"
 
     db_status = "connected" if db_ok else ("supabase_rest" if supabase_ok else "unreachable")
-    nvidia_status = "configured" if nvidia_configured else ("demo" if demo_mode else "missing_api_key")
+    nvidia_status = "configured" if nvidia_configured else ("ollama" if ollama_mode else ("demo" if demo_mode else "missing_api_key"))
     storage_ok = supabase_ok or db_ok
-    overall_status = "ok" if (storage_ok and (nvidia_configured or demo_mode)) else "degraded"
+    overall_status = "ok" if (storage_ok and (nvidia_configured or ollama_mode or demo_mode)) else "degraded"
 
     return HealthResponse(
         status=overall_status,
@@ -780,12 +901,13 @@ def create_notebook_instance(
 def list_notebooks(
     user_id: str = Depends(require_cognito_user),
     repo: SupabaseNotebookRepository = Depends(get_notebook_repository),
+    deployments: GpuDeploymentService = Depends(get_gpu_deployment_service),
 ):
     """
     List customer notebooks from Supabase with tenant isolation.
     """
     try:
-        notebooks = list_user_notebooks(repo=repo, user_id=user_id)
+        notebooks = list_user_notebooks(repo=repo, user_id=user_id, deployments=deployments)
     except (NotebookValidationError, SupabaseNotebookValidationError) as ve:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -801,6 +923,8 @@ def list_notebooks(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Upstream notebook database rejected the request.",
         )
+    except _GPU_ERRORS as err:
+        raise _gpu_http_error(err)
     except HTTPException:
         raise
     except Exception as e:
@@ -1118,10 +1242,16 @@ def reset_notebook_token(
     id: str,
     user_id: str = Depends(require_cognito_user),
     repo: SupabaseNotebookRepository = Depends(get_notebook_repository),
+    deployments: GpuDeploymentService = Depends(get_gpu_deployment_service),
 ):
     nb_uuid = _notebook_uuid(id)
     try:
-        notebook, raw_token = rotate_notebook_token(repo=repo, user_id=user_id, notebook_id=nb_uuid)
+        notebook, raw_token = rotate_notebook_token(
+            repo=repo,
+            user_id=user_id,
+            notebook_id=nb_uuid,
+            deployments=deployments,
+        )
     except Exception as err:
         raise _notebook_access_error(err)
     response = NotebookTokenResponse(notebook_id=str(notebook.id), access_token=raw_token)
@@ -1236,15 +1366,30 @@ def get_notebook_runtime_logs(
             name=res["name"],
             status=res["status"],
             logs=res["logs"],
-            is_simulated=True,
+            is_simulated=bool(res["is_simulated"]),
         )
     except NotebookNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Notebook not found.",
         )
+    except (NotebookValidationError, SupabaseNotebookValidationError) as ve:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(ve),
+        )
+    except SupabaseNotebookServiceUnavailableError as sue:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(sue),
+        )
+    except SupabaseNotebookError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Upstream notebook database rejected the request.",
+        )
     except Exception as e:
-        logger.error("Error retrieving notebook logs: %s", str(e))
+        logger.error("Error retrieving notebook logs (%s).", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to load notebook logs.",
@@ -1277,15 +1422,30 @@ def get_notebook_instance_telemetry(
             name=res["name"],
             status=res["status"],
             telemetry=res["telemetry"],
-            is_simulated=True,
+            is_simulated=bool(res["is_simulated"]),
         )
     except NotebookNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Notebook not found.",
         )
+    except (NotebookValidationError, SupabaseNotebookValidationError) as ve:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(ve),
+        )
+    except SupabaseNotebookServiceUnavailableError as sue:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(sue),
+        )
+    except SupabaseNotebookError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Upstream notebook database rejected the request.",
+        )
     except Exception as e:
-        logger.error("Error retrieving notebook telemetry: %s", str(e))
+        logger.error("Error retrieving notebook telemetry (%s).", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to load notebook telemetry.",
@@ -1484,7 +1644,7 @@ def pricing_estimate(req: PricingEstimateRequest):
 )
 def usage_summary(
     limit: int = 1000,
-    api_key: SupabaseAPIKeyRecord = Depends(verify_customer_api_key),
+    api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
     if limit < 1 or limit > 1000:
@@ -1538,6 +1698,32 @@ def list_gpu_offerings(service: GpuDeploymentService = Depends(get_gpu_deploymen
     except ProviderError as err:
         raise _gpu_http_error(err)
     return {"success": True, "count": len(offerings), "offerings": [o.model_dump(mode="json") for o in offerings]}
+
+
+@router.get(
+    "/gpu/providers",
+    summary="Registered GPU providers and capabilities",
+    description="Sanitized configuration statuses and supported capabilities per GPU provider (never exposes credentials).",
+)
+def list_gpu_providers(service: GpuDeploymentService = Depends(get_gpu_deployment_service)):
+    try:
+        providers = service.list_provider_statuses()
+    except ProviderError as err:
+        raise _gpu_http_error(err)
+    return {"success": True, "count": len(providers), "providers": providers}
+
+
+@router.get(
+    "/gpu/providers/health",
+    summary="Provider API connectivity health checks",
+    description="Checks upstream provider API connectivity and credential readiness (separate from GPU hardware health).",
+)
+def check_gpu_providers_health(service: GpuDeploymentService = Depends(get_gpu_deployment_service)):
+    try:
+        results = service.check_providers_health()
+    except ProviderError as err:
+        raise _gpu_http_error(err)
+    return {"success": True, "count": len(results), "providers": results}
 
 
 @router.post("/gpu/deployments", response_model=GpuDeploymentResponse, status_code=status.HTTP_201_CREATED,
@@ -1727,3 +1913,97 @@ async def delete_storage_volume(
         )
     except StorageServiceError as err:
         raise _storage_http_error(err)
+
+
+_INTERNAL_CHAT_TOKEN_HASH_ENV = "INFERXE_INTERNAL_CHAT_TOKEN_SHA256"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _require_internal_chat_token(request: Request) -> None:
+    """Authenticate internal service-to-service chat requests using constant-time SHA-256 comparison."""
+    expected_hash = (os.getenv(_INTERNAL_CHAT_TOKEN_HASH_ENV) or "").strip().lower()
+    if not expected_hash or not _SHA256_HEX_RE.fullmatch(expected_hash):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    raw_token = (request.headers.get("x-inferxe-internal-token") or "").strip()
+    if not raw_token:
+        auth_header = (request.headers.get("authorization") or "").strip()
+        if auth_header.lower().startswith("bearer "):
+            raw_token = auth_header[7:].strip()
+
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing internal service token.")
+
+    presented_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(presented_hash, expected_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid internal service token.")
+
+
+@router.post(
+    "/internal/chat-completion",
+    response_model=InternalChatCompletionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Internal Service-to-Service Chat Completion",
+    include_in_schema=False,
+)
+async def internal_chat_completion(
+    http_request: Request,
+    payload: InternalChatCompletionRequest,
+):
+    """
+    Internal endpoint for the Port 8002 RAG Chatbot to generate grounded answers via Port 8001's
+    multi-provider LLM router (`NVIDIAProvider` / local Ollama / future adapters) without billing
+    customer API keys or writing customer telemetry rows.
+    """
+    _require_internal_chat_token(http_request)
+
+    semaphore = getattr(http_request.app.state, "inference_slots", None)
+    if semaphore is None:
+        raise RuntimeError("Inference limiter is not initialised: the application lifespan did not run.")
+
+    queue_seconds = http_request.app.state.inference_queue_seconds
+    if not semaphore.locked():
+        await semaphore.acquire()
+    else:
+        try:
+            await asyncio.wait_for(semaphore.acquire(), timeout=queue_seconds)
+        except TimeoutError:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Inference service at capacity. Please retry shortly.",
+                headers={"Retry-After": str(max(1, queue_seconds))},
+            )
+
+    try:
+        result = await run_in_threadpool(
+            route_chat_completion,
+            messages=[{"role": m.role, "content": m.content} for m in payload.messages],
+            system_prompt=payload.system_prompt,
+            max_tokens=payload.max_tokens,
+            temperature=payload.temperature,
+            model=payload.model,
+            preferred_provider=payload.preferred_provider,
+            fallback_providers=payload.fallback_providers,
+        )
+    except LlmProviderUnavailableError as err:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(err))
+    finally:
+        semaphore.release()
+
+    usage = result.get("usage") or {}
+    prompt_tokens = max(0, int(usage.get("prompt_tokens") or 0))
+    completion_tokens = max(0, int(usage.get("completion_tokens") or 0))
+    total_tokens = max(0, int(usage.get("total_tokens") or (prompt_tokens + completion_tokens)))
+
+    return InternalChatCompletionResponse(
+        success=True,
+        provider=str(result.get("provider") or "unknown"),
+        model=str(result.get("model") or "unknown"),
+        content=str(result.get("content") or ""),
+        usage=UsageInfo(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+        ),
+        attempts=list(result.get("attempts") or []),
+    )

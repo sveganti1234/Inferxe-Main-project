@@ -1,0 +1,281 @@
+/**
+ * Client for the Playground on the unified LLM inference gateway (GPU inference API, /api/v1):
+ *   GET  /api/v1/inference/models   every model, its provider, whether it is enabled, and the customer price
+ *   GET  /api/v1/models             the OpenAI-style list, including routed models (any provider) and "auto"
+ *   POST /api/v1/chat/completions   the reply, streamed as server-sent events, with provider, usage, cost and fallbacks
+ *   GET  /api/v1/inference/stats    live per-provider latency and success rate
+ *   GET  /api/v1/usage              the customer's recorded requests, tokens and cost
+ * Every request carries the customer's Cognito session token, which the server verifies; no API key, provider key
+ * or other secret is ever held in the browser. Each call is recorded against the signed-in customer.
+ */
+import { ensureFreshSession } from '../../../lib/authStore'
+import { apiErrorDetail, INFERENCE_API_BASE } from '../../../lib/apiConfig'
+
+export interface ChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface GatewayModel {
+  id: string
+  provider: string
+  enabled: boolean
+  /** Customer price including commission, per 1M tokens, in `currency`. */
+  inputPer1m: number
+  outputPer1m: number
+}
+
+export interface ChatAvailability {
+  /** At least one model can answer. */
+  enabled: boolean
+  /** The default model is the server's simulated demo provider. */
+  demo: boolean
+  /** Every model the gateway lists, enabled or not, default first. */
+  models: GatewayModel[]
+  defaultModel: string
+  currency: string
+}
+
+export interface ChatReply {
+  reply: string
+  model: string
+  provider: string
+  usage: { promptTokens: number; completionTokens: number; totalTokens: number }
+  latencyMs: number | null
+  cost: number | null
+  currency: string
+  /** Providers that failed before this one answered (automatic fallback). */
+  fallbackFrom: string[]
+}
+
+export type Route = 'cheapest' | 'fastest'
+
+/** A model the gateway routes to any provider serving it ("auto": any model). */
+export interface RoutedModel {
+  id: string
+  providers: string[]
+}
+
+export interface EndpointStats {
+  requests: number
+  successRate: number
+  p50LatencyMs: number | null
+  outputTokensPerSec: number | null
+}
+
+/** One provider's offer of a model, with live stats over the last 24 hours (null: no traffic yet). */
+export interface Endpoint extends GatewayModel {
+  model: string
+  stats: EndpointStats | null
+}
+
+export interface UsageSummary {
+  requests: number
+  tokens: number
+  cost: number
+}
+
+export const CHAT_MAX_MESSAGE_CHARS = 4000
+export const CHAT_MAX_MESSAGES = 20
+export const CHAT_MAX_TOTAL_CHARS = 16000
+/** Output budget per reply (the gateway accepts 1..4096). */
+export const CHAT_MAX_TOKENS = 1024
+
+const API = `${INFERENCE_API_BASE}/api/v1`
+
+export class ChatError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message)
+  }
+}
+
+/** Bearer header from the current customer session. Refuses to call the server without one. */
+async function authHeaders(): Promise<Record<string, string>> {
+  const session = await ensureFreshSession()
+  const token = session?.token?.trim()
+  if (!token) throw new ChatError('Sign in to use the LLM portal.', 401)
+  return { Authorization: `Bearer ${token}` }
+}
+
+const STATUS_MESSAGES: Record<number, string> = {
+  401: 'Your session has expired. Sign in again.',
+  429: 'Too many requests right now. Wait a moment and try again.',
+  504: 'The model took too long to answer. Try again.',
+}
+
+const isAbort = (err: unknown) => (err as { name?: string })?.name === 'AbortError'
+
+async function request(path: string, init: RequestInit, accept = 'application/json'): Promise<Response> {
+  const headers = await authHeaders()
+  try {
+    return await fetch(`${API}${path}`, { ...init, headers: { Accept: accept, ...(init.headers as object), ...headers } })
+  } catch (err) {
+    if (isAbort(err)) throw new ChatError('Stopped.')
+    throw new ChatError('The inference service could not be reached. Check your connection and try again.')
+  }
+}
+
+async function call(path: string, init: RequestInit, fallback: string): Promise<Record<string, unknown>> {
+  const res = await request(path, init)
+  const data = await res.json().catch(() => null)
+  if (!res.ok || !data) throw new ChatError(apiErrorDetail(data, STATUS_MESSAGES[res.status] ?? fallback), res.status)
+  return data
+}
+
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+
+export async function fetchChatAvailability(signal?: AbortSignal): Promise<ChatAvailability> {
+  const data = await call('/inference/models', { signal }, 'The model list is unavailable.')
+  const models: GatewayModel[] = (Array.isArray(data.models) ? data.models : [])
+    .filter((m): m is Record<string, unknown> => !!m && typeof (m as { id?: unknown }).id === 'string')
+    .map((m) => ({
+      id: m.id as string,
+      provider: String(m.provider ?? ''),
+      enabled: m.enabled === true,
+      inputPer1m: num(m.input_inr_per_1m),
+      outputPer1m: num(m.output_inr_per_1m),
+    }))
+  const defaultModel = typeof data.default_model === 'string' ? data.default_model : ''
+  return {
+    enabled: models.some((m) => m.enabled),
+    demo: models.some((m) => m.id === defaultModel && m.provider === 'demo'),
+    models,
+    defaultModel,
+    currency: typeof data.currency === 'string' ? data.currency : 'INR',
+  }
+}
+
+/** The conversation that fits the size limits: the most recent turns, starting on a user turn. */
+export function trimHistory(messages: ChatMessage[]): ChatMessage[] {
+  const kept: ChatMessage[] = []
+  let total = 0
+  for (let i = messages.length - 1; i >= 0 && kept.length < CHAT_MAX_MESSAGES; i--) {
+    const m = { ...messages[i], content: messages[i].content.slice(0, CHAT_MAX_MESSAGE_CHARS) }
+    if (total + m.content.length > CHAT_MAX_TOTAL_CHARS) break
+    total += m.content.length
+    kept.unshift(m)
+  }
+  while (kept.length && kept[0].role !== 'user') kept.shift()
+  return kept
+}
+
+const records = (v: unknown): Record<string, unknown>[] =>
+  (Array.isArray(v) ? v : []).filter((m): m is Record<string, unknown> => !!m && typeof (m as { id?: unknown }).id === 'string')
+
+/** Routed models from the OpenAI-style list: a model on any provider serving it, and "auto". */
+export async function fetchRoutedModels(signal?: AbortSignal): Promise<RoutedModel[]> {
+  const data = await call('/models', { signal }, 'The model list is unavailable.')
+  return records(data.data)
+    .filter((m) => m.owned_by === 'inferxe-router' && m.enabled === true)
+    .map((m) => ({ id: m.id as string, providers: Array.isArray(m.providers) ? m.providers.map(String) : [] }))
+}
+
+/** Every provider offer with its price and live stats, for the Routing page. */
+export async function fetchEndpoints(signal?: AbortSignal): Promise<Endpoint[]> {
+  const data = await call('/models', { signal }, 'The model list is unavailable.')
+  return records(data.data)
+    .filter((m) => m.owned_by !== 'inferxe-router' && typeof m.model === 'string')
+    .map((m) => {
+      const s = m.stats as Record<string, unknown> | null | undefined
+      const orNull = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+      return {
+        id: m.id as string,
+        provider: String(m.owned_by ?? ''),
+        enabled: m.enabled === true,
+        inputPer1m: num(m.input_inr_per_1m),
+        outputPer1m: num(m.output_inr_per_1m),
+        model: m.model as string,
+        stats: s ? { requests: num(s.requests), successRate: num(s.success_rate), p50LatencyMs: orNull(s.p50_latency_ms), outputTokensPerSec: orNull(s.output_tokens_per_sec) } : null,
+      }
+    })
+}
+
+/**
+ * Streams one reply from POST /chat/completions (the OpenAI format): `onText` gets the reply so far as it arrives.
+ * The full conversation is sent as messages; the last chunk carries usage, cost and the providers tried.
+ */
+export async function sendChat(
+  messages: ChatMessage[],
+  model: string,
+  signal?: AbortSignal,
+  { route = 'cheapest', onText }: { route?: Route; onText?: (replySoFar: string) => void } = {},
+): Promise<ChatReply> {
+  const res = await request(
+    '/chat/completions',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages: trimHistory(messages), max_tokens: CHAT_MAX_TOKENS, stream: true, route }),
+      signal,
+    },
+    'text/event-stream',
+  )
+  if (!res.ok || !res.body) {
+    const data = await res.json().catch(() => null)
+    throw new ChatError(apiErrorDetail(data, STATUS_MESSAGES[res.status] ?? 'The model could not answer this message.'), res.status)
+  }
+
+  let reply = ''
+  let last: Record<string, unknown> | null = null
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      for (let cut = buffer.indexOf('\n\n'); cut >= 0; cut = buffer.indexOf('\n\n')) {
+        const line = buffer.slice(0, cut).trim()
+        buffer = buffer.slice(cut + 2)
+        const payload = line.startsWith('data:') ? line.slice(5).trim() : ''
+        if (!payload || payload === '[DONE]') continue
+        const event = JSON.parse(payload) as Record<string, unknown>
+        const error = event.error as { message?: unknown } | undefined
+        if (error) throw new ChatError(typeof error.message === 'string' ? error.message : 'The model stopped mid-reply. Try again.')
+        const choices = Array.isArray(event.choices) ? (event.choices as { delta?: { content?: unknown } }[]) : []
+        const text = choices[0]?.delta?.content
+        if (typeof text === 'string' && text) {
+          reply += text
+          onText?.(reply)
+        }
+        if (event.usage) last = event
+      }
+    }
+  } catch (err) {
+    if (err instanceof ChatError) throw err
+    if (isAbort(err)) throw new ChatError('Stopped.')
+    throw new ChatError('The connection to the model was interrupted. Try again.')
+  }
+  if (!last) throw new ChatError('The model stopped before finishing. Try again.')
+
+  const usage = (last.usage ?? {}) as Record<string, unknown>
+  const attempts = Array.isArray(last.attempts) ? (last.attempts as { provider?: unknown; status?: unknown }[]) : []
+  return {
+    reply,
+    model: String(last.model ?? model),
+    provider: String(last.provider ?? ''),
+    usage: { promptTokens: num(usage.prompt_tokens), completionTokens: num(usage.completion_tokens), totalTokens: num(usage.total_tokens) },
+    latencyMs: typeof last.latency_ms === 'number' ? last.latency_ms : null,
+    cost: typeof last.cost === 'number' ? last.cost : null,
+    currency: typeof last.currency === 'string' ? last.currency : 'INR',
+    fallbackFrom: attempts.filter((a) => a.status === 'failed').map((a) => String(a.provider ?? '')),
+  }
+}
+
+/** Totals over the customer's most recent recorded requests (all API keys and the Playground). */
+export async function fetchUsage(signal?: AbortSignal): Promise<UsageSummary> {
+  const data = await call('/usage', { signal }, 'Usage is unavailable.')
+  return { requests: num(data.requests), tokens: num(data.input_tokens) + num(data.output_tokens), cost: num(data.cost) }
+}
+
+/** "₹0.0042": enough digits that a fraction-of-a-paisa request price is not shown as zero. */
+export function formatPrice(amount: number, currency = 'INR'): string {
+  const digits = amount >= 1 || amount === 0 ? { maximumFractionDigits: 2 } : { maximumSignificantDigits: 3 }
+  return new Intl.NumberFormat('en-IN', { style: 'currency', currency, ...digits }).format(amount)
+}
+
+/** "openai/gpt-oss-20b" from "groq/openai/gpt-oss-20b": the id without its provider prefix. */
+export function modelName(m: Pick<GatewayModel, 'id' | 'provider'>): string {
+  return m.id.startsWith(`${m.provider}/`) ? m.id.slice(m.provider.length + 1) : m.id
+}

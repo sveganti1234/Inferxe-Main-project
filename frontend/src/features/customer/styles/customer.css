@@ -2673,6 +2673,10 @@
   font-size: 0.8rem;
   color: var(--cx-text-3);
 }
+.cx-model__price {
+  margin: 0;
+  margin-top: auto; /* keeps price and actions at the card bottom */
+}
 .cx-compare {
   min-width: 460px;
 }

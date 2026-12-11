@@ -8,6 +8,9 @@ build/
 .env
 .env.*
 !.env.example
+# Public Vite client config for production/Vercel builds (Cognito pool + app client ids only).
+!.env.production
+!**/.env.production
 *.log
 coverage/
 tmp/
@@ -43,3 +46,4 @@ scratch/
 validation_report.json
 inferxe_finetune_clean.jsonl
 INFERXE_BACKEND_FILES_FOR_CHATGPT.*
+pyrefly.toml

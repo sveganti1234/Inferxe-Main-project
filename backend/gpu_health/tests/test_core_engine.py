@@ -73,6 +73,7 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
 
         # Health score must still be computed from supported metrics (e.g. accessibility, memory)
         self.assertIsNotNone(report.health_score)
+        assert report.health_score is not None
         self.assertGreaterEqual(report.health_score, 80.0)
 
         # Check that thermal check was reported as UNSUPPORTED, not FAILED
@@ -85,6 +86,7 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.overall_status, HealthStatus.HEALTHY)
         self.assertEqual(report.availability_status, AvailabilityStatus.AVAILABLE)
         self.assertTrue(report.is_deployment_ready)
+        assert report.health_score is not None
         self.assertGreaterEqual(report.health_score, 90.0)
         self.assertEqual(len(report.errors), 0)
 
@@ -92,6 +94,7 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
         """Verify elevated temperature or memory pressure results in WARNING status."""
         report = await self.engine.run_all_checks("mock-gpu-1")
         self.assertEqual(report.overall_status, HealthStatus.WARNING)
+        assert report.health_score is not None
         self.assertLess(report.health_score, 90.0)
         # Recommendations should contain advice on thermal or workload
         self.assertTrue(any("temperature" in r.lower() or "thermal" in r.lower() for r in report.recommendations))
@@ -102,6 +105,7 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.overall_status, HealthStatus.CRITICAL)
         self.assertEqual(report.availability_status, AvailabilityStatus.OFFLINE)
         self.assertFalse(report.is_deployment_ready)
+        assert report.health_score is not None
         self.assertLessEqual(report.health_score, 20.0)
         self.assertTrue(any("ecc" in err.lower() or "thermal" in err.lower() for err in report.errors))
 
@@ -148,6 +152,79 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
         failed_checks = [c for c in report.individual_checks if c.status == CheckResultStatus.FAILED]
         self.assertGreaterEqual(len(failed_checks), 1)
         self.assertTrue(any("timed out" in c.message.lower() for c in failed_checks))
+
+    async def test_single_non_critical_failure_preserves_proportional_score(self):
+        """A single non-critical failure should deduct proportionally rather than collapsing to 10.0."""
+        dev_info = GpuDeviceInfo(
+            gpu_id="mock-gpu-compute-fail",
+            device_index=11,
+            vendor="NVIDIA (Mock)",
+            model="Compute Faulty GPU (Mock)",
+            total_vram_bytes=24 * (1024 ** 3),
+            driver_version="550.54.15",
+            runtime_version="CUDA 12.4",
+            capabilities=[
+                MetricCapability.ACCESSIBILITY,
+                MetricCapability.DRIVER,
+                MetricCapability.MEMORY_INFO,
+                MetricCapability.COMPUTE,
+                MetricCapability.THERMAL,
+            ],
+        )
+        metrics = GpuMetrics(
+            gpu_id="mock-gpu-compute-fail",
+            vram_used_bytes=2 * (1024 ** 3),
+            vram_free_bytes=22 * (1024 ** 3),
+            temperature_celsius=45.0,
+        )
+        self.collector.add_mock_device(dev_info, metrics, fail_compute=True)
+        report = await self.engine.run_all_checks("mock-gpu-compute-fail")
+        self.assertEqual(report.overall_status, HealthStatus.CRITICAL)
+        self.assertEqual(report.health_score, 70.0)
+        self.assertEqual(report.source, "mock")
+
+    async def test_nvidia_collector_does_not_fake_cuda_on_cpu_torch(self):
+        """NvidiaGpuCollector must return False for allocation/compute when CUDA runtime is absent."""
+        from unittest.mock import patch
+        from gpu_health.collectors.nvidia_collector import NvidiaGpuCollector
+
+        collector = NvidiaGpuCollector()
+        fake_dev = GpuDeviceInfo(
+            gpu_id="nvidia-gpu-0",
+            device_index=0,
+            vendor="NVIDIA",
+            model="Test GPU",
+            total_vram_bytes=4 * (1024 ** 3),
+            driver_version="550.0",
+            capabilities=[MetricCapability.ACCESSIBILITY, MetricCapability.MEMORY_INFO],
+        )
+        collector._cached_devices["nvidia-gpu-0"] = fake_dev
+        with patch.object(NvidiaGpuCollector, "_has_cuda_execution", return_value=False):
+            alloc_ok = await collector.test_memory_allocation("nvidia-gpu-0", 1024, 1.0)
+            compute_ok = await collector.test_compute("nvidia-gpu-0", 1.0)
+        self.assertFalse(alloc_ok)
+        self.assertFalse(compute_ok)
+
+    async def test_service_uses_real_first_and_falls_back_to_mock_when_empty(self):
+        """GpuHealthService checks primary collector first, then falls back to mock if 0 GPUs detected."""
+        import os
+        from unittest.mock import patch, AsyncMock
+        from gpu_health.service import GpuHealthService
+        from gpu_health.collectors.registry import CollectorRegistry
+
+        # 1. CollectorRegistry respects GPU_HEALTH_COLLECTOR=mock
+        with patch.dict(os.environ, {"GPU_HEALTH_COLLECTOR": "mock"}):
+            reg = CollectorRegistry()
+            self.assertEqual(reg.get_preferred_collector().collector_id, "mock")
+
+        # 2. GpuHealthService falls back to 5 marketplace mock GPUs when primary collector detects 0 GPUs
+        empty_collector = MockGpuCollector()
+        with patch.object(empty_collector, "detect_devices", new=AsyncMock(return_value=[])):
+            svc = GpuHealthService(engine=GpuHealthEngine(collector=empty_collector))
+            items = await svc.list_gpus_health()
+            self.assertEqual(len(items), 5)
+            self.assertTrue(all(i["source"] == "mock" for i in items))
+            self.assertTrue(all(i["gpu_id"].startswith("sample-gpu-") for i in items))
 
 
 if __name__ == "__main__":

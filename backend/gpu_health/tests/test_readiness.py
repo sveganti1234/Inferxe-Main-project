@@ -33,6 +33,7 @@ class TestDeploymentReadiness(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res.is_ready)
         self.assertEqual(len(res.missing_requirements), 0)
         self.assertEqual(res.overall_status, HealthStatus.HEALTHY)
+        assert res.current_vram_available_bytes is not None
         self.assertGreaterEqual(res.current_vram_available_bytes, 70 * (1024 ** 3))
 
     async def test_readiness_fails_insufficient_vram(self):
@@ -65,6 +66,23 @@ class TestDeploymentReadiness(unittest.IsolatedAsyncioTestCase):
         res = await self.engine.check_deployment_readiness("mock-gpu-0", req)
         self.assertFalse(res.is_ready)
         self.assertIn("runtime_compatibility", res.missing_requirements)
+
+    async def test_readiness_cuda_version_comparison(self):
+        """CUDA version constraint passes when device CUDA >= required and fails when lower."""
+        ok_req = DeploymentRequirement(
+            required_vram_bytes=10 * (1024 ** 3),
+            required_runtime="cuda 12.0",
+        )
+        res_ok = await self.engine.check_deployment_readiness("mock-gpu-0", ok_req)
+        self.assertTrue(res_ok.is_ready)
+
+        too_high_req = DeploymentRequirement(
+            required_vram_bytes=10 * (1024 ** 3),
+            required_runtime="cuda 13.0",
+        )
+        res_fail = await self.engine.check_deployment_readiness("mock-gpu-0", too_high_req)
+        self.assertFalse(res_fail.is_ready)
+        self.assertIn("runtime_compatibility", res_fail.missing_requirements)
 
 
 if __name__ == "__main__":

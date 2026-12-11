@@ -246,7 +246,36 @@ async function syncProfile(
         return sendJson(res, err.statusCode, { ok: false, code: err.code, error: err.message })
       }
       console.error('[customer-auth] upsertCustomerProfile error:', err?.message)
-      return sendJson(res, 500, PROFILE_SYNC_FAILED)
+      // Local mock / admin-dev: keep customer sign-in working when REST upsert fails
+      // (stale port forward, mock mid-restart) by binding the Cognito subject in SQLite.
+      if (!isTestRun() && (isAdminDevFallbackEnabled() || isLocalMockSupabaseEnabled())) {
+        try {
+          registerOrUpdateCustomer({
+            cognito_sub: claims.sub,
+            full_name: fullName,
+            email,
+            phone_number: claims.phone_number || null,
+            organization: explicitOrg,
+            role: 'customer',
+            account_status: 'active',
+            isLogin: true,
+          })
+          customerRecord = {
+            cognito_sub: claims.sub,
+            full_name: fullName,
+            email,
+            role: 'customer',
+            account_status: 'active',
+            organization: explicitOrg || 'Personal Workspace',
+            organization_id: null,
+          }
+        } catch (fallbackErr) {
+          console.error('[customer-auth] Local upsert fallback error:', fallbackErr?.message)
+          return sendJson(res, 500, PROFILE_SYNC_FAILED)
+        }
+      } else {
+        return sendJson(res, 500, PROFILE_SYNC_FAILED)
+      }
     }
 
     // Only a saved profile bound to this Cognito subject completes sign-in; token claims never stand in for it.

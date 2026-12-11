@@ -6,8 +6,10 @@ Adheres to DPR Section 10: Provider Adapter Framework.
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Union
 
+from .capabilities import ProviderCapability, UnsupportedOperationResponse
 from .types import (
     DEFAULT_SERVING_IMAGE,
     ContainerConfig,
@@ -57,6 +59,30 @@ class ProviderTimeoutError(ProviderError):
         super().__init__(message, provider_id=provider_id, status_code=504)
 
 
+class ProviderUnsupportedOperationError(ProviderError):
+    """Raised when a provider does not support a requested operation or capability."""
+    def __init__(
+        self,
+        operation: str,
+        provider_id: str = "",
+        message: Optional[str] = None,
+        capability: Optional[str] = None,
+    ):
+        resolved = message or f"Provider '{provider_id or 'unknown'}' does not support '{operation}'."
+        super().__init__(resolved, provider_id=provider_id, status_code=501)
+        self.operation = operation
+        self.capability = capability
+
+    def to_response(self) -> Dict[str, Any]:
+        """Return a standardized 'not_supported' payload."""
+        return UnsupportedOperationResponse(
+            provider_id=self.provider_id,
+            operation=self.operation,
+            message=self.message,
+            capability=self.capability,
+        ).model_dump()
+
+
 class BaseGpuProvider(ABC):
     """Abstract interface defining required operations for GPU cloud providers."""
 
@@ -72,6 +98,88 @@ class BaseGpuProvider(ABC):
     # serving stack, and when it publishes ProvisionRequest.service_ports (returning InstanceHandle.port_mappings).
     supports_custom_images: bool = False
     supports_exposed_ports: bool = False
+
+    # Extended adapter capability declarations (override in concrete adapters as appropriate)
+    supports_pause_resume: bool = True
+    supports_stop_gpu: bool = True
+    supports_spot_pricing: bool = True
+    supports_health_telemetry: bool = False
+    supports_temperature_telemetry: bool = False
+    supports_utilization_telemetry: bool = False
+    supports_memory_telemetry: bool = False
+    supports_reconciliation: bool = False
+    requires_credentials_for_catalog: bool = False
+    is_mock: bool = False
+
+    def is_configured(self) -> bool:
+        """Whether required credentials/configuration are available for authenticated calls."""
+        return True
+
+    def capabilities(self) -> List[str]:
+        """Return the sorted list of canonical ProviderCapability values supported by this adapter."""
+        caps = {
+            ProviderCapability.LIST_GPUS.value,
+            ProviderCapability.GET_GPU_SPEC.value,
+            ProviderCapability.CHECK_AVAILABILITY.value,
+            ProviderCapability.LAUNCH_GPU.value,
+            ProviderCapability.GET_INSTANCE_STATUS.value,
+            ProviderCapability.GET_PRICING.value,
+            ProviderCapability.CHECK_API_HEALTH.value,
+        }
+        if self.supports_stop_gpu:
+            caps.add(ProviderCapability.STOP_GPU.value)
+        if self.supports_pause_resume:
+            caps.add(ProviderCapability.PAUSE_GPU.value)
+            caps.add(ProviderCapability.RESUME_GPU.value)
+        if self.supports_spot_pricing:
+            caps.add(ProviderCapability.SPOT_PRICING.value)
+        if self.supports_ssh_keys:
+            caps.add(ProviderCapability.SSH_KEYS.value)
+        if self.supports_notebooks:
+            caps.add(ProviderCapability.NOTEBOOKS.value)
+        if self.supports_custom_images:
+            caps.add(ProviderCapability.CUSTOM_IMAGES.value)
+        if self.supports_exposed_ports:
+            caps.add(ProviderCapability.EXPOSED_PORTS.value)
+        if self.supports_reconciliation:
+            caps.add(ProviderCapability.RECONCILE_PROVISION.value)
+        if self.supports_health_telemetry or self.supports_temperature_telemetry:
+            caps.add(ProviderCapability.GET_GPU_TEMPERATURE.value)
+        if self.supports_health_telemetry or self.supports_utilization_telemetry:
+            caps.add(ProviderCapability.GET_GPU_UTILIZATION.value)
+        if self.supports_health_telemetry or self.supports_memory_telemetry:
+            caps.add(ProviderCapability.GET_GPU_MEMORY_USAGE.value)
+        return sorted(caps)
+
+    @staticmethod
+    def _capability_key(capability: Union[str, ProviderCapability]) -> str:
+        if isinstance(capability, ProviderCapability):
+            return capability.value
+        return capability.strip().lower()
+
+    def supports_capability(self, capability: Union[str, ProviderCapability]) -> bool:
+        """Check whether the adapter declares the requested capability."""
+        return self._capability_key(capability) in set(self.capabilities())
+
+    def not_supported_response(self, operation: str, message: Optional[str] = None) -> Dict[str, Any]:
+        """Standardized structured payload when an operation is unsupported."""
+        return UnsupportedOperationResponse(
+            provider_id=self.provider_id,
+            operation=operation,
+            message=message or f"{self.display_name} does not support '{operation}'.",
+            capability=operation,
+        ).model_dump()
+
+    def require_capability(self, capability: Union[str, ProviderCapability], operation: Optional[str] = None) -> None:
+        """Raise ProviderUnsupportedOperationError when the adapter does not declare a capability."""
+        key = self._capability_key(capability)
+        if not self.supports_capability(key):
+            raise ProviderUnsupportedOperationError(
+                operation=operation or key,
+                provider_id=self.provider_id,
+                message=f"{self.display_name} does not support '{operation or key}'.",
+                capability=key,
+            )
 
     def unsupported_features(self, *, notebook: bool = False, container: Optional[ContainerConfig] = None) -> List[str]:
         """Features a workload needs that this provider cannot deliver; empty when it can run the workload."""
@@ -140,3 +248,57 @@ class BaseGpuProvider(ABC):
     async def terminate_instance(self, provider_instance_id: str) -> bool:
         """Permanently destroy a GPU instance and release provider compute resources."""
         pass
+
+    async def get_gpu_spec(self, gpu_id: str) -> Optional[GpuOffering]:
+        """Look up normalized specifications for a single GPU model offered by this provider."""
+        target = (gpu_id or "").strip().lower()
+        offerings = await self.list_offerings()
+        for offering in offerings:
+            if offering.gpu_id.lower() == target or (offering.provider_gpu_id or "").lower() == target:
+                return offering
+        return None
+
+    async def get_pricing(self, gpu_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return normalized pricing entries with original currency and FX conversion metadata."""
+        offerings = await self.list_offerings()
+        target = gpu_id.strip().lower() if gpu_id else None
+        rows: List[Dict[str, Any]] = []
+        for offer in offerings:
+            if target and offer.gpu_id.lower() != target:
+                continue
+            rows.append(
+                {
+                    "provider_id": offer.provider_id,
+                    "gpu_id": offer.gpu_id,
+                    "pricing_type": offer.pricing_type.value,
+                    "region": offer.region,
+                    "hourly_price_inr": offer.hourly_price_inr,
+                    "hourly_price_usd": offer.hourly_price_usd,
+                    "original_price": offer.original_price,
+                    "original_currency": offer.original_currency,
+                    "conversion_status": offer.conversion_status,
+                    "exchange_rate": offer.exchange_rate,
+                    "exchange_rate_timestamp": offer.exchange_rate_timestamp,
+                }
+            )
+        return rows
+
+    async def list_instances(self) -> List[InstanceStatus]:
+        """List active instances visible at this provider (empty when unsupported or unavailable)."""
+        return []
+
+    async def find_instance_by_deployment(self, deployment_id: str) -> Optional[InstanceHandle]:
+        """Reconcile an uncertain launch timeout by looking up deployment_id at the provider."""
+        return None
+
+    async def check_api_health(self) -> Dict[str, Any]:
+        """Verify provider API connectivity and credential readiness (separate from GPU hardware health)."""
+        return {
+            "provider_id": self.provider_id,
+            "display_name": self.display_name,
+            "status": "connected" if self.is_configured() else "missing_credentials",
+            "configured": self.is_configured(),
+            "capabilities": self.capabilities(),
+            "checked_at": datetime.now(timezone.utc),
+            "data_source": "mock" if self.is_mock else "provider",
+        }

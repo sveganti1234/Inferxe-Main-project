@@ -1,44 +1,40 @@
-import { AnimatePresence, motion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { Clock3, FlaskConical, Layers, ShieldCheck, Waypoints } from 'lucide-react'
-import { useState } from 'react'
 import { CtaBand } from '../components/CtaBand'
-import { PageHero } from '../components/PageHero'
+import { Catalogue, FitMatrix, SpecRace, VramTowers } from '../components/platform/GpuParts'
+import { PfAmbient, PfHero } from '../components/platform/PfHero'
+import { Tilt } from '../components/platform/Tilt'
 import { LinkButton } from '../components/ui/Button'
 import { Glass } from '../components/ui/Glass'
 import { Reveal, Stagger, StaggerItem } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
-import { BarChart } from '../components/widgets/BarChart'
 import { CurrencySelector } from '../components/widgets/CurrencySelector'
 import { GpuStudio } from '../components/widgets/GpuStudio'
 import { BENCH_METRICS } from '../data/content'
-import { GPUS, type GpuStatus } from '../data/gpus'
-import { formatCompactRateFromInr, usePreferredCurrency } from '../lib/currency'
+import { GPUS } from '../data/gpus'
 import { usePageMeta } from '../lib/hooks'
-
-type Filter = 'All' | GpuStatus
-const FILTERS: Filter[] = ['All', 'MVP', 'Benchmarking', 'Roadmap']
+import '../styles/platform.css'
+import '../styles/product.css'
 
 const PILLARS = [
-  { icon: FlaskConical, title: 'Benchmark corpus', body: 'Measure TTFT, latency and tokens/sec across L4, L40S, H100 and H200 — on real workloads, not datasheets.' },
+  { icon: FlaskConical, title: 'Benchmark corpus', body: 'Measure TTFT, latency and tokens/sec across L4, L40S, H100 and H200, on real workloads, not datasheets.' },
   { icon: Waypoints, title: 'Routing validation', body: 'Test compatibility and scoring on real workloads, including VRAM edge cases where a model barely fits.' },
-  { icon: Layers, title: 'vLLM serving', body: 'Validate Docker and vLLM serving for Qwen, Llama and Mistral models across every supported GPU class.' },
+  { icon: Layers, title: 'vLLM serving', body: 'Validate vLLM serving for Qwen, Llama and Mistral models on each GPU class.' },
 ]
 
 export default function Gpus() {
-  usePageMeta('GPU catalogue', 'NVIDIA GPUs from L4 to GB200, mapped to workloads: VRAM, bandwidth, planning rates, a model-to-GPU compatibility matrix and the benchmark programme behind routing.')
-  const [filter, setFilter] = useState<Filter>('All')
-  const [currency] = usePreferredCurrency()
-  const list = GPUS.filter((g) => filter === 'All' || g.status === filter)
+  usePageMeta(
+    'GPU catalogue',
+    'NVIDIA GPUs from L4 to GB200: memory, bandwidth and planning rates side by side, a model-to-GPU fit matrix, a placement console and the benchmark programme behind routing.',
+  )
 
   return (
-    <>
-      <PageHero
-        crumb="GPU catalogue"
-        eyebrow="NVIDIA fit"
-        title={['From L4 to GB200,', 'mapped to workloads.']}
-        lead="Compatibility and routing key off NVIDIA hardware facts — VRAM and memory class first. Pick a model and see which GPU classes can actually hold it."
-        image="/images/gpu-cards.webp"
-        focus="center 55%"
+    <div className="pf-page">
+      <PfAmbient />
+      <PfHero
+        pill="GPU catalogue"
+        lines={['Every GPU class.', 'Know what fits', 'before you rent.']}
+        lead="Memory, bandwidth and planning rates for each NVIDIA GPU class, side by side. Pick a model and see which cards can hold it. Rates are planning figures, not live quotes."
         actions={
           <>
             <LinkButton href="#studio" size="lg" arrow>
@@ -49,139 +45,71 @@ export default function Gpus() {
             </LinkButton>
           </>
         }
-        aside={
-          <Glass className="pad-l" variant="deep">
-            <BarChart
-              title="Memory per GPU"
-              unit="GB"
-              max={180}
-              bars={[
-                { label: 'L4', value: 24, display: '24' },
-                { label: 'L40S', value: 48, display: '48' },
-                { label: 'H100', value: 80, display: '80' },
-                { label: 'H200', value: 141, display: '141' },
-                { label: 'B200 class', value: 180, display: '180+', tone: 'cyan' },
-              ]}
-            />
-          </Glass>
-        }
+        visual={<VramTowers />}
       />
 
-      {/* Catalogue */}
       <section className="section">
         <div className="container">
-          <div className="row row--between row--wrap cat__head">
-            <SectionHead eyebrow="Catalogue" title="Planning roles by GPU class" lead="What each class is best used for — and where it sits in the Inferxe roadmap." />
-            <div className="row row--wrap" style={{ gap: 10 }}>
-              <CurrencySelector compact label="Catalogue currency" />
-              <div className="seg" role="group" aria-label="Filter by status">
-                {FILTERS.map((f) => (
-                  <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}>
-                    {f === 'MVP' ? 'In MVP' : f}
-                  </button>
-                ))}
-              </div>
-            </div>
+          <div className="row row--between row--wrap" style={{ gap: 16, marginBottom: 18 }}>
+            <SectionHead
+              eyebrow="Catalogue"
+              title={
+                <>
+                  Six GPU classes, <span className="grad-text">one role each.</span>
+                </>
+              }
+              lead="What each class is best used for, and where it sits in the Inferxe plan. Search by name, architecture or use."
+            />
+            <CurrencySelector compact label="Catalogue currency" />
           </div>
-          <motion.div layout className="grid grid-3 cat">
-            <AnimatePresence mode="popLayout">
-              {list.map((g) => (
-                <motion.div key={g.id} layout initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.94 }} transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}>
-                  <Glass lift className="pad cat__card">
-                    <div className="row row--between">
-                      <span className="cat__name">{g.name}</span>
-                      <span className={`chip chip--sm ${g.status === 'MVP' ? 'chip--lime' : g.status === 'Benchmarking' ? 'chip--cyan' : ''}`}>{g.status === 'MVP' ? 'In MVP' : g.status}</span>
-                    </div>
-                    <span className="engrave">
-                      {g.arch} · {g.tier}
-                    </span>
-                    <div className="cat__specs">
-                      <div className="well">
-                        <span className="readout-label">Memory</span>
-                        <b className="readout">{g.vramLabel}</b>
-                      </div>
-                      <div className="well">
-                        <span className="readout-label">Bandwidth</span>
-                        <b className="readout cat__bw">{g.bandwidthLabel}</b>
-                      </div>
-                    </div>
-                    <p className="cat__role">{g.role}</p>
-                    <ul className="cat__uses">
-                      {g.uses.map((u) => (
-                        <li key={u}>{u}</li>
-                      ))}
-                    </ul>
-                    <div className="cat__price">
-                      {g.listRange ? (
-                        <>
-                          <span className="readout-label">Planning range</span>
-                          <b className="readout">
-                            {formatCompactRateFromInr(g.providerRange![0], currency)}–{formatCompactRateFromInr(g.providerRange![1], currency)}
-                            <small>/hr</small>
-                          </b>
-                        </>
-                      ) : (
-                        <>
-                          <span className="readout-label">Pricing</span>
-                          <b className="readout readout--amber">Availability-dependent</b>
-                        </>
-                      )}
-                    </div>
-                  </Glass>
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </motion.div>
+          <Catalogue />
         </div>
       </section>
 
-      {/* Charts */}
-      <section className="section section--tight">
-        <div className="container grid grid-2">
-          <Reveal>
-            <Glass className="pad-l" variant="deep">
-              <BarChart
-                title="Memory capacity"
-                unit="GB"
-                max={180}
-                bars={[
-                  { label: 'L4', value: 24, display: '24' },
-                  { label: 'L40S', value: 48, display: '48' },
-                  { label: 'H100', value: 80, display: '80' },
-                  { label: 'H200', value: 141, display: '141' },
-                  { label: 'B200+', value: 180, display: '180+', tone: 'cyan' },
-                ]}
-              />
-            </Glass>
-          </Reveal>
-          <Reveal delay={0.1}>
-            <Glass className="pad-l" variant="deep">
-              <BarChart
-                title="Peak memory bandwidth"
-                unit="GB/s"
-                max={4800}
-                bars={[
-                  { label: 'L4', value: 300, display: '300', tone: 'amber' },
-                  { label: 'L40S', value: 864, display: '864', tone: 'amber' },
-                  { label: 'H100', value: 3350, display: '3,350', tone: 'amber' },
-                  { label: 'H200', value: 4800, display: '4,800', tone: 'amber' },
-                ]}
-              />
-              <p className="dim bars__note">Decode speed is largely memory-bandwidth bound — which is why bandwidth, not just VRAM, enters the scoring step.</p>
-            </Glass>
-          </Reveal>
-        </div>
-      </section>
-
-
-      {/* Studio */}
-      <section className="section studio-sec" id="studio-sec">
+      <section className="section">
         <div className="container">
           <SectionHead
-            center
+            eyebrow="Compare"
+            title={
+              <>
+                Memory decides what fits. <span className="grad-text">Bandwidth decides how fast.</span>
+              </>
+            }
+            lead="Switch the metric and watch the order change. The card with the most memory is not always the right one."
+          />
+          <Reveal>
+            <SpecRace />
+          </Reveal>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="container">
+          <SectionHead
+            eyebrow="Fit matrix"
+            title={
+              <>
+                Every model against <span className="grad-text">every card.</span>
+              </>
+            }
+            lead="Change precision, context and traffic. Each cell shows how much of the GPU’s usable memory the model would take, using the same formula as the platform."
+          />
+          <Reveal>
+            <FitMatrix />
+          </Reveal>
+        </div>
+      </section>
+
+      <section className="section" id="studio-sec">
+        <div className="container">
+          <SectionHead
             eyebrow="Placement console"
-            title="Dial in a workload, see the decision"
-            lead="The same compatibility-then-score logic the control plane uses, with the reasoning shown."
+            title={
+              <>
+                Dial in a workload, <span className="grad-text">see the decision.</span>
+              </>
+            }
+            lead="Budget, speed target and priority on top of the fit check, with the reasoning shown."
           />
           <Reveal>
             <GpuStudio />
@@ -193,25 +121,26 @@ export default function Gpus() {
       <section className="section bench">
         <div className="container">
           <SectionHead
-            center
             eyebrow="Benchmark programme"
             title={
               <>
-                Measured, <span className="grad-text">not assumed</span>.
+                Measured, <span className="grad-text">not assumed.</span>
               </>
             }
-            lead="Routing is only as good as its data. Inferxe is building a benchmark corpus on NVIDIA hardware so placement is validated by measurement — and published as results are verified."
+            lead="Routing is only as good as its data. Inferxe is building a benchmark corpus on NVIDIA hardware so placement is checked against measurement. Results are published once verified; until then the table stays empty."
           />
-          <Stagger className="grid grid-3 pillars">
+          <Stagger className="gc-pillars" stagger={0.08}>
             {PILLARS.map((p) => (
               <StaggerItem key={p.title}>
-                <Glass lift className="pad pillar">
-                  <span className="icon-tile">
-                    <p.icon />
-                  </span>
-                  <h3 className="h3">{p.title}</h3>
-                  <p>{p.body}</p>
-                </Glass>
+                <Tilt>
+                  <div className="gc-pillar">
+                    <span className="pf-ess__icon">
+                      <p.icon size={18} aria-hidden />
+                    </span>
+                    <h3 className="h3">{p.title}</h3>
+                    <p>{p.body}</p>
+                  </div>
+                </Tilt>
               </StaggerItem>
             ))}
           </Stagger>
@@ -221,7 +150,7 @@ export default function Gpus() {
               <div className="row row--between row--wrap">
                 <span className="eyebrow eyebrow--plain">Benchmark results</span>
                 <span className="chip chip--amber">
-                  <Clock3 aria-hidden /> In progress — nothing is claimed until verified
+                  <Clock3 aria-hidden /> In progress · nothing is claimed until verified
                 </span>
               </div>
               <div className="table-wrap">
@@ -241,9 +170,7 @@ export default function Gpus() {
                         <td>{g.name}</td>
                         {[0, 1, 2, 3].map((k) => (
                           <td key={k}>
-                            <span className="pending">
-                              pending
-                            </span>
+                            <span className="pending gc-pending">pending</span>
                           </td>
                         ))}
                       </tr>
@@ -258,10 +185,17 @@ export default function Gpus() {
             <div className="metrics">
               <span className="engrave">What we measure</span>
               <div className="row row--wrap" style={{ gap: 10 }}>
-                {BENCH_METRICS.map((m) => (
-                  <span className="chip" key={m}>
+                {BENCH_METRICS.map((m, i) => (
+                  <motion.span
+                    className="chip"
+                    key={m}
+                    initial={{ opacity: 0, scale: 0.85 }}
+                    whileInView={{ opacity: 1, scale: 1 }}
+                    viewport={{ once: true }}
+                    transition={{ delay: i * 0.04, type: 'spring', stiffness: 400, damping: 24 }}
+                  >
                     <ShieldCheck aria-hidden /> {m}
-                  </span>
+                  </motion.span>
                 ))}
               </div>
             </div>
@@ -269,7 +203,10 @@ export default function Gpus() {
         </div>
       </section>
 
-      <CtaBand />
-    </>
+      <CtaBand
+        title="Know your GPU before you rent it."
+        lead="Describe your model and what matters to you. Inferxe checks the fit, ranks the GPUs that can run it and shows the cost before you commit."
+      />
+    </div>
   )
 }

@@ -6,6 +6,7 @@ deployment readiness validation, and historical audits.
 Mounted under `/api/v1/gpu/health`.
 """
 
+import asyncio
 import logging
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Query, status
@@ -16,7 +17,7 @@ from .core.types import (
     DeploymentRequirement,
     ReadinessResult,
 )
-from .core.collector import DeviceNotFoundError
+from .core.collector import DeviceNotFoundError, CollectorTimeoutError, CollectorUnavailableError
 from .service import get_gpu_health_service
 
 logger = logging.getLogger("inferxe.gpu_health.routes")
@@ -37,14 +38,27 @@ class GpuHealthSummaryResponse(BaseModel):
 
 
 class RunCheckRequest(BaseModel):
-    timeout_seconds: Optional[float] = Field(default=None, description="Custom check execution timeout")
+    timeout_seconds: Optional[float] = Field(
+        default=None,
+        ge=0.1,
+        le=60.0,
+        description="Custom check execution timeout (0.1s - 60.0s)",
+    )
     persist_history: bool = Field(default=True, description="Whether to persist check record to database")
 
 
 class ReadinessCheckRequest(BaseModel):
-    required_vram_bytes: int = Field(..., description="Minimum free VRAM required in bytes")
+    required_vram_bytes: int = Field(..., ge=0, description="Minimum free VRAM required in bytes")
     required_runtime: Optional[str] = Field(default=None, description="Compute runtime name, e.g. 'cuda'")
-    min_health_score: float = Field(default=75.0, description="Minimum acceptable health score (0-100)")
+    min_compute_capability: Optional[str] = Field(
+        default=None,
+        description="Minimum GPU compute capability required, e.g. '8.0'",
+    )
+    min_compute_cap: Optional[str] = Field(
+        default=None,
+        description="Legacy alias for min_compute_capability",
+    )
+    min_health_score: float = Field(default=75.0, ge=0.0, le=100.0, description="Minimum acceptable health score (0-100)")
     max_acceptable_temp_celsius: float = Field(default=82.0, description="Maximum allowable current temperature")
     allow_shared: bool = Field(default=False, description="Allow sharing with other workloads")
 
@@ -55,6 +69,8 @@ class HistoryResponse(BaseModel):
     limit: int
     offset: int
     history: List[Dict[str, Any]]
+    persisted_backend: Optional[str] = None
+    error: Optional[str] = None
 
 
 @router.get("", response_model=GpuHealthSummaryResponse)
@@ -63,7 +79,18 @@ async def list_gpus_health():
     Get health and operational summary for all registered and detected GPUs.
     """
     service = get_gpu_health_service()
-    items = await service.list_gpus_health()
+    try:
+        items = await service.list_gpus_health()
+    except (CollectorTimeoutError, asyncio.TimeoutError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"GPU discovery timed out: {exc}",
+        )
+    except CollectorUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"GPU hardware collector unavailable: {exc}",
+        )
 
     healthy = sum(1 for i in items if i.get("overall_status") == "healthy")
     warning = sum(1 for i in items if i.get("overall_status") == "warning")
@@ -98,6 +125,8 @@ async def get_fleet_health_history(
         limit=limit,
         offset=offset,
         history=res["history"],
+        persisted_backend=res.get("persisted_backend"),
+        error=res.get("error"),
     )
 
 
@@ -114,8 +143,18 @@ async def get_gpu_health(gpu_id: str):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"GPU with ID '{gpu_id}' not found or not registered.",
         )
+    except (CollectorTimeoutError, asyncio.TimeoutError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"Health check timed out for GPU '{gpu_id}': {exc}",
+        )
+    except CollectorUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"GPU hardware collector unavailable for '{gpu_id}': {exc}",
+        )
     except Exception as exc:
-        logger.error(f"Failed to generate health report for '{gpu_id}': {exc}")
+        logger.exception(f"Failed to generate health report for '{gpu_id}': {exc}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Internal health check error.",
@@ -129,15 +168,31 @@ async def trigger_health_check(gpu_id: str, payload: Optional[RunCheckRequest] =
     """
     service = get_gpu_health_service()
     persist = payload.persist_history if payload else True
+    timeout_seconds = payload.timeout_seconds if payload else None
     try:
-        return await service.get_gpu_health_report(gpu_id=gpu_id, persist=persist)
+        return await service.get_gpu_health_report(
+            gpu_id=gpu_id,
+            persist=persist,
+            timeout_seconds=timeout_seconds,
+            force_refresh=True,
+        )
     except DeviceNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"GPU with ID '{gpu_id}' not found.",
         )
+    except (CollectorTimeoutError, asyncio.TimeoutError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"Health check timed out for GPU '{gpu_id}': {exc}",
+        )
+    except CollectorUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"GPU hardware collector unavailable for '{gpu_id}': {exc}",
+        )
     except Exception as exc:
-        logger.error(f"Error running health check on '{gpu_id}': {exc}")
+        logger.exception(f"Error running health check on '{gpu_id}': {exc}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to execute health check.",
@@ -150,9 +205,11 @@ async def check_readiness(gpu_id: str, payload: ReadinessCheckRequest):
     Evaluate whether a GPU satisfies specific resource constraints for a requested deployment.
     """
     service = get_gpu_health_service()
+    effective_compute_cap = payload.min_compute_capability or payload.min_compute_cap
     requirement = DeploymentRequirement(
         required_vram_bytes=payload.required_vram_bytes,
         required_runtime=payload.required_runtime,
+        min_compute_capability=effective_compute_cap,
         min_health_score=payload.min_health_score,
         max_acceptable_temp_celsius=payload.max_acceptable_temp_celsius,
         allow_shared=payload.allow_shared,
@@ -164,8 +221,18 @@ async def check_readiness(gpu_id: str, payload: ReadinessCheckRequest):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"GPU with ID '{gpu_id}' not found.",
         )
+    except (CollectorTimeoutError, asyncio.TimeoutError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"Readiness evaluation timed out for GPU '{gpu_id}': {exc}",
+        )
+    except CollectorUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"GPU hardware collector unavailable for '{gpu_id}': {exc}",
+        )
     except Exception as exc:
-        logger.error(f"Error checking deployment readiness for '{gpu_id}': {exc}")
+        logger.exception(f"Error checking deployment readiness for '{gpu_id}': {exc}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to check deployment readiness.",
@@ -190,4 +257,6 @@ async def get_gpu_history(
         limit=limit,
         offset=offset,
         history=res["history"],
+        persisted_backend=res.get("persisted_backend"),
+        error=res.get("error"),
     )

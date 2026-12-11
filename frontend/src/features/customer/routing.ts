@@ -50,7 +50,6 @@ export function resolveLegacyCustomerTarget(pathname: string, search: string): s
  */
 const LEGACY_WORKSPACE_PAGES: Record<string, string> = {
   gpus: 'gpus',
-  models: 'models',
   deployments: 'deployments',
   wishlist: 'wishlist',
   orders: 'orders',
@@ -82,6 +81,8 @@ const LEGACY_WORKSPACE_PAGES: Record<string, string> = {
 
 export function resolveLegacyWorkspaceTarget(pathname: string): string {
   const page = pathname.replace(/^\/dashboard\/?/, '').split('/')[0].toLowerCase()
+  // LLM catalog moved to the LLM portal
+  if (page === 'models') return '/llm/models'
   const section = LEGACY_WORKSPACE_PAGES[page]
   return section ? `${CONSOLE_BASE}/${section}` : CONSOLE_BASE
 }
