@@ -1923,48 +1923,6 @@
   font-weight: 650;
   letter-spacing: -0.01em;
 }
-.ov-steps {
-  display: grid;
-  gap: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.ov-step {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 16px 20px;
-  padding: 20px 4px;
-  border-top: 1px solid var(--line);
-  min-height: 72px;
-}
-.ov-step:first-child {
-  border-top: 0;
-  padding-top: 8px;
-}
-.ov-step:last-child {
-  padding-bottom: 4px;
-}
-.ov-step > svg {
-  width: 22px;
-  height: 22px;
-  color: var(--ink-3);
-}
-.ov-step.is-done > svg {
-  color: var(--brand);
-}
-.ov-step__text {
-  display: grid;
-  gap: 6px;
-}
-.ov-step__text strong {
-  font-size: 1rem;
-}
-.ov-step__text small {
-  font-size: 0.88rem;
-  line-height: 1.45;
-}
 .ov-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2048,13 +2006,6 @@
 @media (max-width: 640px) {
   .ov-stats {
     grid-template-columns: 1fr;
-  }
-  .ov-step {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-  .ov-step > :last-child {
-    grid-column: 2;
-    justify-self: start;
   }
   .llm-overview-page__head {
     align-items: flex-start;

@@ -171,6 +171,9 @@ describe('Customer Deployments (GPU provider API)', () => {
   it('renders all four summary cards with accurate calculations', async () => {
     await renderDeployments()
     const text = document.body.textContent ?? ''
+    const summaryGrid = document.querySelector('[aria-label="Deployments summary"]')
+    expect(summaryGrid?.classList.contains('cx-grid')).toBe(true)
+    expect(summaryGrid?.classList.contains('cx-grid--4')).toBe(true)
     expect(text).toContain('TOTAL DEPLOYMENTS')
     expect(text).toContain('RUNNING ENDPOINTS')
     expect(text).toContain('PROVISIONING')
@@ -223,6 +226,21 @@ describe('Customer Deployments (GPU provider API)', () => {
     expect(document.body.textContent).toContain('Deploy New Model Endpoint')
     expect(document.body.textContent).toContain('₹118/hr') // pre-selected L40S offering price
 
+    const gpuSelect = document.querySelector('select#cx-deploy-gpu')
+    expect(gpuSelect).toBeNull()
+    const gpuInput = document.querySelector<HTMLInputElement>('input#cx-deploy-gpu')
+    expect(gpuInput).toBeTruthy()
+    expect(gpuInput?.readOnly).toBe(true)
+    expect(gpuInput?.value).toBe('NVIDIA L40S Tensor Core')
+    expect(document.body.textContent).not.toContain('NVIDIA L4 Tensor Core')
+
+    const modelSelect = document.querySelector<HTMLSelectElement>('select#cx-deploy-model')
+    expect(modelSelect).toBeTruthy()
+    expect([...(modelSelect?.options ?? [])].map((o) => o.value)).toEqual([
+      'Qwen2.5 7B Instruct',
+      'Llama 3.1 8B Instruct',
+    ])
+
     await click(document.querySelector('.cx-check input[type="checkbox"]'))
     await click(buttonByText('Deploy Endpoint'))
 
@@ -231,6 +249,27 @@ describe('Customer Deployments (GPU provider API)', () => {
     expect((post.body as Record<string, unknown>).idempotency_key).toEqual(expect.any(String))
     expect(post.body).not.toHaveProperty('hourly_rate')
     expect(document.body.textContent).toContain('launched')
+  })
+
+  it('shows unavailable state without falling back to another GPU when ?gpu= has no matching offering', async () => {
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20H200')
+    expect(document.querySelector('select#cx-deploy-gpu')).toBeNull()
+    const gpuInput = document.querySelector<HTMLInputElement>('input#cx-deploy-gpu')
+    expect(gpuInput?.readOnly).toBe(true)
+    expect(gpuInput?.value).toBe('NVIDIA H200')
+    expect(document.body.textContent).toContain('NVIDIA H200 is not available right now.')
+    expect(document.body.textContent).not.toContain('NVIDIA L4 Tensor Core')
+    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(true)
+  })
+
+  it('allows selecting GPUs when opened via New Deployment after closing a marketplace-selected popup', async () => {
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L40S')
+    expect(document.querySelector('input#cx-deploy-gpu')).toBeTruthy()
+    await click(buttonByText('Cancel'))
+    await click(document.querySelector('button[aria-label="New deployment"]'))
+    const gpuSelect = document.querySelector<HTMLSelectElement>('select#cx-deploy-gpu')
+    expect(gpuSelect).toBeTruthy()
+    expect(gpuSelect?.options.length).toBe(2)
   })
 
   it('shows the provider failure message and keeps the dialog open', async () => {
