@@ -110,7 +110,7 @@ export const FAQ: FaqEntry[] = [
       'Create an API key on the API keys page and copy it when it is shown — it is displayed only once. Then send a POST request to /api/v1/inference with your key as a bearer token and a JSON body containing a prompt (optionally max_tokens and temperature). The API keys page has ready-to-copy cURL and Python examples, and the playground lets you try a request from the browser.',
     links: [
       { label: 'API keys', to: 'api-keys' },
-      { label: 'Inference playground', to: 'playground' },
+      { label: 'LLM Playground', to: '/llm/playground' },
     ],
   },
   {
@@ -126,15 +126,15 @@ export const FAQ: FaqEntry[] = [
     question: 'Why is the playground disabled?',
     answer:
       'The playground only runs when the inference service reports that its model provider is configured, and it re-checks this before every run. When the provider is missing or the service cannot be reached, running is disabled and the console says why. Nothing is ever simulated.',
-    links: [{ label: 'Inference playground', to: 'playground' }],
+    links: [{ label: 'Open LLM Playground', to: '/llm/playground' }],
   },
   {
     id: 'catalogue',
     category: 'Inference & models',
     question: 'Are the models in the LLM catalog available to run?',
     answer:
-      'No. The LLM catalog is a reference catalogue of open-weight model specifications plus a GPU memory estimator. It does not show what Inferxe is serving, and it shows no prices or availability.',
-    links: [{ label: 'LLM catalog', to: 'models' }],
+      'No. The LLM catalog lives in the LLM portal. It is a reference catalogue of open-weight model specifications plus a GPU memory estimator. It does not show what Inferxe is serving, and it shows no prices or availability.',
+    links: [{ label: 'LLM catalog', to: '/llm/models' }],
   },
   {
     id: 'estimator',

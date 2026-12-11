@@ -30,6 +30,7 @@ from inference.supabase_telemetry import (
     get_telemetry_repository,
     sanitize_diagnostic_text,
 )
+from providers.llm_router import price_usage, resolve_gateway_model
 from providers.nvidia.nvidia_provider import NVIDIAProvider, configured_models
 
 logger = logging.getLogger("inferxe.service")
@@ -401,10 +402,21 @@ class InferenceService:
             if inference_ollama_enabled()
             else ("demo" if demo_inference_enabled() else "nvidia")
         )
-        if requested_model and requested_model not in allowed_models:
+        # "<provider>/<model>" ids (groq/, openrouter/, gemini/, cerebras/) go to that provider's adapter.
+        gateway = resolve_gateway_model(requested_model) if requested_model else None
+        if gateway is not None:
+            gateway_adapter, gateway_upstream_model = gateway
+            active_provider_name = gateway_adapter.provider_id
+            if not gateway_adapter.is_available():
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"Provider '{active_provider_name}' is not enabled on this server.",
+                )
+        elif requested_model and requested_model not in allowed_models:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Unsupported model '{requested_model[:100]}'. Supported models: {', '.join(sorted(allowed_models))}.",
+                detail=f"Unsupported model '{requested_model[:100]}'. Supported models: {', '.join(sorted(allowed_models))}"
+                " (other providers: GET /api/v1/inference/models).",
             )
         model_override = requested_model if requested_model and requested_model != default_model else None
 
@@ -412,7 +424,7 @@ class InferenceService:
         # a 503 with a generic message, not a 422 echoing server config, and no request was attempted,
         # so no telemetry row is written.
         try:
-            provider = self.provider
+            provider = None if gateway is not None else self.provider
         except ValueError as e:
             logger.error("Inference provider is not configured: %s", sanitize_diagnostic_text(e))
             raise HTTPException(
@@ -425,13 +437,24 @@ class InferenceService:
             fallback_model = model_override or self._resolve_model_name(request, provider=provider)
             inference_attempted = True
 
-            # Call existing NVIDIA provider directly
-            result = provider.generate(
-                prompt=validated_prompt,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                **({"model": model_override} if model_override else {}),
-            )
+            if gateway is not None:
+                result = gateway_adapter.chat_complete(
+                    messages=[{"role": "user", "content": validated_prompt}],
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    model=gateway_upstream_model,
+                )
+                # Report and bill under the gateway id the customer chose (upstream ids drop the prefix).
+                if isinstance(result, dict):
+                    result["model"] = requested_model
+            else:
+                # Call existing NVIDIA provider directly
+                result = provider.generate(
+                    prompt=validated_prompt,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    **({"model": model_override} if model_override else {}),
+                )
 
             # Parse & validate provider payload inside exception/telemetry protection
             (
@@ -457,7 +480,7 @@ class InferenceService:
                     request_id=request_id,
                     telemetry_repo=telemetry_repo,
                     api_key=api_key,
-                    provider_name="nvidia",
+                    provider_name=active_provider_name,
                     model=fallback_model,
                     status="failed",
                     prompt_tokens=0,
@@ -575,7 +598,7 @@ class InferenceService:
                         request_id=request_id,
                         telemetry_repo=telemetry_repo,
                         api_key=api_key,
-                        provider_name="nvidia",
+                        provider_name=active_provider_name,
                         model=fallback_model,
                         status="failed",
                         prompt_tokens=0,
@@ -599,7 +622,7 @@ class InferenceService:
                     request_id=request_id,
                     telemetry_repo=telemetry_repo,
                     api_key=api_key,
-                    provider_name="nvidia",
+                    provider_name=active_provider_name,
                     model=fallback_model,
                     status="failed",
                     prompt_tokens=0,
@@ -641,6 +664,8 @@ class InferenceService:
                 completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
             ),
+            latency_ms=latency_ms,
+            cost=price_usage(model_name, prompt_tokens, completion_tokens)["customer_cost"],
         )
 
     def _record_telemetry(
@@ -665,11 +690,20 @@ class InferenceService:
             organization_id = getattr(api_key, "organization_id", None) if api_key is not None else None
             deployment_id = getattr(api_key, "deployment_id", None) if api_key is not None else None
 
+            billing = price_usage(model, prompt_tokens, completion_tokens)
+            # `cost` is the customer price (provider cost + Inferxe commission), INR; provider cost is logged.
             cost = calculate_inference_cost(
                 model_name=model,
                 input_tokens=prompt_tokens,
                 output_tokens=completion_tokens,
+                explicit_cost=billing["customer_cost"],
             )
+            if billing["priced"]:
+                logger.info(
+                    "billing provider=%s model=%s tokens=%d+%d provider_cost_inr=%.8f commission_inr=%.8f customer_cost_inr=%.8f",
+                    provider_name, model, prompt_tokens, completion_tokens,
+                    billing["provider_cost"], billing["commission"], billing["customer_cost"],
+                )
 
             repo.record_inference_request(
                 request_id=request_id,

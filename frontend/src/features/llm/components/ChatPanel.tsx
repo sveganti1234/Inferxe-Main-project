@@ -1,47 +1,88 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Bot, Code2, Loader2, Plus, Send, Sparkles, Square, TriangleAlert, User, Zap } from 'lucide-react'
-import { Button } from '../../../components/ui/Button'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { Link } from 'react-router-dom'
+import {
+  BookOpen,
+  Bot,
+  Check,
+  ChevronDown,
+  Globe2,
+  Loader2,
+  Mic,
+  Plus,
+  Search,
+  Send,
+  Square,
+  Terminal,
+  TriangleAlert,
+  User,
+  Wrench,
+} from 'lucide-react'
 import {
   CHAT_MAX_MESSAGE_CHARS,
   ChatError,
   fetchChatAvailability,
+  fetchRoutedModels,
+  formatPrice,
+  modelName,
   sendChat,
   type ChatAvailability,
   type ChatMessage,
   type ChatReply,
-  type ChatRoute,
+  type RoutedModel,
 } from '../data/chatClient'
+import { LLM_PATHS } from '../paths'
 
-type Turn = ChatMessage & { meta?: Pick<ChatReply, 'model' | 'route' | 'routeLabel' | 'usage'> }
-
-const ROUTE_INFO: Record<ChatRoute, { label: string; hint: string; icon: typeof Zap; example: string }> = {
-  fast: { label: 'Quick answer', hint: 'Short questions and everyday chat', icon: Zap, example: 'What is an LLM gateway?' },
-  code: { label: 'Code', hint: 'Code, bugs and stack traces', icon: Code2, example: 'Write a Python function that removes duplicates from a list' },
-  reasoning: { label: 'Reasoning', hint: 'Maths and step-by-step explanations', icon: Sparkles, example: 'Explain step by step why the sky is blue' },
+function shortModel(id: string) {
+  const slash = id.lastIndexOf('/')
+  return slash >= 0 ? id.slice(slash + 1) : id
 }
 
+type Turn = ChatMessage & { meta?: Omit<ChatReply, 'reply'> }
+
+const SUGGESTIONS: { icon: typeof Globe2; tone: string; text: string }[] = [
+  { icon: Globe2, tone: 'travel', text: '7-day Japan trip itinerary with key highlights' },
+  { icon: BookOpen, tone: 'lit', text: "Themes and characters in Shakespeare's Hamlet" },
+  { icon: Terminal, tone: 'code', text: 'Python script for TensorFlow image classification' },
+  { icon: Wrench, tone: 'tune', text: 'Fine-tuning a BERT model for sentiment analysis' },
+]
+
 /**
- * The multi-model chat: route cards, conversation log and composer. It calls the LLM portal chat API with
- * the customer's session token and keeps the conversation only in component state.
- * `model` pins every message to one model picked in the marketplace instead of routing.
+ * Playground chat stage: suggestion grid + conversation + composer.
+ * Model / token / temperature controls live elsewhere (to be re-added later).
  */
-export function ChatPanel({ model }: { model?: string }) {
+export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   const [availability, setAvailability] = useState<ChatAvailability | null>(null)
   const [availabilityError, setAvailabilityError] = useState<string | null>(null)
+  const [routed, setRouted] = useState<RoutedModel[]>([])
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
+  const [streamed, setStreamed] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [chosen, setChosen] = useState<string | undefined>(pinnedModel)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [modelQuery, setModelQuery] = useState('')
+  const [menuBox, setMenuBox] = useState<{ bottom: number; right: number } | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const autoBtnRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchChatAvailability(controller.signal)
-      .then(setAvailability)
+    // Routed models are optional: without them the picker still lists every provider's models.
+    Promise.all([fetchChatAvailability(controller.signal), fetchRoutedModels(controller.signal).catch(() => [])])
+      .then(([a, r]) => {
+        setRouted(r)
+        setAvailability(a)
+      })
       .catch((err) => {
-        if (!controller.signal.aborted) setAvailabilityError(err instanceof ChatError ? err.message : 'The chat service is unavailable.')
+        if (!controller.signal.aborted) {
+          setAvailabilityError(err instanceof ChatError ? err.message : 'The chat service is unavailable.')
+        }
       })
     return () => {
       controller.abort()
@@ -52,28 +93,101 @@ export function ChatPanel({ model }: { model?: string }) {
   useEffect(() => {
     const list = listRef.current
     if (list) list.scrollTop = list.scrollHeight
-  }, [turns, sending])
+  }, [turns, sending, streamed])
 
-  const unavailable = availabilityError ?? (availability && !availability.enabled ? 'No model provider is configured on the server, so the chat cannot answer yet.' : null)
-  const canSend = !sending && !unavailable && draft.trim().length > 0
+  const placeMenu = () => {
+    const btn = autoBtnRef.current
+    if (!btn) return
+    const rect = btn.getBoundingClientRect()
+    setMenuBox({
+      bottom: window.innerHeight - rect.top + 8,
+      right: Math.max(12, window.innerWidth - rect.right),
+    })
+  }
+
+  const openPicker = () => {
+    setModelQuery('')
+    placeMenu()
+    setPickerOpen(true)
+  }
+
+  useEffect(() => {
+    if (!pickerOpen) return
+    searchRef.current?.focus()
+    const onPointer = (event: MouseEvent) => {
+      const target = event.target as Node
+      if (menuRef.current?.contains(target) || autoBtnRef.current?.contains(target)) return
+      setPickerOpen(false)
+    }
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setPickerOpen(false)
+    }
+    const onLayout = () => placeMenu()
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onLayout)
+    window.addEventListener('scroll', onLayout, true)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onLayout)
+      window.removeEventListener('scroll', onLayout, true)
+    }
+  }, [pickerOpen])
+
+  const enabledModels = availability?.models.filter((m) => m.enabled) ?? []
+  const routedChoices = routed.filter((r) => r.id !== 'auto')
+  const targetModel =
+    (chosen
+      ? (enabledModels.find((m) => m.id === chosen) ?? routed.find((m) => m.id === chosen))
+      : undefined) ??
+    routed.find((m) => m.id === 'auto') ??
+    enabledModels.find((m) => m.id === availability?.defaultModel) ??
+    enabledModels[0]
+  const unavailable =
+    availabilityError ??
+    (availability && !availability.enabled
+      ? 'No model provider is configured on the server, so the chat cannot answer yet.'
+      : availability && chosen && !enabledModels.some((m) => m.id === chosen) && !routedChoices.some((m) => m.id === chosen)
+        ? `${chosen} is not available right now. Pick another model.`
+        : null)
+  const modelLabel = chosen || 'Auto routing'
+  const autoLabel = chosen ? shortModel(chosen) : 'Auto'
+  const modelChoices = enabledModels.filter((m) => {
+    const q = modelQuery.trim().toLowerCase()
+    return !q || m.id.toLowerCase().includes(q) || modelName(m).toLowerCase().includes(q) || m.provider.toLowerCase().includes(q)
+  })
+  const canSend = !sending && !unavailable && !!targetModel && draft.trim().length > 0
+  const placeholder = unavailable
+    ? 'Chat is unavailable'
+    : turns.length
+      ? 'Send follow-up'
+      : `Message ${modelLabel}`
 
   const send = async (text = draft) => {
     const content = text.trim()
-    if (!content || sending || unavailable) return
+    if (!content || sending || unavailable || !targetModel) return
     const history: Turn[] = [...turns, { role: 'user', content }]
     setTurns(history)
     setDraft('')
     setError(null)
+    setStreamed('')
     setSending(true)
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const r = await sendChat(history.map(({ role, content }) => ({ role, content })), controller.signal, model)
-      setTurns((t) => [...t, { role: 'assistant', content: r.reply, meta: r }])
+      const { reply, ...meta } = await sendChat(
+        history.map(({ role, content: c }) => ({ role, content: c })),
+        targetModel.id,
+        controller.signal,
+        { route: 'cheapest', onText: setStreamed },
+      )
+      setTurns((t) => [...t, { role: 'assistant', content: reply, meta }])
     } catch (err) {
       setError(err instanceof ChatError ? err.message : 'The chat could not answer this message.')
     } finally {
       abortRef.current = null
+      setStreamed('')
       setSending(false)
       inputRef.current?.focus()
     }
@@ -89,7 +203,7 @@ export function ChatPanel({ model }: { model?: string }) {
     inputRef.current?.focus()
   }
 
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void send()
@@ -97,36 +211,20 @@ export function ChatPanel({ model }: { model?: string }) {
   }
 
   return (
-    <>
-      {!model && (
-      <ul className="chat-routes" aria-label="How messages are routed">
-        {(Object.keys(ROUTE_INFO) as ChatRoute[]).map((route) => {
-          const { label, hint, icon: Icon } = ROUTE_INFO[route]
-          return (
-            <li key={route} className="chat-routes__item">
-              <Icon aria-hidden />
-              <span>
-                <strong>{label}</strong>
-                <small>{hint}</small>
-                {availability?.routes?.[route] && <code>{availability.routes[route]}</code>}
-              </span>
-            </li>
-          )
-        })}
-      </ul>
-      )}
-
-      <div className="glass glass--deep chat-panel">
-        <div className="chat-panel__bar">
-          <span className="dim">{turns.length ? `${turns.length} message${turns.length === 1 ? '' : 's'}` : 'New conversation'}</span>
-          <Button variant="ghost" size="sm" icon={<Plus aria-hidden />} onClick={newChat} disabled={!turns.length && !draft}>
-            New chat
-          </Button>
+    <div className="llm-playground">
+      <section className="llm-playground__stage" aria-label="Chat">
+        <div className="llm-playground__stage-bar">
+          <span className="dim">
+            {turns.length ? `${turns.length} message${turns.length === 1 ? '' : 's'}` : 'New conversation'}
+            {' · '}
+            {modelLabel}
+          </span>
         </div>
 
-        {availability?.demo && (
+        {availability?.demo && (!chosen || chosen === availability.defaultModel) && (
           <p className="chat-notice" role="status">
-            <TriangleAlert aria-hidden /> Demo mode: the server has no model key, so replies are simulated and no model is called.
+            <TriangleAlert aria-hidden /> Demo mode: the server has no model key, so replies are simulated and no model is
+            called.
           </p>
         )}
         {unavailable && (
@@ -135,18 +233,29 @@ export function ChatPanel({ model }: { model?: string }) {
           </p>
         )}
 
-        <div className="chat-log" ref={listRef} aria-live="polite">
+        <div className="llm-playground__log chat-log" ref={listRef} aria-live="polite">
           {turns.length === 0 && !sending ? (
-            <div className="chat-empty">
-              <Bot aria-hidden />
-              <p className="muted">{model ? 'Try one of these.' : 'Try one of these — each goes to a different model.'}</p>
-              <div className="chat-empty__examples">
-                {(Object.keys(ROUTE_INFO) as ChatRoute[]).map((route) => (
-                  <button key={route} type="button" className="chat-example" onClick={() => void send(ROUTE_INFO[route].example)} disabled={!!unavailable}>
-                    <span className="tag">{ROUTE_INFO[route].label}</span>
-                    <span>{ROUTE_INFO[route].example}</span>
-                  </button>
-                ))}
+            <div className="llm-playground__empty">
+              <p className="llm-playground__empty-title">Try a prompt to get started</p>
+              <div className="llm-playground__suggestions" role="list">
+                {SUGGESTIONS.map((s) => {
+                  const Icon = s.icon
+                  return (
+                    <button
+                      key={s.text}
+                      type="button"
+                      role="listitem"
+                      className={`llm-playground__suggestion llm-playground__suggestion--${s.tone}`}
+                      onClick={() => void send(s.text)}
+                      disabled={!!unavailable || !targetModel}
+                    >
+                      <span className="llm-playground__suggestion-icon" aria-hidden>
+                        <Icon size={18} />
+                      </span>
+                      <span>{s.text}</span>
+                    </button>
+                  )
+                })}
               </div>
             </div>
           ) : (
@@ -157,14 +266,25 @@ export function ChatPanel({ model }: { model?: string }) {
                 </span>
                 <div className="chat-msg__body">
                   <span className="sr-only">{t.role === 'user' ? 'You' : 'Inferxe'}:</span>
-                  <p className="chat-msg__text">{t.content}</p>
+                  <p className="chat-msg__text">
+                    {t.content || (
+                      <span className="dim">
+                        The model returned no text (reasoning models can spend the whole token budget thinking). Try again or pick another model.
+                      </span>
+                    )}
+                  </p>
                   {t.meta && (
                     <p className="chat-msg__meta">
-                      <span className="tag">{t.meta.routeLabel}</span>
+                      {t.meta.provider && <span className="tag">{t.meta.provider}</span>}
                       <span>
                         Answered by <code>{t.meta.model}</code>
                       </span>
-                      <span className="dim">{t.meta.usage.totalTokens} tokens</span>
+                      <span className="dim">
+                        {t.meta.usage.promptTokens} in + {t.meta.usage.completionTokens} out tokens
+                      </span>
+                      {t.meta.latencyMs !== null && <span className="dim">{(t.meta.latencyMs / 1000).toFixed(2)} s</span>}
+                      {t.meta.cost !== null && <span className="dim">{formatPrice(t.meta.cost, t.meta.currency)}</span>}
+                      {t.meta.fallbackFrom.length > 0 && <span className="dim">after {t.meta.fallbackFrom.join(', ')} failed</span>}
                     </p>
                   )}
                 </div>
@@ -177,9 +297,13 @@ export function ChatPanel({ model }: { model?: string }) {
                 <Bot />
               </span>
               <div className="chat-msg__body">
-                <p className="chat-msg__text dim">
-                  <Loader2 className="spin" aria-hidden /> {model ? 'Thinking…' : 'Choosing a model and thinking…'}
-                </p>
+                {streamed ? (
+                  <p className="chat-msg__text">{streamed}</p>
+                ) : (
+                  <p className="chat-msg__text dim">
+                    <Loader2 className="spin" aria-hidden /> {chosen ? 'Thinking…' : 'Choosing a model and thinking…'}
+                  </p>
+                )}
               </div>
             </article>
           )}
@@ -192,39 +316,142 @@ export function ChatPanel({ model }: { model?: string }) {
         )}
 
         <form
-          className="chat-composer"
+          className="llm-playground__composer chat-composer"
           onSubmit={(e) => {
             e.preventDefault()
             void send()
           }}
         >
-          <label htmlFor="chat-input" className="sr-only">
-            Message
-          </label>
-          <textarea
-            id="chat-input"
-            ref={inputRef}
-            className="textarea chat-composer__input"
-            rows={2}
-            value={draft}
-            maxLength={CHAT_MAX_MESSAGE_CHARS}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder={unavailable ? 'Chat is unavailable' : 'Message Inferxe…  (Enter to send, Shift+Enter for a new line)'}
-            disabled={!!unavailable}
-          />
-          {sending ? (
-            <Button type="button" variant="glass" icon={<Square aria-hidden />} onClick={stop}>
-              Stop
-            </Button>
-          ) : (
-            <Button type="submit" icon={<Send aria-hidden />} disabled={!canSend}>
-              Send
-            </Button>
-          )}
+          <div className="chat-composer__shell">
+            <button
+              type="button"
+              className="chat-composer__new"
+              onClick={newChat}
+              disabled={!turns.length && !draft}
+              aria-label="New chat"
+              title="New chat"
+            >
+              <Plus aria-hidden size={18} strokeWidth={2.25} />
+            </button>
+            <label htmlFor="chat-input" className="sr-only">
+              Message
+            </label>
+            <textarea
+              id="chat-input"
+              ref={inputRef}
+              className="chat-composer__input"
+              rows={1}
+              value={draft}
+              maxLength={CHAT_MAX_MESSAGE_CHARS}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder={placeholder}
+              disabled={!!unavailable}
+            />
+            <div className="chat-composer__tools">
+              <button
+                type="button"
+                ref={autoBtnRef}
+                className="chat-composer__auto"
+                title={modelLabel}
+                aria-haspopup="dialog"
+                aria-expanded={pickerOpen}
+                onClick={() => (pickerOpen ? setPickerOpen(false) : openPicker())}
+              >
+                {autoLabel}
+                <ChevronDown aria-hidden size={14} strokeWidth={2.25} />
+              </button>
+              <button type="button" className="chat-composer__mic" disabled aria-label="Voice input" title="Voice input coming soon">
+                <Mic aria-hidden size={18} strokeWidth={2} />
+              </button>
+              {sending ? (
+                <button type="button" className="chat-composer__send" onClick={stop} aria-label="Stop">
+                  <Square aria-hidden size={14} fill="currentColor" />
+                </button>
+              ) : (
+                <button type="submit" className="chat-composer__send" disabled={!canSend} aria-label="Send">
+                  <Send aria-hidden size={16} strokeWidth={2.25} />
+                </button>
+              )}
+            </div>
+          </div>
+          {pickerOpen &&
+            menuBox &&
+            createPortal(
+              <div
+                ref={menuRef}
+                className="model-picker"
+                role="dialog"
+                aria-label="Choose a model"
+                style={{ bottom: menuBox.bottom, right: menuBox.right }}
+              >
+                <label className="model-picker__search">
+                  <Search aria-hidden size={15} />
+                  <span className="sr-only">Search models</span>
+                  <input
+                    ref={searchRef}
+                    type="search"
+                    value={modelQuery}
+                    placeholder="Search models"
+                    onChange={(e) => setModelQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.preventDefault()
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="model-picker__row model-picker__row--auto"
+                  onClick={() => {
+                    setChosen(undefined)
+                    setPickerOpen(false)
+                  }}
+                >
+                  <span>Auto</span>
+                  <span className={`model-picker__switch ${chosen ? '' : 'is-on'}`} aria-hidden />
+                </button>
+                <ul className="model-picker__list">
+                  {modelChoices.length === 0 ? (
+                    <li className="model-picker__empty">
+                      {availability
+                        ? 'No models match your search.'
+                        : availabilityError
+                          ? 'The model list is unavailable.'
+                          : 'Models are still loading.'}
+                    </li>
+                  ) : (
+                    modelChoices.map((m) => {
+                      const selected = chosen === m.id
+                      return (
+                        <li key={m.id}>
+                          <button
+                            type="button"
+                            className={`model-picker__row ${selected ? 'is-selected' : ''}`}
+                            onClick={() => {
+                              setChosen(m.id)
+                              setPickerOpen(false)
+                            }}
+                          >
+                            <span className="model-picker__name" title={m.id}>
+                              {modelName(m)}
+                            </span>
+                            {m.id === availability?.defaultModel && <span className="model-picker__badge">Default</span>}
+                            {selected && <Check aria-hidden size={16} strokeWidth={2.5} />}
+                          </button>
+                        </li>
+                      )
+                    })
+                  )}
+                </ul>
+                <Link to={LLM_PATHS.models} className="model-picker__more" onClick={() => setPickerOpen(false)}>
+                  More Models
+                </Link>
+              </div>,
+              autoBtnRef.current?.closest('.llm-app') ?? document.body,
+            )}
         </form>
         <p className="chat-fine dim">Conversations are not saved. Do not share passwords or personal data.</p>
-      </div>
-    </>
+      </section>
+    </div>
   )
 }

@@ -41,14 +41,13 @@ beforeEach(() => {
 describe('console navigation', () => {
   it('defines the approved sections with unique paths', () => {
     expect(CONSOLE_SECTIONS.map((s) => s.id)).toEqual([
-      'overview', 'models', 'gpus', 'playground', 'deployments', 'wishlist', 'storage', 'api-keys', 'ssh-keys',
+      'overview', 'gpus', 'playground', 'deployments', 'wishlist', 'storage', 'api-keys', 'ssh-keys',
       'developer', 'orders', 'usage', 'notifications', 'billing', 'checkout', 'rewards', 'profile', 'settings', 'help',
     ])
-    expect(new Set(CONSOLE_SECTIONS.map((s) => s.path)).size).toBe(19)
+    expect(new Set(CONSOLE_SECTIONS.map((s) => s.path)).size).toBe(18)
   })
 
   it('labels availability honestly', () => {
-    expect(getSection('models').availability).toBe('reference')
     expect(getSection('deployments').availability).toBe('unavailable')
     expect(getSection('developer').availability).toBe('simulated')
     expect(getSection('api-keys').availability).toBe('live')
@@ -174,7 +173,7 @@ describe('console shell', () => {
   it('renders the sidebar, real identity and live signals on the home page', async () => {
     const view = await renderConsole('/dashboard/app', okHandlers())
     const navItems = view.host.querySelectorAll('.cx-nav__item')
-    expect(navItems).toHaveLength(18) // 19 sections; the standalone SSH Keys page is routable but not listed
+    expect(navItems).toHaveLength(16) // 18 sections; Inference Playground and the standalone SSH Keys page are routable but not listed
     expect(view.host.querySelector('.cx-org')).toBeNull() // display-only organization card removed
     expect(view.host.querySelector('.cx-quota')).toBeNull() // monthly spend limit card removed from sidebar
     expect(view.host.querySelector('.cx-account__name')?.textContent).toBe('Ada Lovelace')
@@ -238,7 +237,7 @@ describe('console shell', () => {
     }))
     expect(view.host.querySelector('.cx-iconbtn__count')).toBeNull()
     expect(view.text()).toContain('Inference status unknown')
-    expect(view.host.querySelectorAll('.cx-nav__item')).toHaveLength(18) // 19 sections; the standalone SSH Keys page is routable but not listed
+    expect(view.host.querySelectorAll('.cx-nav__item')).toHaveLength(16) // 18 sections; Inference Playground and the standalone SSH Keys page are routable but not listed
     view.unmount()
   })
 

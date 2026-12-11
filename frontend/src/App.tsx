@@ -326,7 +326,13 @@ export default function App() {
       <Navbar />
       <CommandPalette />
       <ScrollManager at={page} />
-      <AnimatePresence mode="wait" initial={false}>
+      <AnimatePresence
+        mode="wait"
+        initial={false}
+        onExitComplete={() => {
+          if (!page.hash) window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior })
+        }}
+      >
         <motion.main
           id="main"
           key={page.pathname}
@@ -345,6 +351,7 @@ export default function App() {
               <Route path="/pricing" element={<Pricing />} />
               <Route path="/security" element={<Security />} />
               <Route path="/company" element={<Company />} />
+              <Route path="/company/:section" element={<Company />} />
               <Route path="/contact" element={<Contact />} />
               <Route path="/privacy" element={<Legal kind="privacy" />} />
               <Route path="/terms" element={<Legal kind="terms" />} />

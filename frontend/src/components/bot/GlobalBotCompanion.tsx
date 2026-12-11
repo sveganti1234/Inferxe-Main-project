@@ -281,7 +281,7 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
   ) {
     return "### Customer Console Guide:\n\n" +
       "• [Overview](/dashboard/app): your account at a glance, built from your real records.\n" +
-      "• [LLM catalog](/dashboard/app/models): a reference catalogue of open-weight models and a GPU memory estimator. Reference specs only, not live availability or pricing.\n" +
+      "• [LLM catalog](/llm/models): a reference catalogue of open-weight models and a GPU memory estimator. Reference specs only, not live availability or pricing.\n" +
       "• [GPU marketplace](/dashboard/app/gpus): GPU capacity listed by providers. You can save listings; ordering is not available yet.\n" +
       "• [Inference playground](/dashboard/app/playground): send a prompt with your API key when the inference service is available.\n" +
       "• [Deployments](/dashboard/app/deployments): read-only records. Provisioning is not available yet.\n" +
@@ -309,7 +309,7 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
       "• **NVIDIA A100 (80 GB / 40 GB HBM2)**: High-bandwidth enterprise AI and deep learning compute.\n" +
       "• **NVIDIA RTX 4090 (24 GB GDDR6X)**: High-performance workstation GPU for local AI development and testing.\n" +
       "• **NVIDIA A30 (24 GB HBM2)**: Mainstream enterprise AI and inference workloads.\n\n" +
-      "You can browse live availability and save listings in the [GPU marketplace](/dashboard/app/gpus), or estimate required VRAM in the [LLM catalog](/dashboard/app/models)."
+      "You can browse live availability and save listings in the [GPU marketplace](/dashboard/app/gpus), or estimate required VRAM in the [LLM catalog](/llm/models)."
     )
   }
 
@@ -338,7 +338,7 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
       "   • Create an API key in [API keys](/dashboard/app/api-keys).\n" +
       "   • Send your inference requests to `POST /api/v1/inference` with your bearer token.\n" +
       "   • Test prompts in real time via the [Inference playground](/dashboard/app/playground).\n" +
-      "5. **Size Memory Before Renting**: Open the [LLM catalog](/dashboard/app/models) to calculate exact VRAM and KV-cache requirements for your target model and context length."
+      "5. **Size Memory Before Renting**: Open the [LLM catalog](/llm/models) to calculate exact VRAM and KV-cache requirements for your target model and context length."
     )
   }
 
@@ -392,7 +392,7 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
     !q.includes('compare')
   ) {
     return (
-      "Sign in at `/login` first. Then open [GPU marketplace](/dashboard/app/gpus) (or `/gpus`) to browse GPUs, [LLM catalog](/dashboard/app/models) to check model sizes, or `/llm` and `/llm/playground` to chat with AI models."
+      "Sign in at `/login` first. Then open [GPU marketplace](/dashboard/app/gpus) (or `/gpus`) to browse GPUs, [LLM catalog](/llm/models) to check model sizes, or `/llm` and `/llm/playground` to chat with AI models."
     )
   }
 
@@ -421,7 +421,7 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
       )
     }
     return (
-      "Browse GPUs (`/gpus`) and planning prices (`/pricing`) freely, or sign in at `/login` to check model sizes (`/dashboard/app/models`) and chat in `/llm/playground`. Please follow our draft [Terms](/terms) and [Privacy](/privacy) policy (no abuse, rate-limit bypassing, or unlawful use)."
+      "Browse GPUs (`/gpus`) and planning prices (`/pricing`) freely, or sign in at `/login` to check model sizes (`/llm/models`) and chat in `/llm/playground`. Please follow our draft [Terms](/terms) and [Privacy](/privacy) policy (no abuse, rate-limit bypassing, or unlawful use)."
     )
   }
 
@@ -466,7 +466,7 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
       "1. Create an API key on [API keys](/dashboard/app/api-keys) and copy it when it is shown (it is displayed only once).\n" +
       "2. Send a request with `POST /api/v1/inference`, using your key as a bearer token and a JSON body with a `prompt` (optionally `max_tokens` and `temperature`). The server chooses the model.\n" +
       "3. Try it in the [Inference playground](/dashboard/app/playground) when the inference service reports that its provider is configured.\n" +
-      "4. Size a model for a GPU with the [LLM catalog](/dashboard/app/models) estimator (reference estimates only)."
+      "4. Size a model for a GPU with the [LLM catalog](/llm/models) estimator (reference estimates only)."
   }
 
   // 3j. Model Catalog & Supported Models
@@ -482,13 +482,13 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
   ) {
     return (
       "### Supported Models in Inferxe Reference Catalog:\n\n" +
-      "You can explore open-weight models and run memory sizing in the [LLM catalog](/dashboard/app/models):\n" +
+      "You can explore open-weight models and run memory sizing in the [LLM catalog](/llm/models):\n" +
       "• **Llama 3.3 / 3.1 (8B, 70B)**: Meta's flagship language models for general reasoning, conversation, and code.\n" +
       "• **Qwen 2.5 / Coder (7B, 14B, 32B, 72B)**: High-capability multilingual and coding models.\n" +
       "• **Mistral & Mixtral (7B, 8x7B, 8x22B MoE)**: High-efficiency MoE architectures optimized for fast inference.\n" +
       "• **DeepSeek-R1 / V3 (671B MoE / distilled 7B–70B)**: Premier open reasoning models.\n" +
       "• **Gemma 2 (2B, 9B, 27B)**: Google's lightweight open-weight models.\n\n" +
-      "Visit the [LLM catalog](/dashboard/app/models) to calculate exact VRAM (weights + KV cache) for your target context length."
+      "Visit the [LLM catalog](/llm/models) to calculate exact VRAM (weights + KV cache) for your target context length."
     )
   }
 
@@ -631,7 +631,7 @@ export function getBotReply(query: string, currentPath: string = '/'): string {
   return (
     "I can help you with Inferxe in simple steps:\n\n" +
     "• **Browse GPUs**: Check GPU planning rates on [GPU marketplace](/dashboard/app/gpus) (from ₹60/hr for L4).\n" +
-    "• **Check Model Fit**: See which GPU fits an AI model on [LLM catalog](/dashboard/app/models).\n" +
+    "• **Check Model Fit**: See which GPU fits an AI model on [LLM catalog](/llm/models).\n" +
     "• **Chat with Models**: Try the LLM Portal at `/llm` and `/llm/playground` after signing in.\n" +
     "• **API Keys & Billing**: Manage keys at [API keys](/dashboard/app/api-keys) or view credits at [Billing & wallet](/dashboard/app/billing).\n\n" +
     "Try asking something like: *'H100 price'*, *'which GPU for a 14B model'*, or *'how to log in'*."
