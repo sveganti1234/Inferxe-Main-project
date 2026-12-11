@@ -9,10 +9,17 @@ import logging
 from typing import Optional
 from decimal import Decimal
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
-from .auth import AuthenticatedUser, get_current_user, require_admin_user, require_superadmin_user
-from .service import NotificationService
+from .auth import (
+    AuthenticatedUser,
+    get_current_user,
+    get_verified_cognito_identity,
+    require_admin_user,
+    require_internal_service,
+    require_superadmin_user,
+)
+from .service import NotificationService, ProfileConflictError
 from .db import PG_DB, PG_HOST, DBConnection, PoolTimeoutError, HEALTH_CHECK_POOL_WAIT_SECONDS
 
 logger = logging.getLogger("inferxe.notifications.router")
@@ -103,6 +110,105 @@ class GpuAlertTriggerRequest(BaseModel):
     title: str = Field(..., min_length=1)
     message: str = Field(..., min_length=1)
     idempotency_key: Optional[str] = None
+
+
+class ProfileSyncRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, max_length=150)
+    username: Optional[str] = Field(default=None, max_length=150)
+    organization: Optional[str] = Field(default=None, max_length=255)
+    phone_number: Optional[str] = Field(default=None, max_length=64)
+
+
+class InternalNotificationCreateRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    title: str = Field(..., min_length=1, max_length=255)
+    message: str = Field(..., min_length=1)
+    notification_type: str = Field(default="SYSTEM_ALERT", min_length=1, max_length=64)
+    related_entity_id: Optional[str] = Field(default=None, max_length=128)
+    metadata: Optional[dict] = None
+    idempotency_key: Optional[str] = Field(default=None, max_length=255)
+
+# ── Profile Synchronization & Internal Notification Endpoints ──
+
+@router.post("/profiles/sync")
+def sync_customer_profile_endpoint(
+    req: Optional[ProfileSyncRequest] = None,
+    user: AuthenticatedUser = Depends(get_verified_cognito_identity),
+):
+    """
+    Ensure the authenticated Cognito customer has an active row in PostgreSQL `profiles`
+    before notification creation or wallet operations run.
+    """
+    claims = user.claims or {}
+    payload = req or ProfileSyncRequest()
+    full_name = (
+        payload.full_name
+        or claims.get("name")
+        or claims.get("preferred_username")
+        or str(user.email).split("@")[0]
+    )
+    username = payload.username or claims.get("cognito:username") or str(user.email).split("@")[0]
+    phone_number = payload.phone_number or claims.get("phone_number")
+    raw_auth_time = claims.get("auth_time")
+    try:
+        auth_time = int(raw_auth_time) if raw_auth_time is not None else None
+    except (TypeError, ValueError):
+        auth_time = None
+
+    try:
+        profile = NotificationService.sync_customer_profile(
+            user_id=user.user_id,
+            email=str(user.email),
+            full_name=full_name,
+            username=username,
+            organization=payload.organization,
+            phone_number=phone_number,
+            auth_time=auth_time,
+        )
+        return {"ok": True, "profile": profile}
+    except ProfileConflictError as pce:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(pce),
+        )
+    except PermissionError as pe:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(pe),
+        )
+    except ValueError as ve:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(ve),
+        )
+
+
+@router.post("/notifications/internal", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_internal_service)])
+def create_internal_notification(req: InternalNotificationCreateRequest, response: Response):
+    """
+    Authoritative internal notification persistence endpoint for loopback Inferxe backend services.
+    Requires HMAC-SHA256 service signature, optional idempotency_key deduplication via notification_outbox,
+    and an existing PostgreSQL `profiles.user_id` row.
+    """
+    try:
+        result = NotificationService.create_customer_notification_checked(
+            user_id=req.user_id,
+            title=req.title,
+            message=req.message,
+            notification_type=req.notification_type,
+            related_entity_id=req.related_entity_id,
+            metadata=req.metadata,
+            idempotency_key=req.idempotency_key,
+        )
+        if result.get("duplicate"):
+            response.status_code = status.HTTP_200_OK
+            return {"ok": True, "duplicate": True, "notification": None}
+        return {"ok": True, "duplicate": False, "notification": result}
+    except LookupError as le:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
 
 # ── Diagnostic & Health Endpoints ──
 
@@ -389,6 +495,20 @@ def process_wallet_transaction(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Credit must be greater than 0 and at most {MAX_ADMIN_CREDIT:,}.")
         admin_credit = {"administrator_email": user.email or user.user_id, "reason": reason}
     try:
+        tx_status = (req.status or "completed").strip().lower()
+        if tx_status == "failed":
+            target_uid = req.target_user_id or user.user_id
+            direction = "credit" if req.amount >= 0 else "debit"
+            tx_type = (req.type or ("top_up" if req.amount >= 0 else "usage_charge")).strip() or "usage_charge"
+            return NotificationService.record_wallet_transaction_failure(
+                user_id=target_uid,
+                amount=abs(req.amount),
+                reason=req.reason or req.description or "Wallet transaction failed.",
+                transaction_type=tx_type,
+                direction=direction,
+                description=req.description or "Wallet Transaction",
+                idempotency_key=req.idempotency_key,
+            )
         if req.amount >= 0:
             result = NotificationService.process_wallet_recharge(
                 user_id=req.target_user_id or user.user_id,
@@ -430,7 +550,34 @@ def process_wallet_refund_endpoint(
         )
         return result
     except ValueError as ve:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+        msg = str(ve)
+        if "not found" not in msg.lower():
+            try:
+                NotificationService.record_wallet_transaction_failure(
+                    user_id=user.user_id,
+                    amount=float(req.amount),
+                    reason=msg,
+                    transaction_type="refund",
+                    direction="credit",
+                    description=req.description or "Wallet refund",
+                    idempotency_key=f"refund_fail:{req.idempotency_key}" if req.idempotency_key else None,
+                    notification_type="REFUND_FAILED",
+                    title="Refund Failed",
+                    original_transaction_id=req.original_transaction_id,
+                )
+            except Exception as rec_err:
+                logger.warning("Failed to record refund failure audit/notification: %s", type(rec_err).__name__)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+
+
+@router.get("/wallet/admin/customers/{customer_id}/overview")
+def admin_get_customer_wallet_and_payments(
+    customer_id: str,
+    limit: int = Query(50, ge=1, le=200),
+    admin: AuthenticatedUser = Depends(require_admin_user),
+):
+    """Admin-only: Returns customer wallet balance, transactions (including failed/refunds/top-ups), and payment orders."""
+    return NotificationService.get_customer_wallet_and_payments_admin(customer_id, limit=limit)
 
 @router.get("/wallet/balance")
 def get_wallet_balance(

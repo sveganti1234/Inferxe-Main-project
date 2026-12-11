@@ -7954,7 +7954,7 @@
   color: var(--cx-accent-2);
 }
 
-/* ── Real-Time Customer Toast Popups (Bottom-Right) ────────────────────────── */
+/* ── Real-Time Customer Toast Popups (Bottom-Right, Theme-Aware) ───────────── */
 .cx-toast-viewport {
   position: fixed;
   bottom: 24px;
@@ -7968,70 +7968,247 @@
 }
 
 .cx-toast {
+  --cx-toast-bg: linear-gradient(145deg, #060b05 0%, #0d170a 55%, #060b05 100%);
+  --cx-toast-bg-color: #070e06;
+  --cx-toast-border: rgba(80, 227, 150, 0.45);
+  --cx-toast-shadow:
+    0 18px 48px -8px rgba(0, 0, 0, 0.8),
+    0 0 28px -2px rgba(80, 227, 150, 0.22),
+    inset 0 1px 0 rgba(80, 227, 150, 0.25);
+  --cx-toast-title: #ffffff;
+  --cx-toast-desc: #94a3b8;
+  --cx-toast-time: var(--cx-text-3, #9eada3);
+  --cx-toast-close: rgba(255, 255, 255, 0.55);
+  --cx-toast-close-hover: #ffffff;
+  --cx-toast-close-hover-bg: rgba(255, 255, 255, 0.12);
+  --cx-toast-icon-border: #50e396;
+  --cx-toast-icon-bg: rgba(80, 227, 150, 0.12);
+  --cx-toast-icon-color: #50e396;
+  --cx-toast-icon-shadow:
+    0 0 16px rgba(80, 227, 150, 0.35),
+    inset 0 0 10px rgba(80, 227, 150, 0.15);
+  --cx-toast-progress-track: rgba(80, 227, 150, 0.15);
+  --cx-toast-progress-bar: #50e396;
+  --cx-toast-progress-shadow: 0 0 10px #50e396, 0 0 4px #50e396;
+
   pointer-events: auto;
   position: relative !important;
   bottom: auto !important;
   right: auto !important;
   margin: 0 !important;
-  box-shadow:
-    0 18px 48px -8px rgba(0, 0, 0, 0.8),
-    0 0 28px -2px rgba(80, 227, 150, 0.22),
-    inset 0 1px 0 rgba(80, 227, 150, 0.25);
+  background: var(--cx-toast-bg) !important;
+  background-color: var(--cx-toast-bg-color) !important;
+  border-color: var(--cx-toast-border) !important;
+  box-shadow: var(--cx-toast-shadow) !important;
 }
 
-.cx-toast--warning {
-  border-color: rgba(239, 68, 68, 0.5) !important;
-  box-shadow:
-    0 18px 48px -8px rgba(0, 0, 0, 0.8),
-    0 0 28px -2px rgba(239, 68, 68, 0.25),
-    inset 0 1px 0 rgba(239, 68, 68, 0.25) !important;
-}
-.cx-toast--warning .cx-toast__icon,
-.cx-toast--warning .mw-toast-icon-wrap {
-  border-color: #ef4444 !important;
-  color: #ef4444 !important;
-  background: rgba(239, 68, 68, 0.12) !important;
-  box-shadow: 0 0 16px rgba(239, 68, 68, 0.35) !important;
-}
-.cx-toast--warning .cx-toast__icon svg,
-.cx-toast--warning .mw-toast-icon-wrap svg {
-  color: #ef4444 !important;
-  stroke: #ef4444 !important;
-}
-.cx-toast--warning .cx-toast__progress-bar,
-.cx-toast--warning .mw-toast-progress-bar {
-  background: #ef4444 !important;
-  box-shadow: 0 0 10px #ef4444 !important;
+.cx-toast .cx-toast__title,
+.cx-toast .mw-toast-title {
+  color: var(--cx-toast-title) !important;
 }
 
-.cx-toast--info {
-  border-color: rgba(56, 189, 248, 0.5) !important;
-  box-shadow:
-    0 18px 48px -8px rgba(0, 0, 0, 0.8),
-    0 0 28px -2px rgba(56, 189, 248, 0.25),
-    inset 0 1px 0 rgba(56, 189, 248, 0.25) !important;
+.cx-toast .cx-toast__message,
+.cx-toast .mw-toast-desc {
+  color: var(--cx-toast-desc) !important;
 }
-.cx-toast--info .cx-toast__icon,
-.cx-toast--info .mw-toast-icon-wrap {
-  border-color: #38bdf8 !important;
-  color: #38bdf8 !important;
-  background: rgba(56, 189, 248, 0.12) !important;
-  box-shadow: 0 0 16px rgba(56, 189, 248, 0.35) !important;
+
+.cx-toast .cx-toast__close,
+.cx-toast .mw-toast-close {
+  color: var(--cx-toast-close) !important;
 }
-.cx-toast--info .cx-toast__icon svg,
-.cx-toast--info .mw-toast-icon-wrap svg {
-  color: #38bdf8 !important;
-  stroke: #38bdf8 !important;
+
+.cx-toast .cx-toast__close:hover,
+.cx-toast .mw-toast-close:hover {
+  color: var(--cx-toast-close-hover) !important;
+  background: var(--cx-toast-close-hover-bg) !important;
 }
-.cx-toast--info .cx-toast__progress-bar,
-.cx-toast--info .mw-toast-progress-bar {
-  background: #38bdf8 !important;
-  box-shadow: 0 0 10px #38bdf8 !important;
+
+.cx-toast .cx-toast__icon,
+.cx-toast .mw-toast-icon-wrap {
+  border-color: var(--cx-toast-icon-border) !important;
+  color: var(--cx-toast-icon-color) !important;
+  background: var(--cx-toast-icon-bg) !important;
+  box-shadow: var(--cx-toast-icon-shadow) !important;
+}
+
+.cx-toast .cx-toast__icon svg,
+.cx-toast .mw-toast-icon-wrap svg {
+  color: var(--cx-toast-icon-color) !important;
+  stroke: var(--cx-toast-icon-color) !important;
+}
+
+.cx-toast .cx-toast__progress,
+.cx-toast .mw-toast-progress {
+  background: var(--cx-toast-progress-track) !important;
 }
 
 .cx-toast__progress-bar,
 .mw-toast-progress-bar {
+  background: var(--cx-toast-progress-bar, #50e396) !important;
+  box-shadow: var(--cx-toast-progress-shadow, 0 0 10px #50e396) !important;
   animation: cxToastProgress 5000ms linear forwards !important;
+}
+
+.cx-toast__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cx-toast__time {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--cx-toast-time);
+  white-space: nowrap;
+}
+
+/* Dark / Forest tone variations */
+.cx-toast--warning {
+  --cx-toast-border: rgba(79, 201, 138, 0.5);
+  --cx-toast-shadow:
+    0 18px 48px -8px rgba(0, 0, 0, 0.82),
+    0 0 26px -2px rgba(79, 201, 138, 0.22),
+    inset 0 1px 0 rgba(140, 242, 189, 0.22);
+  --cx-toast-icon-border: #4fc98a;
+  --cx-toast-icon-color: #8cf2bd;
+  --cx-toast-icon-bg: rgba(79, 201, 138, 0.16);
+  --cx-toast-icon-shadow:
+    0 0 16px rgba(79, 201, 138, 0.3),
+    inset 0 0 10px rgba(79, 201, 138, 0.14);
+  --cx-toast-progress-bar: #4fc98a;
+  --cx-toast-progress-shadow: 0 0 10px rgba(79, 201, 138, 0.8);
+}
+
+.cx-toast--info {
+  --cx-toast-border: rgba(80, 227, 150, 0.45);
+  --cx-toast-shadow:
+    0 18px 48px -8px rgba(0, 0, 0, 0.8),
+    0 0 28px -2px rgba(80, 227, 150, 0.22),
+    inset 0 1px 0 rgba(80, 227, 150, 0.25);
+  --cx-toast-icon-border: #50e396;
+  --cx-toast-icon-color: #50e396;
+  --cx-toast-icon-bg: rgba(80, 227, 150, 0.12);
+  --cx-toast-icon-shadow:
+    0 0 16px rgba(80, 227, 150, 0.35),
+    inset 0 0 10px rgba(80, 227, 150, 0.15);
+  --cx-toast-progress-bar: #50e396;
+  --cx-toast-progress-shadow: 0 0 10px #50e396, 0 0 4px #50e396;
+}
+
+.cx-toast--success {
+  --cx-toast-border: rgba(80, 227, 150, 0.58);
+  --cx-toast-shadow:
+    0 18px 48px -8px rgba(0, 0, 0, 0.82),
+    0 0 30px -2px rgba(80, 227, 150, 0.3),
+    inset 0 1px 0 rgba(80, 227, 150, 0.32);
+  --cx-toast-icon-border: #50e396;
+  --cx-toast-icon-color: #50e396;
+  --cx-toast-icon-bg: rgba(80, 227, 150, 0.16);
+  --cx-toast-icon-shadow:
+    0 0 18px rgba(80, 227, 150, 0.4),
+    inset 0 0 10px rgba(80, 227, 150, 0.18);
+  --cx-toast-progress-bar: #50e396;
+  --cx-toast-progress-shadow: 0 0 10px #50e396, 0 0 4px #50e396;
+}
+
+.cx-toast--neutral {
+  --cx-toast-border: rgba(114, 230, 172, 0.36);
+  --cx-toast-shadow:
+    0 18px 48px -8px rgba(0, 0, 0, 0.8),
+    0 0 22px -4px rgba(114, 230, 172, 0.18),
+    inset 0 1px 0 rgba(114, 230, 172, 0.2);
+  --cx-toast-icon-border: rgba(114, 230, 172, 0.75);
+  --cx-toast-icon-color: #72e6ac;
+  --cx-toast-icon-bg: rgba(114, 230, 172, 0.1);
+  --cx-toast-icon-shadow: 0 0 14px rgba(114, 230, 172, 0.25);
+  --cx-toast-progress-bar: rgba(114, 230, 172, 0.85);
+  --cx-toast-progress-shadow: 0 0 8px rgba(114, 230, 172, 0.6);
+}
+
+/* Light Mode adaptation (follows .cx-app[data-cx-theme='light'] and [data-theme='light']) */
+:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast {
+  --cx-toast-bg: linear-gradient(145deg, #ffffff 0%, #f4fbf7 58%, #ecf7f1 100%);
+  --cx-toast-bg-color: #ffffff;
+  --cx-toast-border: rgba(22, 163, 74, 0.45);
+  --cx-toast-shadow:
+    0 14px 36px -12px rgba(15, 40, 28, 0.16),
+    0 4px 16px -4px rgba(19, 122, 80, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  --cx-toast-title: var(--cx-text, #0f1d17);
+  --cx-toast-desc: var(--cx-text-2, #26362e);
+  --cx-toast-time: var(--cx-text-3, #4a5b52);
+  --cx-toast-close: rgba(15, 29, 23, 0.58);
+  --cx-toast-close-hover: #0f1d17;
+  --cx-toast-close-hover-bg: rgba(19, 122, 80, 0.12);
+  --cx-toast-icon-border: #16a34a;
+  --cx-toast-icon-color: #137a50;
+  --cx-toast-icon-bg: rgba(22, 163, 74, 0.12);
+  --cx-toast-icon-shadow:
+    0 2px 10px rgba(19, 122, 80, 0.16),
+    inset 0 0 8px rgba(22, 163, 74, 0.1);
+  --cx-toast-progress-track: rgba(19, 122, 80, 0.14);
+  --cx-toast-progress-bar: #16a34a;
+  --cx-toast-progress-shadow: 0 0 6px rgba(22, 163, 74, 0.3);
+}
+
+:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast--success {
+  --cx-toast-border: rgba(22, 163, 74, 0.58);
+  --cx-toast-shadow:
+    0 14px 36px -12px rgba(15, 40, 28, 0.18),
+    0 6px 20px -4px rgba(22, 163, 74, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --cx-toast-icon-border: #16a34a;
+  --cx-toast-icon-color: #15803d;
+  --cx-toast-icon-bg: rgba(22, 163, 74, 0.16);
+  --cx-toast-progress-bar: #16a34a;
+}
+
+:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast--info {
+  --cx-toast-border: rgba(22, 163, 74, 0.45);
+  --cx-toast-icon-border: #16a34a;
+  --cx-toast-icon-color: #137a50;
+  --cx-toast-icon-bg: rgba(22, 163, 74, 0.12);
+  --cx-toast-progress-bar: #16a34a;
+}
+
+:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast--warning {
+  --cx-toast-border: rgba(19, 122, 80, 0.52);
+  --cx-toast-shadow:
+    0 14px 36px -12px rgba(15, 40, 28, 0.17),
+    0 5px 18px -4px rgba(19, 122, 80, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --cx-toast-icon-border: #137a50;
+  --cx-toast-icon-color: #0f5c3c;
+  --cx-toast-icon-bg: rgba(19, 122, 80, 0.16);
+  --cx-toast-progress-bar: #137a50;
+  --cx-toast-progress-shadow: 0 0 6px rgba(19, 122, 80, 0.28);
+}
+
+:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast--neutral {
+  --cx-toast-border: rgba(19, 122, 80, 0.34);
+  --cx-toast-shadow:
+    0 14px 34px -12px rgba(15, 40, 28, 0.14),
+    0 4px 14px -4px rgba(19, 122, 80, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --cx-toast-icon-border: rgba(19, 122, 80, 0.72);
+  --cx-toast-icon-color: #137a50;
+  --cx-toast-icon-bg: rgba(19, 122, 80, 0.1);
+  --cx-toast-progress-bar: rgba(19, 122, 80, 0.85);
+}
+
+@media (max-width: 640px) {
+  .cx-toast-viewport {
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    max-width: none;
+  }
+  .cx-toast {
+    min-width: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
 }
 
 @keyframes cxToastProgress {

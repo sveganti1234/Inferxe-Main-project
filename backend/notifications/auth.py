@@ -6,6 +6,8 @@ and strict role-based authorization (admin vs customer).
 
 import os
 import sys
+import hmac
+import hashlib
 import json
 import time
 import logging
@@ -657,6 +659,10 @@ def assert_profile_active(user: AuthenticatedUser) -> None:
             detail="Account status could not be verified. Please try again shortly.",
         )
     if row is None:
+        logger.warning(
+            "Refused access for user '%s': no matching profile row in PostgreSQL profiles table.",
+            user.user_id,
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Finish signing in to the Inferxe console before using this feature.",
@@ -695,6 +701,78 @@ def admin_session_cookie_token(request: Optional[Request]) -> str:
     if alg != "HS256":
         raise _unauthorized("Only administrator sessions are accepted from the session cookie.")
     return token
+
+
+def invalidate_profile_cache(user_id: Optional[str] = None) -> None:
+    """Clear cached active-profile status for a user (or all users) after profile sync."""
+    if user_id:
+        _ACTIVE_PROFILE_CACHE.pop(str(user_id), None)
+    else:
+        _ACTIVE_PROFILE_CACHE.clear()
+
+
+def get_verified_cognito_identity(
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(security_bearer),
+) -> AuthenticatedUser:
+    """Verify a Cognito ID Bearer token without requiring an existing profiles row (for profile sync)."""
+    if not credentials or not credentials.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing Authorization header with Bearer Cognito ID token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    user = verify_cognito_jwt(credentials.credentials)
+    if user.is_admin or user.claims.get("token_use") != "id":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Customer profile synchronization requires a Cognito ID token.",
+        )
+    if not user.email or not str(user.email).strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cognito ID token must include a verified email address.",
+        )
+    return user
+
+
+def _resolve_internal_service_secret() -> str:
+    return (
+        os.environ.get("NOTIFICATIONS_INTERNAL_SECRET", "").strip()
+        or os.environ.get("ADMIN_SESSION_SECRET", "").strip()
+    )
+
+
+def require_internal_service(request: Request) -> None:
+    """Authenticate internal loopback Node -> 8002 calls via HMAC-SHA256 signature."""
+    secret = _resolve_internal_service_secret()
+    if not secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Internal service authentication is not configured.",
+        )
+    client_host = (request.client.host if request.client else "") or ""
+    if client_host and client_host not in {"127.0.0.1", "::1", "::ffff:127.0.0.1", "testclient"}:
+        logger.warning("Rejected internal notification request from non-loopback host: %s", client_host)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+    ts_raw = (request.headers.get("x-internal-timestamp") or "").strip()
+    sig = (request.headers.get("x-internal-signature") or "").strip().lower()
+    if not ts_raw or not sig:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing internal service signature.")
+    try:
+        ts = int(ts_raw)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid internal service timestamp.")
+    if abs(int(time.time()) - ts) > 60:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Expired internal service signature.")
+
+    expected = hmac.new(
+        secret.encode("utf-8"),
+        f"{ts}:inferxe-internal-notifications".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid internal service signature.")
 
 
 def get_current_user(

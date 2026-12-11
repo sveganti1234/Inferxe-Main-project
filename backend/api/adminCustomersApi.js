@@ -80,7 +80,7 @@ async function getCustomerAccount(supabase, customerId, now) {
   if (!profile) return null
   const monthStart = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString()
 
-  const [organization, wallet, transactions, monthDebits, deployments, policy, budget, plan, history] = await Promise.all([
+  const [organization, wallet, transactions, monthDebits, deployments, policy, budget, plan, history, paymentOrders] = await Promise.all([
     profile.organization_id
       ? supabase.from('organizations').select('id, name').eq('id', profile.organization_id).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -113,10 +113,19 @@ async function getCustomerAccount(supabase, customerId, now) {
       .in('action', ACCOUNT_AUDIT_ACTIONS)
       .order('created_at', { ascending: false })
       .limit(50),
+    Promise.resolve(
+      supabase
+        .from('payment_orders')
+        .select('id, gateway, amount, currency, status, gateway_txn_id, result_code, result_message, credited_at, created_at, updated_at')
+        .eq('user_id', customerId)
+        .order('created_at', { ascending: false })
+        .limit(50),
+    ).catch(() => ({ data: [], error: null })),
   ])
   for (const r of [organization, wallet, transactions, monthDebits, deployments, policy, budget, plan, history]) {
     if (r.error) throw r.error
   }
+  const paymentOrderRows = paymentOrders && !paymentOrders.error && Array.isArray(paymentOrders.data) ? paymentOrders.data : []
 
   const walletCurrency = str(wallet.data?.currency)?.trim() || null
   const spendCurrency = walletCurrency || 'INR'
@@ -145,6 +154,19 @@ async function getCustomerAccount(supabase, customerId, now) {
       description: str(t.description),
       balance_after: finite(t.balance_after),
       created_at: str(t.created_at),
+    })),
+    payment_orders: paymentOrderRows.map((p) => ({
+      id: p.id,
+      gateway: str(p.gateway) || 'paytm',
+      amount: finite(p.amount),
+      currency: str(p.currency)?.trim() || 'INR',
+      status: str(p.status),
+      gateway_txn_id: str(p.gateway_txn_id),
+      result_code: str(p.result_code),
+      result_message: str(p.result_message),
+      credited_at: str(p.credited_at),
+      created_at: str(p.created_at),
+      updated_at: str(p.updated_at),
     })),
     spend: {
       month_start: monthStart,

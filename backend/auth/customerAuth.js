@@ -112,6 +112,47 @@ const PROFILE_SYNC_FAILED = {
   error: 'Your customer profile could not be synchronized. Please try again or contact Inferxe support.',
 }
 
+async function syncProfileToNotificationsService({
+  token,
+  fullName,
+  username,
+  organization,
+  phoneNumber,
+}) {
+  const notificationsPort = parseInt(process.env.NOTIFICATIONS_PORT || '8002', 10) || 8002
+  const url = `http://127.0.0.1:${notificationsPort}/api/profiles/sync`
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        full_name: fullName,
+        username,
+        organization,
+        phone_number: phoneNumber,
+      }),
+      signal: AbortSignal.timeout(5000),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const err = new Error(body?.detail || `Notifications service profile sync failed (${res.status}).`)
+      err.statusCode = res.status
+      err.code = res.status === 409 ? 'PROFILE_LINK_REFUSED' : 'POSTGRES_PROFILE_SYNC_FAILED'
+      throw err
+    }
+    return body?.profile || null
+  } catch (err) {
+    if (err?.statusCode === 409 || err?.statusCode === 403) {
+      throw err
+    }
+    console.error('[customer-auth] PostgreSQL profile sync via notifications service (8002) failed:', err?.message || err)
+    return null
+  }
+}
+
 async function syncProfile(
   req,
   res,
@@ -120,6 +161,7 @@ async function syncProfile(
     getSupabaseClient = getSupabaseAdminClient,
     // Write path (Supabase REST via supabaseCustomerService); injectable like the dependencies above.
     saveCustomerProfile = upsertCustomerProfile,
+    syncPostgresProfile = syncProfileToNotificationsService,
   } = {}
 ) {
   const token = getBearerToken(req)
@@ -282,6 +324,29 @@ async function syncProfile(
     if (!customerRecord?.cognito_sub || customerRecord.cognito_sub !== claims.sub) {
       console.error('[customer-auth] Profile synchronization returned no profile for this subject.')
       return sendJson(res, 500, PROFILE_SYNC_FAILED)
+    }
+
+    // Ensure PostgreSQL `public.profiles` (used by 8002 notifications/wallet & 8001 inference)
+    // is populated even when INFERXE_LOCAL_MOCK_SUPABASE=1 routes Supabase REST calls to the dev mock.
+    if (!isTestRun() || syncPostgresProfile !== syncProfileToNotificationsService) {
+      try {
+        await syncPostgresProfile({
+          token,
+          fullName,
+          username,
+          organization: customerRecord.organization || explicitOrg || null,
+          phoneNumber: claims.phone_number || null,
+        })
+      } catch (pgSyncErr) {
+        if (pgSyncErr?.statusCode === 409 || pgSyncErr?.statusCode === 403) {
+          return sendJson(res, pgSyncErr.statusCode, {
+            ok: false,
+            code: pgSyncErr.code,
+            error: pgSyncErr.message,
+          })
+        }
+        console.error('[customer-auth] Unexpected PostgreSQL profile sync error:', pgSyncErr?.message || pgSyncErr)
+      }
     }
 
     // Keep SQLite customer database in sync for Customer Management dashboard

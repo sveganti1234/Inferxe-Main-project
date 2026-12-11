@@ -13,8 +13,13 @@ from decimal import Decimal, ROUND_HALF_UP
 import psycopg2
 from psycopg2.extras import RealDictCursor, execute_values
 from .db import DBConnection, protect_service_tables
+from .auth import invalidate_profile_cache
 
 logger = logging.getLogger("inferxe.notifications.service")
+
+
+class ProfileConflictError(Exception):
+    """Raised when an email is already bound to a different Cognito subject."""
 
 _SCHEMA_CACHE: Dict[str, Dict[str, str]] = {}
 _SCHEMA_LOCK = threading.Lock()
@@ -523,12 +528,18 @@ class NotificationService:
         """Notification side effect of a wallet/deployment transaction.
 
         If notifications.user_id has an FK to profiles (as the Supabase schema may) and the user has no
-        profile row, only the notification is skipped (FK error 23503, logged) instead of aborting and
+        profile row, only the notification is skipped (FK error 23503, logged as error) instead of aborting and
         rolling back the money/deployment change. Any other error still propagates.
         """
         nid = cls._create_notification_in_broadcast(cur, **kwargs)
         if nid is None:
-            logger.warning("Notification skipped for user '%s': no matching profile row (FK 23503).", kwargs.get("user_id"))
+            logger.error(
+                "Notification persistence failed for user '%s' (type=%s, related_entity_id=%s): "
+                "no matching profile row in PostgreSQL profiles table (notifications_user_id_fkey).",
+                kwargs.get("user_id"),
+                kwargs.get("notification_type"),
+                kwargs.get("related_entity_id"),
+            )
         return nid
 
     @classmethod
@@ -542,7 +553,7 @@ class NotificationService:
         metadata: Optional[Dict[str, Any]] = None,
         related_entity_id: Optional[str] = None,
     ) -> Optional[str]:
-        """Insert broadcast notification safely using a SAVEPOINT so stale user IDs do not abort batch transactions."""
+        """Insert broadcast notification safely using a SAVEPOINT so stale user IDs log clearly without aborting batch transactions."""
         sp_name = f"sp_notif_{uuid.uuid4().hex[:8]}"
         in_tx = not getattr(cur.connection, "autocommit", True)
         if in_tx:
@@ -565,8 +576,23 @@ class NotificationService:
                 cur.execute(f"ROLLBACK TO SAVEPOINT {sp_name};")
             pgcode = getattr(exc, "pgcode", None)
             if pgcode == "23503":
-                logger.debug("Skipped broadcast notification for user '%s' (no matching profile row).", user_id)
+                logger.error(
+                    "Notification persistence failed for user '%s' (type=%s, related_entity_id=%s, pgcode=%s): %s",
+                    user_id,
+                    notification_type,
+                    related_entity_id,
+                    pgcode,
+                    exc,
+                )
                 return None
+            logger.error(
+                "Notification database insert failed for user '%s' (type=%s, pgcode=%s, %s): %s",
+                user_id,
+                notification_type,
+                pgcode,
+                type(exc).__name__,
+                exc,
+            )
             raise
 
     @classmethod
@@ -1280,15 +1306,59 @@ class NotificationService:
                     }))
                 )
 
-            title = "Wallet Recharge Successful"
-            message = f"₹{amount:,.0f} has been successfully added to your wallet. Updated balance: ₹{new_balance:,.0f}."
+            if admin_credit is not None:
+                title = "Wallet Credited by Admin"
+                message = (
+                    f"₹{amount:,.2f} was credited to your wallet by an administrator ({admin_credit['reason']}). "
+                    f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
+                )
+                recharge_notif_type = "WALLET_ADMIN_CREDIT"
+                recharge_meta = {
+                    "amount": float(amount),
+                    "balance": float(new_balance),
+                    "updated_balance": float(new_balance),
+                    "transaction_id": tx_id,
+                    "status": "completed",
+                    "source": "admin",
+                    "credited_by": admin_credit["administrator_email"],
+                    "reason": admin_credit["reason"],
+                }
+            elif idem_key.startswith("paytm:"):
+                title = "Money Added to Wallet"
+                message = (
+                    f"₹{amount:,.2f} has been successfully added to your wallet. "
+                    f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
+                )
+                recharge_notif_type = "WALLET_RECHARGE_SUCCESS"
+                recharge_meta = {
+                    "amount": float(amount),
+                    "balance": float(new_balance),
+                    "updated_balance": float(new_balance),
+                    "transaction_id": tx_id,
+                    "status": "completed",
+                    "payment_order_id": idem_key.split(":", 1)[1],
+                }
+            else:
+                title = "Wallet Recharge Successful"
+                message = (
+                    f"₹{amount:,.2f} has been successfully added to your wallet. "
+                    f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
+                )
+                recharge_notif_type = "WALLET_RECHARGE_SUCCESS"
+                recharge_meta = {
+                    "amount": float(amount),
+                    "balance": float(new_balance),
+                    "updated_balance": float(new_balance),
+                    "transaction_id": tx_id,
+                    "status": "completed",
+                }
             cls._notify_owner(
                 cur,
                 user_id=user_id,
                 title=title,
                 message=message,
-                notification_type="WALLET_RECHARGE_SUCCESS",
-                metadata={"amount": float(amount), "balance": float(new_balance), "transaction_id": tx_id},
+                notification_type=recharge_notif_type,
+                metadata=recharge_meta,
                 related_entity_id=tx_id
             )
 
@@ -1355,21 +1425,31 @@ class NotificationService:
             # Determine new alert tier
             new_alert_level = curr_alert_level
             threshold_alert_needed = False
+            threshold_notif_type = "LOW_WALLET_BALANCE"
             threshold_title = ""
             threshold_msg = ""
 
-            if new_balance <= 25.0:
-                if curr_alert_level != "CRITICAL":
+            if new_balance <= 0:
+                if curr_alert_level != "EXHAUSTED":
+                    new_alert_level = "EXHAUSTED"
+                    threshold_alert_needed = True
+                    threshold_notif_type = "WALLET_EXHAUSTED"
+                    threshold_title = "Wallet Balance Exhausted"
+                    threshold_msg = (
+                        f"Your wallet balance has reached ₹0.00. Please add funds to avoid GPU workload interruption."
+                    )
+            elif new_balance <= 25.0:
+                if curr_alert_level not in ("CRITICAL", "EXHAUSTED"):
                     new_alert_level = "CRITICAL"
                     threshold_alert_needed = True
                     threshold_title = "Critical Wallet Balance Alert"
-                    threshold_msg = f"Your wallet balance is critically low at ₹{new_balance:,.0f}. Active workloads may be suspended soon. Please recharge immediately."
+                    threshold_msg = f"Your wallet balance is critically low at ₹{new_balance:,.2f}. Active workloads may be suspended soon. Please recharge immediately."
             elif new_balance <= 100.0:
-                if curr_alert_level not in ("WARNING", "CRITICAL"):
+                if curr_alert_level not in ("WARNING", "CRITICAL", "EXHAUSTED"):
                     new_alert_level = "WARNING"
                     threshold_alert_needed = True
                     threshold_title = "Low Wallet Balance Warning"
-                    threshold_msg = f"Your wallet balance is low at ₹{new_balance:,.0f}. Please top up your wallet to ensure uninterrupted GPU compute."
+                    threshold_msg = f"Your wallet balance is low at ₹{new_balance:,.2f}. Please top up your wallet to ensure uninterrupted GPU compute."
             else:
                 new_alert_level = "NORMAL"
 
@@ -1406,10 +1486,20 @@ class NotificationService:
             cls._notify_owner(
                 cur,
                 user_id=user_id,
-                title="Wallet Transaction Successful",
-                message=f"₹{amount:,.0f} has been deducted from your wallet. Remaining balance: ₹{new_balance:,.0f}.",
+                title="Wallet Debit Successful",
+                message=(
+                    f"₹{amount:,.2f} has been deducted from your wallet ({description}). "
+                    f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
+                ),
                 notification_type="WALLET_DEBIT",
-                metadata={"amount": float(amount), "remaining_balance": float(new_balance), "transaction_id": tx_id},
+                metadata={
+                    "amount": float(amount),
+                    "remaining_balance": float(new_balance),
+                    "updated_balance": float(new_balance),
+                    "transaction_id": tx_id,
+                    "status": "completed",
+                    "description": description,
+                },
                 related_entity_id=tx_id
             )
 
@@ -1420,8 +1510,14 @@ class NotificationService:
                     user_id=user_id,
                     title=threshold_title,
                     message=threshold_msg,
-                    notification_type="LOW_WALLET_BALANCE",
-                    metadata={"balance": float(new_balance), "tier": new_alert_level},
+                    notification_type=threshold_notif_type,
+                    metadata={
+                        "balance": float(new_balance),
+                        "updated_balance": float(new_balance),
+                        "tier": new_alert_level,
+                        "transaction_id": tx_id,
+                        "status": "completed",
+                    },
                     related_entity_id=tx_id
                 )
 
@@ -1599,18 +1695,37 @@ class NotificationService:
                     )
                 )
 
-            # Create WALLET_REFUND notification
+            # Create refund lifecycle notifications inside the same atomic commit
             cls._notify_owner(
                 cur,
                 user_id=user_id,
-                title="Wallet Refund Successful",
-                message=f"₹{amount} has been refunded to your wallet. Updated balance: ₹{new_balance}.",
+                title="Refund Initiated",
+                message=f"Refund of ₹{amount:,.2f} initiated for transaction {original_transaction_id}.",
+                notification_type="REFUND_INITIATED",
+                metadata={
+                    "amount": str(amount),
+                    "transaction_id": tx_id,
+                    "original_transaction_id": original_transaction_id,
+                    "status": "initiated",
+                },
+                related_entity_id=tx_id,
+            )
+            cls._notify_owner(
+                cur,
+                user_id=user_id,
+                title="Refund Credited to Wallet",
+                message=(
+                    f"₹{amount:,.2f} has been refunded to your wallet. "
+                    f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
+                ),
                 notification_type="WALLET_REFUND",
                 metadata={
                     "amount": str(amount),
                     "balance": str(new_balance),
+                    "updated_balance": str(new_balance),
                     "transaction_id": tx_id,
                     "original_transaction_id": original_transaction_id,
+                    "status": "completed",
                 },
                 related_entity_id=tx_id,
             )
@@ -2283,6 +2398,460 @@ class NotificationService:
                 "cors_origins": cors_origins,
                 "current_month_spend": NotificationService._current_month_spend(cur, user_id, now),
                 "updated_at": now,
+            }
+
+    @classmethod
+    def sync_customer_profile(
+        cls,
+        *,
+        user_id: str,
+        email: str,
+        full_name: Optional[str] = None,
+        username: Optional[str] = None,
+        organization: Optional[str] = None,
+        phone_number: Optional[str] = None,
+        auth_time: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Synchronize an authenticated Cognito customer into PostgreSQL `public.profiles`.
+        Enforces unique email ownership and preserves non-active/admin refusal semantics.
+        """
+        clean_uid = str(user_id or "").strip()
+        clean_email = str(email or "").strip().lower()
+        if not clean_uid or not clean_email:
+            raise ValueError("Customer identity requires both user_id and email.")
+
+        clean_full_name = str(full_name or "").strip() or clean_email.split("@")[0]
+        clean_username = str(username or "").strip() or clean_email.split("@")[0]
+        clean_org = str(organization).strip() if isinstance(organization, str) and organization.strip() else None
+        now = now_iso()
+
+        with DBConnection(autocommit=False) as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cols = _get_table_columns(cur, "profiles")
+
+            cur.execute("SELECT * FROM profiles WHERE user_id = %s LIMIT 1;", (clean_uid,))
+            existing = cur.fetchone()
+
+            if not existing:
+                cur.execute("SELECT * FROM profiles WHERE lower(email) = lower(%s) LIMIT 1;", (clean_email,))
+                by_email = cur.fetchone()
+                if by_email and by_email.get("user_id") != clean_uid:
+                    conn.rollback()
+                    raise ProfileConflictError(
+                        "This email address is already linked to a different sign-in. Please contact Inferxe support."
+                    )
+                existing = by_email
+
+            existing_status = str((existing or {}).get("status") or "").strip().lower()
+            existing_role = str((existing or {}).get("role") or "").strip().lower()
+            if existing_status in {"suspended", "inactive"}:
+                conn.rollback()
+                raise PermissionError("This account is not active.")
+            if existing_role == "admin":
+                conn.rollback()
+                raise PermissionError("Use the separate administrator sign-in.")
+
+            if not existing:
+                profile_status = "active"
+            elif existing_status == "pending" and existing.get("user_id") == clean_uid:
+                profile_status = "active"
+            else:
+                profile_status = existing_status or "active"
+
+            profile_role = existing_role or "customer"
+            current_count = int(existing.get("login_count") or 0) if existing else 0
+            last_login_dt = existing.get("last_login_at") if existing else None
+            last_auth_sec = 0
+            if isinstance(last_login_dt, datetime):
+                last_auth_sec = int(last_login_dt.timestamp())
+            elif isinstance(last_login_dt, str) and last_login_dt:
+                try:
+                    last_auth_sec = int(datetime.fromisoformat(last_login_dt.replace("Z", "+00:00")).timestamp())
+                except ValueError:
+                    last_auth_sec = 0
+
+            is_dup_login = bool(auth_time and last_auth_sec > 0 and int(auth_time) == last_auth_sec)
+            new_login_count = current_count + (0 if is_dup_login else 1)
+
+            resolved_username = (existing.get("username") if existing else None) or clean_username
+            resolved_org = clean_org or (existing.get("organization") if existing else None)
+
+            candidate: Dict[str, Any] = {
+                "user_id": clean_uid,
+                "full_name": clean_full_name,
+                "email": clean_email,
+                "username": resolved_username,
+                "role": profile_role,
+                "status": profile_status,
+                "auth_provider": "cognito",
+                "login_count": new_login_count,
+                "last_login_at": now,
+                "last_active_at": now,
+                "last_seen_at": now,
+                "created_at": (existing.get("created_at") if existing else None) or now,
+                "updated_at": now,
+            }
+            if phone_number:
+                candidate["phone_number"] = str(phone_number).strip()
+            if resolved_org:
+                candidate["organization"] = resolved_org
+
+            insert_cols = [c for c in candidate if not cols or c in cols]
+            insert_vals = [candidate[c] for c in insert_cols]
+            update_cols = [c for c in insert_cols if c not in {"user_id", "created_at"}]
+            update_sql = ", ".join(f"{c} = EXCLUDED.{c}" for c in update_cols)
+            placeholders = ", ".join("%s" for _ in insert_cols)
+
+            cur.execute(
+                f"INSERT INTO profiles ({', '.join(insert_cols)}) VALUES ({placeholders}) "
+                f"ON CONFLICT (user_id) DO UPDATE SET {update_sql} RETURNING *;",
+                tuple(insert_vals),
+            )
+            saved = dict(cur.fetchone() or candidate)
+            conn.commit()
+
+        invalidate_profile_cache(clean_uid)
+        logger.info("Synchronized customer profile in PostgreSQL for user '%s'.", clean_uid)
+        return {
+            "id": saved.get("user_id", clean_uid),
+            "user_id": saved.get("user_id", clean_uid),
+            "full_name": saved.get("full_name", clean_full_name),
+            "email": saved.get("email", clean_email),
+            "username": saved.get("username", resolved_username),
+            "role": saved.get("role", profile_role),
+            "status": saved.get("status", profile_status),
+            "organization": saved.get("organization"),
+            "organization_id": str(saved["organization_id"]) if saved.get("organization_id") else None,
+        }
+
+    @classmethod
+    def create_customer_notification_checked(
+        cls,
+        *,
+        user_id: str,
+        title: str,
+        message: str,
+        notification_type: str = "SYSTEM_ALERT",
+        related_entity_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Insert a notification into PostgreSQL after verifying the target profile exists.
+        When `idempotency_key` is provided, deduplicates atomically through `notification_outbox`.
+        Never bypasses `notifications_user_id_fkey` and logs explicit persistence failures.
+        """
+        clean_uid = str(user_id or "").strip()
+        if not clean_uid:
+            raise ValueError("user_id is required for notification creation.")
+
+        clean_idem = str(idempotency_key).strip() if idempotency_key else None
+
+        with DBConnection(autocommit=False) as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute("SELECT user_id, status FROM profiles WHERE user_id = %s LIMIT 1;", (clean_uid,))
+            profile_row = cur.fetchone()
+            if not profile_row:
+                conn.rollback()
+                logger.error(
+                    "Notification persistence aborted for user '%s' (type=%s, related_entity_id=%s): "
+                    "no matching profile row in PostgreSQL profiles table (notifications_user_id_fkey).",
+                    clean_uid,
+                    notification_type,
+                    related_entity_id,
+                )
+                raise LookupError(f"Customer profile '{clean_uid}' was not found in PostgreSQL profiles table.")
+
+            try:
+                if clean_idem:
+                    _, is_duplicate = cls.record_outbox_event(
+                        event_type=str(notification_type),
+                        payload={
+                            "user_id": clean_uid,
+                            "title": str(title),
+                            "related_entity_id": related_entity_id,
+                            **(metadata if isinstance(metadata, dict) else {}),
+                        },
+                        idempotency_key=clean_idem,
+                        user_id=clean_uid,
+                        cur=cur,
+                    )
+                    if is_duplicate:
+                        conn.rollback()
+                        return {"duplicate": True}
+
+                nid = cls._create_notification_internal(
+                    cur,
+                    user_id=clean_uid,
+                    title=str(title),
+                    message=str(message),
+                    notification_type=str(notification_type),
+                    metadata=metadata,
+                    related_entity_id=related_entity_id,
+                )
+                cur.execute("SELECT * FROM notifications WHERE id = %s LIMIT 1;", (nid,))
+                row = cur.fetchone()
+                conn.commit()
+                if row:
+                    serialized = _serialize_notification_row(row)
+                    serialized["duplicate"] = False
+                    return serialized
+                return {
+                    "id": str(nid),
+                    "user_id": clean_uid,
+                    "title": str(title),
+                    "message": str(message),
+                    "detail": str(message),
+                    "notification_type": str(notification_type),
+                    "is_read": False,
+                    "metadata": metadata or {},
+                    "related_entity_id": related_entity_id,
+                    "created_at": now_iso(),
+                    "read_at": None,
+                    "duplicate": False,
+                }
+            except Exception as exc:
+                conn.rollback()
+                logger.error(
+                    "Failed to persist notification for user '%s' (type=%s, pgcode=%s, %s): %s",
+                    clean_uid,
+                    notification_type,
+                    getattr(exc, "pgcode", None),
+                    type(exc).__name__,
+                    exc,
+                )
+                raise
+
+    @classmethod
+    def emit_event_notification_safe(
+        cls,
+        *,
+        user_id: str,
+        title: str,
+        message: str,
+        notification_type: str,
+        related_entity_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Best-effort customer notification persisted to PostgreSQL without interrupting payment/wallet flows."""
+        try:
+            return cls.create_customer_notification_checked(
+                user_id=user_id,
+                title=title,
+                message=message,
+                notification_type=notification_type,
+                related_entity_id=related_entity_id,
+                metadata=metadata,
+                idempotency_key=idempotency_key,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Non-blocking notification skipped for user '%s' (type=%s): %s",
+                user_id,
+                notification_type,
+                type(exc).__name__,
+            )
+            return None
+
+    @classmethod
+    def record_wallet_transaction_failure(
+        cls,
+        *,
+        user_id: str,
+        amount: float,
+        reason: str,
+        transaction_type: str = "usage_charge",
+        direction: str = "debit",
+        description: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        notification_type: str = "WALLET_TRANSACTION_FAILED",
+        title: str = "Wallet Transaction Failed",
+        original_transaction_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Record a failed wallet/refund attempt (status='failed') and notify the customer without altering balance."""
+        try:
+            money_amount = _to_money(amount)
+        except ValueError:
+            money_amount = Decimal("0.00")
+
+        clean_reason = str(reason or "Transaction could not be completed.")[:300]
+        clean_desc = str(description or clean_reason)[:500]
+        idem_key = idempotency_key or f"wallet_fail_{user_id}_{uuid.uuid4().hex[:12]}"
+
+        with DBConnection(autocommit=False) as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute("SELECT user_id FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
+            if not cur.fetchone():
+                conn.rollback()
+                raise ValueError("Customer profile was not found.")
+
+            _, is_duplicate = cls.record_outbox_event(
+                event_type=notification_type,
+                payload={
+                    "user_id": user_id,
+                    "amount": float(money_amount),
+                    "transaction_type": transaction_type,
+                    "reason": clean_reason,
+                },
+                idempotency_key=idem_key,
+                user_id=user_id,
+                cur=cur,
+            )
+            if is_duplicate:
+                conn.rollback()
+                return {"status": "skipped", "message": "Duplicate failed transaction event ignored."}
+
+            cur.execute("SELECT balance FROM wallets WHERE user_id = %s LIMIT 1;", (user_id,))
+            wallet_row = cur.fetchone()
+            current_balance = Decimal(str(wallet_row["balance"])) if wallet_row else Decimal("0.00")
+
+            tx_cols = _get_table_columns(cur, "wallet_transactions")
+            tx_id = str(uuid.uuid4()) if tx_cols.get("id") == "uuid" else f"tx_{uuid.uuid4().hex[:10]}"
+            tx_now = now_iso()
+            parent_id = original_transaction_id if (original_transaction_id and _is_valid_uuid(original_transaction_id)) else None
+
+            if "direction" in tx_cols and "transaction_type" in tx_cols:
+                if "parent_transaction_id" in tx_cols and parent_id:
+                    cur.execute(
+                        """
+                        INSERT INTO wallet_transactions
+                            (id, user_id, transaction_type, direction, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source, parent_transaction_id)
+                        VALUES (%s, %s, %s, %s, %s, %s, 'INR', 'failed', %s, %s, %s, %s, 'customer', %s);
+                        """,
+                        (tx_id, user_id, transaction_type, direction, money_amount, current_balance, idem_key, clean_desc, tx_now, tx_now, parent_id),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO wallet_transactions
+                            (id, user_id, transaction_type, direction, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source)
+                        VALUES (%s, %s, %s, %s, %s, %s, 'INR', 'failed', %s, %s, %s, %s, 'customer');
+                        """,
+                        (tx_id, user_id, transaction_type, direction, money_amount, current_balance, idem_key, clean_desc, tx_now, tx_now),
+                    )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO wallet_transactions (id, user_id, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source)
+                    VALUES (%s, %s, %s, %s, 'INR', 'failed', %s, %s, %s, %s, 'customer');
+                    """,
+                    (tx_id, user_id, money_amount, current_balance, idem_key, clean_desc, tx_now, tx_now),
+                )
+
+            amt_text = f"₹{money_amount:,.2f} " if money_amount > 0 else ""
+            msg = (
+                f"{amt_text}transaction failed: {clean_reason} "
+                f"Transaction ID: {tx_id}. Current balance: ₹{current_balance:,.2f}."
+            )
+            cls._notify_owner(
+                cur,
+                user_id=user_id,
+                title=title,
+                message=msg,
+                notification_type=notification_type,
+                metadata={
+                    "amount": float(money_amount),
+                    "updated_balance": float(current_balance),
+                    "transaction_id": tx_id,
+                    "original_transaction_id": original_transaction_id,
+                    "status": "failed",
+                    "reason": clean_reason,
+                },
+                related_entity_id=tx_id,
+            )
+            conn.commit()
+            return {
+                "status": "failed",
+                "transaction_id": tx_id,
+                "amount": float(money_amount),
+                "current_balance": float(current_balance),
+                "reason": clean_reason,
+            }
+
+    @staticmethod
+    def get_customer_wallet_and_payments_admin(user_id: str, limit: int = 50) -> Dict[str, Any]:
+        """Admin-only snapshot of wallet balance, transactions (including failed/refunds/top-ups), and payment orders."""
+        limit = max(1, min(int(limit), 200))
+        with DBConnection(autocommit=True) as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute(
+                "SELECT balance, currency, low_balance_alert_level, updated_at FROM wallets WHERE user_id = %s;",
+                (user_id,),
+            )
+            wallet_row = cur.fetchone()
+            cur.execute(
+                """
+                SELECT id, transaction_type, direction, amount, balance_after, currency, status,
+                       description, parent_transaction_id, refunded_amount, created_at, updated_at
+                FROM wallet_transactions
+                WHERE user_id = %s
+                ORDER BY created_at DESC
+                LIMIT %s;
+                """,
+                (user_id, limit),
+            )
+            tx_rows = cur.fetchall() or []
+
+            payment_orders: List[Dict[str, Any]] = []
+            cur.execute("SELECT to_regclass('public.payment_orders') IS NOT NULL AS exists;")
+            has_po = bool((cur.fetchone() or {}).get("exists"))
+            if has_po:
+                cur.execute(
+                    """
+                    SELECT id, user_id, gateway, amount, currency, status, gateway_txn_id,
+                           result_code, result_message, credited_at, created_at, updated_at
+                    FROM payment_orders
+                    WHERE user_id = %s
+                    ORDER BY created_at DESC
+                    LIMIT %s;
+                    """,
+                    (user_id, limit),
+                )
+                for po in cur.fetchall() or []:
+                    payment_orders.append({
+                        "id": po["id"],
+                        "gateway": po.get("gateway") or "paytm",
+                        "amount": float(po["amount"]) if po["amount"] is not None else 0.0,
+                        "currency": po.get("currency") or "INR",
+                        "status": po["status"],
+                        "gateway_txn_id": po.get("gateway_txn_id"),
+                        "result_code": po.get("result_code"),
+                        "result_message": po.get("result_message"),
+                        "credited_at": po["credited_at"].isoformat() if po.get("credited_at") else None,
+                        "created_at": po["created_at"].isoformat() if po.get("created_at") else None,
+                        "updated_at": po["updated_at"].isoformat() if po.get("updated_at") else None,
+                    })
+
+            transactions = []
+            for row in tx_rows:
+                transactions.append({
+                    "id": str(row["id"]),
+                    "type": row.get("transaction_type"),
+                    "direction": row.get("direction"),
+                    "amount": float(row["amount"]) if row["amount"] is not None else 0.0,
+                    "balance_after": float(row["balance_after"]) if row["balance_after"] is not None else None,
+                    "currency": row.get("currency") or "INR",
+                    "status": row.get("status") or "completed",
+                    "description": row.get("description") or "",
+                    "parent_transaction_id": str(row["parent_transaction_id"]) if row.get("parent_transaction_id") else None,
+                    "refunded_amount": float(row["refunded_amount"]) if row.get("refunded_amount") is not None else 0.0,
+                    "created_at": row.get("created_at"),
+                    "updated_at": row.get("updated_at"),
+                })
+
+            return {
+                "user_id": user_id,
+                "wallet": {
+                    "balance": float(wallet_row["balance"]) if wallet_row else 0.0,
+                    "currency": (wallet_row.get("currency") if wallet_row else None) or "INR",
+                    "low_balance_alert_level": (wallet_row.get("low_balance_alert_level") if wallet_row else None) or "NORMAL",
+                    "updated_at": wallet_row.get("updated_at") if wallet_row else None,
+                },
+                "transactions": transactions,
+                "payment_orders": payment_orders,
+                "payment_orders_ready": has_po,
             }
 
 if __name__ == "__main__":

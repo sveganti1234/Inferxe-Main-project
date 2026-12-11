@@ -31,9 +31,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import httpx
+import psycopg2
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -116,6 +117,23 @@ def load_paytm_config(env: Optional[Dict[str, str]] = None) -> Optional[PaytmCon
     return PaytmConfig(mid, key, website, callback, host, max_amount)
 
 
+def paytm_missing_fields(env: Optional[Dict[str, str]] = None) -> List[str]:
+    """Non-secret summary of missing or invalid Paytm environment settings."""
+    e = os.environ if env is None else env
+    missing: List[str] = []
+    if not (e.get("PAYTM_MID") or "").strip():
+        missing.append("PAYTM_MID")
+    key = (e.get("PAYTM_MERCHANT_KEY") or "").strip()
+    if len(key) not in (16, 24, 32):
+        missing.append("PAYTM_MERCHANT_KEY")
+    if not (e.get("PAYTM_WEBSITE") or "").strip():
+        missing.append("PAYTM_WEBSITE")
+    callback = (e.get("PAYTM_CALLBACK_URL") or "").strip()
+    if not callback.startswith("https://"):
+        missing.append("PAYTM_CALLBACK_URL")
+    return missing
+
+
 Transport = Callable[[str, Dict[str, Any]], Dict[str, Any]]
 
 
@@ -193,9 +211,62 @@ class PaymentOrderStore:
                 f"UPDATE payment_orders SET {sets}, updated_at = now() WHERE id = %s AND status <> 'success';",
                 (*fields.values(), order_id))
 
+    def list_for_user(self, user_id: str, limit: int = 25) -> Dict[str, Any]:
+        from psycopg2.extras import RealDictCursor
+        limit = max(1, min(int(limit), 100))
+        with DBConnection() as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            cur.execute("SELECT to_regclass('public.payment_orders') IS NOT NULL AS exists;")
+            if not bool((cur.fetchone() or {}).get("exists")):
+                return {"orders": [], "table_ready": False}
+            cur.execute(
+                f"SELECT {self.COLUMNS} FROM payment_orders WHERE user_id = %s ORDER BY created_at DESC LIMIT %s;",
+                (user_id, limit),
+            )
+            return {"orders": cur.fetchall() or [], "table_ready": True}
+
+    def table_ready(self) -> bool:
+        try:
+            with DBConnection() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT to_regclass('public.payment_orders') IS NOT NULL;")
+                row = cur.fetchone()
+                return bool(row and row[0])
+        except Exception:
+            return False
+
 
 def credit_wallet(user_id: str, amount: Decimal, order_id: str) -> Dict[str, Any]:
     return NotificationService.process_wallet_recharge(user_id=user_id, amount=float(amount), idempotency_key=f"paytm:{order_id}")
+
+
+def _notify_payment_event(
+    *,
+    user_id: str,
+    title: str,
+    message: str,
+    notification_type: str,
+    order_id: str,
+    metadata: Optional[Dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
+) -> None:
+    NotificationService.emit_event_notification_safe(
+        user_id=user_id,
+        title=title,
+        message=message,
+        notification_type=notification_type,
+        related_entity_id=order_id,
+        metadata=metadata,
+        idempotency_key=idempotency_key,
+    )
+
+
+def _is_declined_outcome(code: str, message: str) -> bool:
+    code_clean = (code or "").strip()
+    msg_lower = (message or "").lower()
+    if code_clean in {"227", "401", "810", "295", "141", "196"}:
+        return True
+    return any(tok in msg_lower for tok in ("declin", "reject", "do not honor", "insufficient"))
 
 
 # ── settlement ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -212,6 +283,7 @@ def settle(order: Dict[str, Any], client: PaytmClient, store: PaymentOrderStore,
     info = result.get("resultInfo") or {}
     outcome, code = info.get("resultStatus"), str(info.get("resultCode") or "")[:40]
     message = str(info.get("resultMsg") or "")[:200]
+    order_amount = Decimal(str(order["amount"]))
     try:
         paid = Decimal(str(result.get("txnAmount")))
     except InvalidOperation:
@@ -221,15 +293,94 @@ def settle(order: Dict[str, Any], client: PaytmClient, store: PaymentOrderStore,
         if result.get("mid") != client.config.mid or result.get("orderId") != order["id"] or paid != Decimal(order["amount"]) or not txn_id:
             logger.error("Paytm success for order %s does not match it (merchant, order or amount); not credited.", order["id"])
             store.update(order["id"], status="failed", result_code="MISMATCH", result_message="Payment details did not match the order.")
+            _notify_payment_event(
+                user_id=order["user_id"],
+                title="Payment Verification Failed",
+                message=(
+                    f"Payment verification failed for order {order['id']} (₹{order_amount:,.2f}): "
+                    "gateway response did not match the order. No funds were added."
+                ),
+                notification_type="PAYMENT_VERIFICATION_FAILED",
+                order_id=order["id"],
+                metadata={
+                    "order_id": order["id"],
+                    "amount": float(order_amount),
+                    "status": "verification_failed",
+                    "result_code": "MISMATCH",
+                },
+                idempotency_key=f"paytm:mismatch:{order['id']}",
+            )
             return "failed"
-        credit(order["user_id"], Decimal(order["amount"]), order["id"])  # idempotent per order
+        credit_res = credit(order["user_id"], Decimal(order["amount"]), order["id"])  # idempotent per order
         store.update(order["id"], status="success", gateway_txn_id=txn_id, result_code=code, result_message=message,
                      credited_at=datetime.now(timezone.utc))
+        updated_balance = credit_res.get("new_balance") if isinstance(credit_res, dict) else None
+        wallet_tx_id = credit_res.get("transaction_id") if isinstance(credit_res, dict) else None
+        _notify_payment_event(
+            user_id=order["user_id"],
+            title="Payment Successful",
+            message=(
+                f"Payment of ₹{order_amount:,.2f} succeeded via Paytm (Order {order['id']}, "
+                f"Gateway TXN {txn_id})."
+            ),
+            notification_type="PAYMENT_SUCCESS",
+            order_id=order["id"],
+            metadata={
+                "order_id": order["id"],
+                "gateway_txn_id": txn_id,
+                "transaction_id": wallet_tx_id,
+                "amount": float(order_amount),
+                "updated_balance": updated_balance,
+                "status": "success",
+                "result_code": code,
+            },
+            idempotency_key=f"paytm:success:{order['id']}",
+        )
         return "success"
     if outcome == "TXN_FAILURE":
         store.update(order["id"], status="failed", result_code=code, result_message=message)
+        declined = _is_declined_outcome(code, message)
+        notif_type = "PAYMENT_DECLINED" if declined else "PAYMENT_FAILED"
+        title = "Payment Declined" if declined else "Payment Failed"
+        reason_text = message or code or "Gateway declined the transaction."
+        _notify_payment_event(
+            user_id=order["user_id"],
+            title=title,
+            message=(
+                f"Payment of ₹{order_amount:,.2f} for order {order['id']} was "
+                f"{'declined' if declined else 'failed'}: {reason_text} No funds were added."
+            ),
+            notification_type=notif_type,
+            order_id=order["id"],
+            metadata={
+                "order_id": order["id"],
+                "amount": float(order_amount),
+                "status": "declined" if declined else "failed",
+                "result_code": code,
+                "result_message": message,
+            },
+            idempotency_key=f"paytm:failed:{order['id']}",
+        )
         return "failed"
     store.update(order["id"], status="pending", result_code=code, result_message=message)
+    _notify_payment_event(
+        user_id=order["user_id"],
+        title="Payment Pending",
+        message=(
+            f"Payment order {order['id']} for ₹{order_amount:,.2f} is pending confirmation from Paytm. "
+            "Your wallet will be credited after confirmation."
+        ),
+        notification_type="PAYMENT_PENDING",
+        order_id=order["id"],
+        metadata={
+            "order_id": order["id"],
+            "amount": float(order_amount),
+            "status": "pending",
+            "result_code": code,
+            "result_message": message,
+        },
+        idempotency_key=f"paytm:pending:{order['id']}",
+    )
     return "pending"
 
 
@@ -251,8 +402,53 @@ class CreateOrderRequest(BaseModel):
 
 
 def _public(order: Dict[str, Any]) -> Dict[str, Any]:
-    return {"order_id": order["id"], "amount": str(order["amount"]), "currency": order.get("currency") or "INR",
-            "status": order["status"]}
+    created_at = order.get("created_at")
+    updated_at = order.get("updated_at")
+    credited_at = order.get("credited_at")
+    return {
+        "order_id": order["id"],
+        "amount": str(order["amount"]),
+        "currency": order.get("currency") or "INR",
+        "status": order["status"],
+        "gateway_txn_id": order.get("gateway_txn_id"),
+        "result_code": order.get("result_code"),
+        "result_message": order.get("result_message"),
+        "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        "updated_at": updated_at.isoformat() if hasattr(updated_at, "isoformat") else updated_at,
+        "credited_at": credited_at.isoformat() if hasattr(credited_at, "isoformat") else credited_at,
+    }
+
+
+@router.get("/config-status")
+def get_payment_config_status(
+    user: AuthenticatedUser = Depends(get_current_user),
+    store: PaymentOrderStore = Depends(get_order_store),
+):
+    """Non-secret configuration status so the Billing UI knows whether live Paytm payments are enabled."""
+    missing = paytm_missing_fields()
+    config = load_paytm_config()
+    env_name = (os.environ.get("PAYTM_ENV") or "staging").strip().lower()
+    return {
+        "configured": config is not None,
+        "provider": "paytm",
+        "env": env_name,
+        "missing": missing,
+        "table_ready": store.table_ready(),
+        "max_amount": str(config.max_amount) if config else "100000",
+    }
+
+
+@router.get("/orders")
+def list_payment_orders(
+    user: AuthenticatedUser = Depends(get_current_user),
+    store: PaymentOrderStore = Depends(get_order_store),
+):
+    """Returns recent payment orders for the authenticated customer."""
+    data = store.list_for_user(user.user_id)
+    return {
+        "orders": [_public(row) for row in data["orders"]],
+        "table_ready": data["table_ready"],
+    }
 
 
 @router.post("/paytm/orders", status_code=201)
@@ -269,13 +465,39 @@ def create_paytm_order(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Enter an amount from 1 to {client.config.max_amount:,} with at most 2 decimals.")
     order_id = f"IXW{uuid.uuid4().hex[:24]}"
-    store.create(order_id, user.user_id, amount)
+    try:
+        store.create(order_id, user.user_id, amount)
+    except psycopg2.Error as db_err:
+        if getattr(db_err, "pgcode", None) == "42P01":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Payment orders storage (migration 018_payment_orders.sql) is not applied yet.",
+            ) from None
+        raise
     try:
         token = client.initiate(order_id, amount, user.user_id)
     except Exception as err:
         logger.error("Paytm initiate failed for %s: %s", order_id, type(err).__name__)
         store.update(order_id, status="failed", result_code="INITIATE_FAILED", result_message="Could not start the payment.")
+        _notify_payment_event(
+            user_id=user.user_id,
+            title="Payment Failed",
+            message=f"Could not start payment order {order_id} for ₹{amount:,.2f}. No funds were charged.",
+            notification_type="PAYMENT_FAILED",
+            order_id=order_id,
+            metadata={"order_id": order_id, "amount": float(amount), "status": "failed", "result_code": "INITIATE_FAILED"},
+            idempotency_key=f"paytm:init_failed:{order_id}",
+        )
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="The payment could not be started. Please try again.")
+    _notify_payment_event(
+        user_id=user.user_id,
+        title="Payment Initiated",
+        message=f"Payment order {order_id} for ₹{amount:,.2f} has been initiated via Paytm.",
+        notification_type="PAYMENT_INITIATED",
+        order_id=order_id,
+        metadata={"order_id": order_id, "amount": float(amount), "currency": "INR", "status": "initiated"},
+        idempotency_key=f"paytm:initiated:{order_id}",
+    )
     return {"order_id": order_id, "amount": f"{amount:.2f}", "currency": "INR", "mid": client.config.mid,
             "txn_token": token, "checkout_host": client.config.host}
 
@@ -293,6 +515,22 @@ async def paytm_callback(
     order_id = form.get("ORDERID", "")
     if not checksum or not _ORDER_ID.match(order_id) or not verify_signature(form, client.config.merchant_key, checksum):
         logger.warning("Paytm callback rejected: missing or invalid checksum.")
+        if _ORDER_ID.match(order_id):
+            existing = store.get(order_id)
+            if existing is not None:
+                digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+                _notify_payment_event(
+                    user_id=existing["user_id"],
+                    title="Payment Verification Failed",
+                    message=(
+                        f"Payment callback verification failed for order {order_id} "
+                        "(invalid signature). No funds were added."
+                    ),
+                    notification_type="PAYMENT_VERIFICATION_FAILED",
+                    order_id=order_id,
+                    metadata={"order_id": order_id, "amount": float(existing["amount"]), "status": "verification_failed"},
+                    idempotency_key=f"paytm:verify_fail:{order_id}:{digest}",
+                )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid payment callback.")
     order = store.get(order_id)
     if order is None:

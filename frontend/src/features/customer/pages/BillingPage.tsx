@@ -6,12 +6,23 @@
  *    No payment is taken (there is no payment gateway); the service allows it only while
  *    WALLET_SELF_RECHARGE_ENABLED is on, and labels each one "Demo top-up" in the history.
  */
-import { useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, Info, Plus, Receipt, RefreshCw, Wallet } from 'lucide-react'
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, CreditCard, Info, Plus, Receipt, RefreshCw, Wallet } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { CustomerApiError } from '../data/http'
-import { MAX_DEMO_TOPUP, addMoneyToWallet, announceNotificationsChanged, fetchWalletBalance } from '../data/serviceClients'
+import {
+  MAX_DEMO_TOPUP,
+  addMoneyToWallet,
+  announceNotificationsChanged,
+  createPaytmOrder,
+  fetchPaymentOrderStatus,
+  fetchPaymentOrders,
+  fetchPaytmPaymentConfig,
+  fetchWalletBalance,
+  type PaymentOrderSummary,
+  type PaytmPaymentConfigStatus,
+} from '../data/serviceClients'
 import { useAsyncResource } from '../data/useAsyncResource'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import {
@@ -79,6 +90,139 @@ export default function BillingPage() {
   const [adding, setAdding] = useState(false)
   const [attemptKey, setAttemptKey] = useState(() => crypto.randomUUID())
   const [added, setAdded] = useState<number | null>(null)
+  const [paytmConfig, setPaytmConfig] = useState<PaytmPaymentConfigStatus | null>(null)
+  const [paymentOrders, setPaymentOrders] = useState<PaymentOrderSummary[]>([])
+  const [activePaytmOrderId, setActivePaytmOrderId] = useState<string | null>(null)
+  const [paytmError, setPaytmError] = useState<string | null>(null)
+  const [paytmNotice, setPaytmNotice] = useState<string | null>(null)
+  const [paytmSubmitting, setPaytmSubmitting] = useState(false)
+
+  const loadGatewayState = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const cfg = await fetchPaytmPaymentConfig(signal)
+      if (!signal?.aborted) setPaytmConfig(cfg)
+    } catch {
+      // Gateway status probe unavailable in offline tests or when unmounted
+    }
+    try {
+      const res = await fetchPaymentOrders(signal)
+      if (!signal?.aborted) setPaymentOrders(res.orders)
+    } catch {
+      // Gateway orders unavailable
+    }
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadGatewayState(controller.signal)
+    return () => controller.abort()
+  }, [loadGatewayState])
+
+  const checkPaytmOrder = useCallback(
+    async (orderId: string) => {
+      try {
+        const updated = await fetchPaymentOrderStatus(orderId)
+        setPaymentOrders((prev) => {
+          const exists = prev.some((o) => o.order_id === updated.order_id)
+          return exists ? prev.map((o) => (o.order_id === updated.order_id ? updated : o)) : [updated, ...prev]
+        })
+        if (updated.status === 'success') {
+          setPaytmNotice(`Payment ${updated.order_id} confirmed (₹${updated.amount}). Your wallet has been credited.`)
+          setPaytmError(null)
+          setActivePaytmOrderId(null)
+          refresh()
+          wallet.refresh()
+        } else if (updated.status === 'failed') {
+          setPaytmError(updated.result_message || `Payment ${updated.order_id} failed. No funds were added.`)
+          setPaytmNotice(null)
+          setActivePaytmOrderId(null)
+        } else {
+          setPaytmNotice(`Payment ${updated.order_id} is ${updated.status}. Checking confirmation from Paytm…`)
+        }
+      } catch (err) {
+        setPaytmError(err instanceof CustomerApiError ? err.message : 'Could not check payment status.')
+      }
+    },
+    [refresh, wallet],
+  )
+
+  const startPaytmCheckout = async (amount: number) => {
+    setPaytmSubmitting(true)
+    setPaytmError(null)
+    setPaytmNotice(null)
+    try {
+      const order = await createPaytmOrder(amount)
+      setActivePaytmOrderId(order.order_id)
+      closeAdd()
+      setPaytmNotice(`Payment order ${order.order_id} initiated for ₹${order.amount}. Complete checkout to credit your wallet.`)
+      await loadGatewayState()
+
+      const launchCheckoutJs = () =>
+        new Promise<void>((resolve, reject) => {
+          const w = window as unknown as {
+            Paytm?: {
+              CheckoutJS?: {
+                init: (cfg: unknown) => Promise<void>
+                invoke: () => void
+              }
+            }
+          }
+          const runInvoke = () => {
+            const checkout = w.Paytm?.CheckoutJS
+            if (!checkout) {
+              reject(new Error('Paytm checkout script failed to initialize.'))
+              return
+            }
+            checkout
+              .init({
+                root: '',
+                flow: 'DEFAULT',
+                data: {
+                  orderId: order.order_id,
+                  token: order.txn_token,
+                  tokenType: 'TXN_TOKEN',
+                  amount: order.amount,
+                },
+                merchant: { mid: order.mid, redirect: true },
+                handler: {
+                  notifyMerchant: (eventName: string) => {
+                    if (eventName === 'APP_CLOSED') {
+                      void checkPaytmOrder(order.order_id)
+                    }
+                  },
+                  transactionStatus: () => {
+                    void checkPaytmOrder(order.order_id)
+                  },
+                },
+              })
+              .then(() => {
+                checkout.invoke()
+                resolve()
+              })
+              .catch(reject)
+          }
+
+          if (w.Paytm?.CheckoutJS) {
+            runInvoke()
+            return
+          }
+          const script = document.createElement('script')
+          script.src = `${order.checkout_host}/merchantpgpui/checkoutjs/merchants/${encodeURIComponent(order.mid)}.js`
+          script.async = true
+          script.crossOrigin = 'anonymous'
+          script.onload = runInvoke
+          script.onerror = () => reject(new Error('Unable to load Paytm JS Checkout script.'))
+          document.head.appendChild(script)
+        })
+
+      await launchCheckoutJs()
+    } catch (err) {
+      setPaytmError(err instanceof CustomerApiError ? err.message : err instanceof Error ? err.message : 'Unable to start Paytm checkout.')
+      announceNotificationsChanged()
+    } finally {
+      setPaytmSubmitting(false)
+    }
+  }
 
   const openAdd = () => {
     setAmountText('')
@@ -126,6 +270,7 @@ export default function BillingPage() {
   const refreshAll = () => {
     refresh()
     wallet.refresh()
+    void loadGatewayState()
   }
 
   // Cached balance stays visible while refreshing; after a failed refresh it is not shown as current.
@@ -227,9 +372,32 @@ export default function BillingPage() {
             <strong>{formatCurrency(added, 'INR')} added to your wallet.</strong>{' '}
           </>
         ) : null}
-        <strong>Demo payments.</strong> Add money credits your wallet straight away. No real payment is taken, and each
-        top-up appears in your history as a demo top-up.
+        {paytmConfig?.configured ? (
+          <>
+            <strong>Paytm online payments active ({paytmConfig.env}).</strong> Wallet credits are confirmed server-side after
+            Paytm verifies the transaction.
+          </>
+        ) : (
+          <>
+            <strong>Demo payments.</strong> Add money credits your wallet straight away. No real payment is taken, and each
+            top-up appears in your history as a demo top-up.
+            {paytmConfig && !paytmConfig.configured ? (
+              <>
+                {' '}
+                Live Paytm gateway requires configuration ({paytmConfig.missing.join(', ') || 'PAYTM_*'}
+                {paytmConfig.table_ready ? '' : ' and migration 018_payment_orders.sql'}).
+              </>
+            ) : null}
+          </>
+        )}
       </Notice>
+
+      {paytmNotice ? <Notice icon={<CreditCard size={17} />}>{paytmNotice}</Notice> : null}
+      {paytmError ? (
+        <Notice icon={<Info size={17} />} tone="danger">
+          {paytmError}
+        </Notice>
+      ) : null}
 
       <div className="cx-grid cx-grid--4" role="list" aria-label="Wallet summary">
         <Card as="div">
@@ -309,12 +477,73 @@ export default function BillingPage() {
         </p>
       </section>
 
+      {paymentOrders.length > 0 ? (
+        <section className="cx-section" aria-labelledby="cx-pay-orders-title">
+          <Card flush>
+            <div className="cx-card__pad">
+              <CardHeader
+                id="cx-pay-orders-title"
+                title="Payment gateway orders"
+                description="Paytm top-up attempts verified server-side"
+              />
+            </div>
+            <DataTable
+              caption="Payment gateway orders"
+              stackOnMobile
+              rows={paymentOrders}
+              rowKey={(o) => o.order_id}
+              empty={<EmptyState compact icon={<CreditCard size={20} />} title="No payment gateway orders yet" />}
+              columns={[
+                { key: 'order', header: 'Order ID', render: (o) => <span className="cx-mono">{o.order_id}</span> },
+                {
+                  key: 'amount',
+                  header: 'Amount',
+                  numeric: true,
+                  render: (o) => formatCurrency(Number(o.amount) || 0, o.currency || 'INR'),
+                },
+                {
+                  key: 'status',
+                  header: 'Status',
+                  render: (o) => <StatusPill tone={statusTone(o.status === 'success' ? 'completed' : o.status)}>{humaniseCode(o.status)}</StatusPill>,
+                },
+                {
+                  key: 'gateway_txn',
+                  header: 'Gateway TXN / Detail',
+                  render: (o) => (
+                    <span>
+                      {o.gateway_txn_id ? <span className="cx-mono">{o.gateway_txn_id}</span> : <span className="cx-muted">—</span>}
+                      {o.result_message ? ` · ${o.result_message}` : ''}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'action',
+                  header: '',
+                  render: (o) =>
+                    o.status === 'created' || o.status === 'pending' ? (
+                      <Button variant="secondary" size="sm" onClick={() => void checkPaytmOrder(o.order_id)}>
+                        Check status
+                      </Button>
+                    ) : activePaytmOrderId === o.order_id ? (
+                      <span className="cx-muted">Settled</span>
+                    ) : null,
+                },
+              ]}
+            />
+          </Card>
+        </section>
+      ) : null}
+
       <Dialog
         open={addOpen}
         title="Add money"
-        description="Demo top-up: the amount is credited to your wallet straight away. No payment is taken."
+        description={
+          paytmConfig?.configured
+            ? 'Pay online via Paytm or use a demo top-up if enabled.'
+            : 'Demo top-up: the amount is credited to your wallet straight away. No payment is taken.'
+        }
         onClose={closeAdd}
-        dismissible={!adding}
+        dismissible={!adding && !paytmSubmitting}
       >
         <form onSubmit={submitAdd} className="cx-form" noValidate>
           <Field label="Amount (₹)" error={addError ?? undefined} hint={`Up to ${formatCurrency(MAX_DEMO_TOPUP, 'INR')} at a time.`}>
@@ -333,8 +562,25 @@ export default function BillingPage() {
             )}
           </Field>
           <div className="cx-dialog__foot cx-dialog__foot--inline">
-            <Button variant="ghost" onClick={closeAdd} disabled={adding}>Cancel</Button>
-            <Button variant="primary" type="submit" disabled={adding}>{adding ? 'Adding…' : 'Add money'}</Button>
+            <Button variant="ghost" onClick={closeAdd} disabled={adding || paytmSubmitting}>Cancel</Button>
+            {paytmConfig?.configured ? (
+              <Button
+                variant="secondary"
+                type="button"
+                disabled={adding || paytmSubmitting}
+                onClick={() => {
+                  const parsed = parseTopUpAmount(amountText)
+                  if ('error' in parsed) {
+                    setAddError(parsed.error)
+                    return
+                  }
+                  void startPaytmCheckout(parsed.amount)
+                }}
+              >
+                <CreditCard size={14} /> {paytmSubmitting ? 'Starting Paytm…' : 'Pay with Paytm'}
+              </Button>
+            ) : null}
+            <Button variant="primary" type="submit" disabled={adding || paytmSubmitting}>{adding ? 'Adding…' : 'Add money'}</Button>
           </div>
         </form>
       </Dialog>

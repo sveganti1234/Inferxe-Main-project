@@ -6,7 +6,8 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider'
 import { authenticateCognitoRequest, readCustomerJsonBody, sendCustomerJson } from '../auth/customerAuth.js'
 import { extractAdminTokenFromRequest, verifyAdminSession, verifyAdminToken } from '../auth/adminAuth.js'
-import { getSupabaseAdminClient } from '../lib/supabase.js'
+import { getSupabaseAdminClient, isLocalMockSupabaseEnabled } from '../lib/supabase.js'
+import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
 
@@ -192,6 +193,93 @@ async function getRecentInferenceRequests(supabase, userId) {
  * Follows existing notification schema conventions (detail, message, related_entity_id, metadata).
  * Failures are caught and logged without disrupting the calling deployment or status flow.
  */
+function getNotificationsServiceBaseUrl() {
+  const port = parseInt(process.env.NOTIFICATIONS_PORT || '8002', 10) || 8002
+  return `http://127.0.0.1:${port}`
+}
+
+function buildInternalServiceHeaders() {
+  const secret = String(
+    process.env.NOTIFICATIONS_INTERNAL_SECRET || process.env.ADMIN_SESSION_SECRET || '',
+  ).trim()
+  if (!secret) return null
+  const ts = String(Math.floor(Date.now() / 1000))
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(`${ts}:inferxe-internal-notifications`)
+    .digest('hex')
+  return {
+    'X-Internal-Timestamp': ts,
+    'X-Internal-Signature': sig,
+  }
+}
+
+async function fetchNotificationsFromService8002(authHeader, queryString = '') {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/notifications${queryString ? `?${queryString}` : ''}`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) {
+      console.warn('[customer-api] Notifications service fetch returned', res.status)
+      return null
+    }
+    const body = await res.json().catch(() => null)
+    return Array.isArray(body?.items) ? body.items : null
+  } catch (err) {
+    console.warn('[customer-api] Notifications service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+export async function postNotificationToService8002({
+  userId,
+  title,
+  message,
+  notificationType = 'GPU_DEPLOYMENT',
+  relatedEntityId = null,
+  metadata = null,
+}) {
+  const internalHeaders = buildInternalServiceHeaders()
+  if (!internalHeaders) {
+    console.error('[customer-api] Cannot forward notification to 8002: missing ADMIN_SESSION_SECRET / NOTIFICATIONS_INTERNAL_SECRET.')
+    return { attempted: false, ok: false, status: 503, notification: null }
+  }
+  try {
+    const res = await fetch(`${getNotificationsServiceBaseUrl()}/api/notifications/internal`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...internalHeaders,
+      },
+      body: JSON.stringify({
+        user_id: userId,
+        title,
+        message,
+        notification_type: notificationType,
+        related_entity_id: relatedEntityId,
+        metadata: typeof metadata === 'object' && metadata ? metadata : {},
+      }),
+      signal: AbortSignal.timeout(5000),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      console.error(
+        `[customer-api] Notification persistence rejected by 8002 (status=${res.status}) for user '${userId}':`,
+        body?.detail || res.statusText,
+      )
+      return { attempted: true, ok: false, status: res.status, notification: null }
+    }
+    return { attempted: true, ok: true, status: res.status, notification: body?.notification || null }
+  } catch (err) {
+    console.error(`[customer-api] Failed to reach notification service (8002) for user '${userId}':`, err?.message || err)
+    return { attempted: false, ok: false, status: 0, notification: null }
+  }
+}
+
 export async function insertCustomerNotificationSafe(supabase, {
   userId,
   title,
@@ -201,6 +289,30 @@ export async function insertCustomerNotificationSafe(supabase, {
   metadata = null,
 }) {
   if (!supabase || !userId) return null
+
+  // In live runtime (real SupabaseClient has `.supabaseUrl`), persist notifications in the
+  // authoritative 8002/PostgreSQL service so dev & prod share a single store and never hit mock memory.
+  if (!isTestRun() && typeof supabase?.supabaseUrl === 'string') {
+    const dispatched = await postNotificationToService8002({
+      userId,
+      title,
+      message,
+      notificationType,
+      relatedEntityId,
+      metadata,
+    })
+    if (dispatched.ok) {
+      return dispatched.notification
+    }
+    // 404/400 means profile FK missing or invalid payload: do not bypass FK or fall back to mock.
+    if (dispatched.attempted && dispatched.status >= 400 && dispatched.status < 500) {
+      return null
+    }
+    if (isLocalMockSupabaseEnabled()) {
+      return null
+    }
+  }
+
   const now = new Date().toISOString()
   const notifId = crypto.randomUUID()
   const metaStr = typeof metadata === 'object' && metadata ? JSON.stringify(metadata) : '{}'
@@ -264,8 +376,18 @@ export async function insertCustomerNotificationSafe(supabase, {
   }
 }
 
-async function getWorkspace(context) {
+async function getWorkspace(context, { req = null, useInjectedSupabase = false } = {}) {
   const { claims, profile, memberships, organizationIds, supabase } = context
+  const shouldFetchNotificationsFrom8002 = !useInjectedSupabase && !isTestRun() && Boolean(req?.headers?.authorization)
+  const notificationsPromise = shouldFetchNotificationsFrom8002
+    ? fetchNotificationsFromService8002(req.headers.authorization, 'limit=100').then(async (items) => {
+        if (items !== null) return items
+        if (isLocalMockSupabaseEnabled()) return []
+        return getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true })
+      })
+    : getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true })
+        .catch((err) => (err?.code === 'MOCK_NOTIFICATIONS_DISABLED' ? [] : Promise.reject(err)))
+
   const queries = [
     getGpuCatalog(supabase).then(([providers]) => providers),
     getGpuCatalog(supabase).then(([, listings]) => listings),
@@ -277,7 +399,7 @@ async function getWorkspace(context) {
     getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true }),
     getRows(supabase, 'api_keys', WORKSPACE_SELECTS.api_keys, 'user_id', claims.sub),
     getRows(supabase, 'ssh_public_keys', WORKSPACE_SELECTS.ssh_public_keys, 'user_id', claims.sub),
-    getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true }),
+    notificationsPromise,
     getRows(supabase, 'notebook_sessions', WORKSPACE_SELECTS.notebook_sessions, 'user_id', claims.sub, { newestFirst: true }),
     getRecentInferenceRequests(supabase, claims.sub),
     getRows(supabase, 'user_access_policies', WORKSPACE_SELECTS.user_access_policies, 'user_id', claims.sub),
@@ -574,7 +696,10 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
   const { claims, supabase } = context
   try {
     if (path === '/api/customer/workspace' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, workspace: await getWorkspace(context) })
+      return sendJson(res, 200, {
+        ok: true,
+        workspace: await getWorkspace(context, { req, useInjectedSupabase: Boolean(deps.supabase) }),
+      })
     }
 
     if (path === '/api/customer/profile' && req.method === 'PATCH') {
@@ -1050,6 +1175,46 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       })
 
       return sendJson(res, 200, { ok: true, api_key: result.data })
+    }
+
+    if ((path.startsWith('/api/notifications') || path.startsWith('/api/customer/notifications')) && !deps.supabase && !isTestRun()) {
+      const authHeader = req.headers.authorization || ''
+      const baseUrl = getNotificationsServiceBaseUrl()
+      const urlObj = new URL(req.url || '/', 'http://localhost')
+      let targetPath = path.startsWith('/api/customer/notifications')
+        ? `/api/notifications${path.slice('/api/customer/notifications'.length)}`
+        : path
+      let targetMethod = req.method
+
+      if (
+        path.startsWith('/api/customer/notifications/') &&
+        path !== '/api/customer/notifications/unread-count' &&
+        path !== '/api/customer/notifications/read-all' &&
+        req.method === 'PATCH'
+      ) {
+        const notificationId = decodeURIComponent(path.slice('/api/customer/notifications/'.length))
+        targetPath = `/api/notifications/${encodeURIComponent(notificationId)}/read`
+      }
+
+      const upstreamUrl = `${baseUrl}${targetPath}${urlObj.search}`
+      const upstreamRes = await fetch(upstreamUrl, {
+        method: targetMethod,
+        headers: authHeader ? { Authorization: authHeader } : {},
+        signal: AbortSignal.timeout(8000),
+      })
+      const upstreamBody = await upstreamRes.json().catch(() => ({}))
+      if (targetMethod === 'PATCH' && targetPath.endsWith('/read') && path.startsWith('/api/customer/notifications/')) {
+        if (!upstreamRes.ok) return sendJson(res, upstreamRes.status, upstreamBody)
+        return sendJson(res, 200, {
+          ok: true,
+          notification: {
+            id: decodeURIComponent(path.slice('/api/customer/notifications/'.length)),
+            is_read: true,
+            ...(upstreamBody && typeof upstreamBody === 'object' ? upstreamBody : {}),
+          },
+        })
+      }
+      return sendJson(res, upstreamRes.status, upstreamBody)
     }
 
     if ((path === '/api/notifications' || path === '/api/customer/notifications') && req.method === 'GET') {
@@ -1936,12 +2101,6 @@ export function isAdminNotificationRequest(req, deps = {}) {
 export function createSupabaseApiMiddleware(deps = {}) {
   return async function supabaseApiMiddleware(req, res, next) {
     const path = (req.url || '/').split('?')[0]
-    if (path.startsWith('/api/notifications')) {
-      if (isAdminNotificationRequest(req, deps)) {
-        return next()
-      }
-      return handleCustomerApi(req, res, path, deps)
-    }
     if (path.startsWith('/api/customer/')) return handleCustomerApi(req, res, path, deps)
     if (path.startsWith('/api/admin/data/') || path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
       return handleAdminApi(req, res, path)

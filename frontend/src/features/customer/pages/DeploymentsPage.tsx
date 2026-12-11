@@ -172,6 +172,18 @@ export default function DeploymentsPage() {
     ? `${formatCurrency(burn.perHour, 'INR').replace(/\.00$/, '')}/hr`
     : '₹0/hr'
 
+  // Poll deployments and notifications while any instance is still provisioning
+  const refreshDeployments = deployments.refresh
+  useEffect(() => {
+    if (provisioningCount === 0) return
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      refreshDeployments()
+      announceNotificationsChanged()
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [provisioningCount, refreshDeployments])
+
   // Filtered rows for the table
   const filteredRows = useMemo(
     () => filterDeployments(rows, searchQuery, statusFilter),
@@ -226,6 +238,7 @@ export default function DeploymentsPage() {
       if (created.status === 'failed') {
         // A retry with the kept key returns the earlier attempt's record; it failed, so the next try starts fresh.
         setActionError(`Deployment "${created.name}" could not be launched. Try again.`)
+        announceNotificationsChanged()
         return
       }
       setActionSuccess(`Deployment "${created.name}" launched (${humaniseCode(created.status)}).`)
@@ -237,6 +250,7 @@ export default function DeploymentsPage() {
       // a gateway timeout does not end the backend request, and a retry returns its record instead of a second GPU.
       if (err instanceof CustomerApiError && err.status !== null && err.status < 500) setIdempotencyKey(newIdempotencyKey())
       setActionError(err instanceof Error ? err.message : 'Failed to create deployment.')
+      announceNotificationsChanged()
     } finally {
       setCreateSubmitting(false)
       deployments.refresh()

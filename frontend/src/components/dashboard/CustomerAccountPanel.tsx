@@ -72,6 +72,7 @@ export function CustomerAccountPanel({ customerId }: { customerId: string }) {
   const [account, setAccount] = useState<CustomerAccount | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [txFilter, setTxFilter] = useState<'all' | 'top_up' | 'refund' | 'failed'>('all')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -109,6 +110,15 @@ export function CustomerAccountPanel({ customerId }: { customerId: string }) {
   }
 
   const { wallet, spend, plan } = account
+  const paymentOrders = account.payment_orders ?? []
+  const filteredTransactions = account.transactions.filter((t) => {
+    if (txFilter === 'failed') return (t.status ?? '').toLowerCase() === 'failed'
+    if (txFilter === 'top_up') return (t.type ?? '').toLowerCase() === 'top_up' && (t.status ?? '').toLowerCase() !== 'failed'
+    if (txFilter === 'refund') return (t.type ?? '').toLowerCase() === 'refund' && (t.status ?? '').toLowerCase() !== 'failed'
+    return true
+  })
+  const failedTxCount = account.transactions.filter((t) => (t.status ?? '').toLowerCase() === 'failed').length
+  const failedPaymentCount = paymentOrders.filter((p) => (p.status ?? '').toLowerCase() === 'failed').length
   const limitUsed = spend.admin_spend_limit ? Math.min(100, Math.round((spend.this_month / spend.admin_spend_limit) * 100)) : null
 
   return (
@@ -161,23 +171,74 @@ export function CustomerAccountPanel({ customerId }: { customerId: string }) {
         )}
       </Section>
 
-      <Section title={`Wallet Transactions (latest ${account.transactions.length})`}>
-        {account.transactions.length === 0 ? (
-          <span style={{ color: 'var(--ink-4)' }}>No wallet transactions recorded.</span>
+      <Section title={`Payment Gateway Orders (${paymentOrders.length}${failedPaymentCount > 0 ? ` · ${failedPaymentCount} failed` : ''})`}>
+        {paymentOrders.length === 0 ? (
+          <span style={{ color: 'var(--ink-4)' }}>No gateway payment orders recorded.</span>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
-            {account.transactions.map((t) => (
-              <div key={t.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: '0.76rem' }}>
+            {paymentOrders.map((p) => (
+              <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: '0.76rem', paddingBottom: 6, borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
                 <div>
-                  <div style={{ color: 'var(--ink)' }}>{t.description ?? t.type ?? 'Transaction'}</div>
-                  <div style={{ color: 'var(--ink-4)', fontFamily: 'var(--font-mono)' }}>{when(t.created_at)}{t.status ? ` · ${t.status}` : ''}</div>
+                  <div style={{ color: 'var(--ink)', fontFamily: 'var(--font-mono)' }}>
+                    {p.id} · {(p.gateway ?? 'paytm').toUpperCase()}
+                  </div>
+                  <div style={{ color: 'var(--ink-4)', fontSize: '0.72rem' }}>
+                    {when(p.created_at)}
+                    {p.gateway_txn_id ? ` · TXN ${p.gateway_txn_id}` : ''}
+                    {p.result_message ? ` · ${p.result_message}` : ''}
+                  </div>
                 </div>
-                <span style={{ fontFamily: 'var(--font-mono)', color: t.direction === 'credit' ? '#a3e635' : 'var(--ink-2)', whiteSpace: 'nowrap' }}>
-                  {t.direction === 'credit' ? '+' : t.direction === 'debit' ? '−' : ''}
-                  {money(t.amount === null ? null : Math.abs(t.amount), t.currency)}
-                </span>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontFamily: 'var(--font-mono)', color: p.status === 'success' ? '#a3e635' : p.status === 'failed' ? 'var(--red)' : 'var(--ink)' }}>
+                    {money(p.amount, p.currency)}
+                  </div>
+                  <div style={{ fontSize: '0.7rem', textTransform: 'capitalize', color: p.status === 'failed' ? 'var(--red)' : 'var(--ink-4)' }}>
+                    {p.status ?? 'unknown'}
+                  </div>
+                </div>
               </div>
             ))}
+          </div>
+        )}
+      </Section>
+
+      <Section title={`Wallet Transactions (${account.transactions.length}${failedTxCount > 0 ? ` · ${failedTxCount} failed` : ''})`}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+          {(['all', 'top_up', 'refund', 'failed'] as const).map((k) => (
+            <button
+              key={k}
+              type="button"
+              className={txFilter === k ? 'dash-btn-primary' : 'dash-btn-secondary'}
+              style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+              onClick={() => setTxFilter(k)}
+            >
+              {k === 'all' ? 'All' : k === 'top_up' ? 'Top-ups' : k === 'refund' ? 'Refunds' : `Failed (${failedTxCount})`}
+            </button>
+          ))}
+        </div>
+        {filteredTransactions.length === 0 ? (
+          <span style={{ color: 'var(--ink-4)' }}>No wallet transactions match this filter.</span>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
+            {filteredTransactions.map((t) => {
+              const isFailed = (t.status ?? '').toLowerCase() === 'failed'
+              return (
+                <div key={t.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: '0.76rem' }}>
+                  <div>
+                    <div style={{ color: isFailed ? 'var(--red)' : 'var(--ink)' }}>{t.description ?? t.type ?? 'Transaction'}</div>
+                    <div style={{ color: 'var(--ink-4)', fontFamily: 'var(--font-mono)' }}>
+                      {when(t.created_at)}
+                      {t.status ? ` · ${t.status}` : ''}
+                      {t.id ? ` · ${t.id}` : ''}
+                    </div>
+                  </div>
+                  <span style={{ fontFamily: 'var(--font-mono)', color: isFailed ? 'var(--red)' : t.direction === 'credit' ? '#a3e635' : 'var(--ink-2)', whiteSpace: 'nowrap' }}>
+                    {t.direction === 'credit' ? '+' : t.direction === 'debit' ? '−' : ''}
+                    {money(t.amount === null ? null : Math.abs(t.amount), t.currency)}
+                  </span>
+                </div>
+              )
+            })}
           </div>
         )}
       </Section>

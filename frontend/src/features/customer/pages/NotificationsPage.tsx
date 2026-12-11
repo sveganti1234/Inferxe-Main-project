@@ -73,6 +73,17 @@ export default function NotificationsPage() {
     void load(filter)
   }, [filter, load])
 
+  useEffect(() => {
+    const onSynced = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ hasNew?: boolean }>).detail
+      if (detail?.hasNew) {
+        void load(filter)
+      }
+    }
+    window.addEventListener('inferxe_notifications_synced', onSynced)
+    return () => window.removeEventListener('inferxe_notifications_synced', onSynced)
+  }, [filter, load])
+
   const afterChange = () => {
     announceNotificationsChanged()
     refreshWorkspace()

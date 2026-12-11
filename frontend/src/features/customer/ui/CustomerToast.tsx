@@ -36,7 +36,17 @@ export const CustomerToastCard = memo(function CustomerToastCard({ toast, onDism
       </div>
 
       <div className="cx-toast__content mw-toast-content">
-        <div className="cx-toast__title mw-toast-title">{toast.title}</div>
+        <div className="cx-toast__head">
+          <div className="cx-toast__title mw-toast-title">{toast.title}</div>
+          <time
+            className="cx-toast__time"
+            dateTime={toast.createdAtIso}
+            title={toast.createdAtTitle || undefined}
+            data-testid="customer-toast-time"
+          >
+            {toast.createdAtLabel}
+          </time>
+        </div>
         {toast.message ? (
           <div className="cx-toast__message mw-toast-desc">{toast.message}</div>
         ) : null}

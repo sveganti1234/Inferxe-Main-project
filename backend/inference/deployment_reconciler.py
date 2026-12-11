@@ -33,6 +33,7 @@ from inference.notebook_service import (
     notebook_id_for_deployment,
 )
 from inference.supabase_deployments import DeploymentStoreError, SupabaseDeploymentRepository
+from inference.supabase_notifications import emit_deployment_lifecycle_notification
 from inference.supabase_notebooks import (
     SupabaseNotebookRecord,
     SupabaseNotebookRepository,
@@ -418,6 +419,14 @@ class DeploymentReconciler:
                 if not row.get("provider_instance_id") and target_instance_id:
                     fields["provider_instance_id"] = target_instance_id
                 saved = _conditional_update(self.deployments.repo, user_id, dep_id, (row["status"],), fields)
+                if saved is not None and saved.get("status") != row.get("status"):
+                    emit_deployment_lifecycle_notification(
+                        "terminated" if saved.get("status") == "terminated" else "failed",
+                        user_id=user_id,
+                        deployment=saved,
+                        previous_status=row.get("status"),
+                        error_message=saved.get("error_message"),
+                    )
                 return saved or {**row, **fields}
 
             report.cleanups_failed += 1
@@ -460,6 +469,14 @@ class DeploymentReconciler:
                 "error_message": f"Found and released instance {found_id} after timeout.",
             }
             saved = _conditional_update(self.deployments.repo, user_id, dep_id, (row["status"],), fields)
+            if saved is not None and saved.get("status") != row.get("status"):
+                emit_deployment_lifecycle_notification(
+                    "terminated" if saved.get("status") == "terminated" else "failed",
+                    user_id=user_id,
+                    deployment=saved,
+                    previous_status=row.get("status"),
+                    error_message=saved.get("error_message"),
+                )
             return saved or {**row, **fields}
 
         report.cleanups_failed += 1
@@ -504,6 +521,14 @@ class DeploymentReconciler:
                 },
             }
             saved = _conditional_update(self.deployments.repo, user_id, dep_id, (row["status"],), fields)
+            if saved is not None and saved.get("status") != row.get("status"):
+                emit_deployment_lifecycle_notification(
+                    "terminated",
+                    user_id=user_id,
+                    deployment=saved,
+                    previous_status=row.get("status"),
+                    error_message=saved.get("error_message"),
+                )
             return saved or {**row, **fields}
 
         report.cleanups_failed += 1
@@ -617,6 +642,17 @@ class DeploymentReconciler:
             (row["status"],),
             fields,
         )
+        if saved is not None and saved.get("status") != row.get("status"):
+            event = "timed_out" if metadata.get("provision_timed_out") else "failed"
+            if target_status == "terminated":
+                event = "terminated"
+            emit_deployment_lifecycle_notification(
+                event,
+                user_id=row["user_id"],
+                deployment=saved,
+                previous_status=row.get("status"),
+                error_message=message,
+            )
         return saved or {**row, **fields}
 
     def _record_cleanup_retry_failure(
@@ -662,6 +698,17 @@ class DeploymentReconciler:
             (row["status"],),
             fields,
         )
+        if saved is not None and saved.get("status") != row.get("status"):
+            event = "timed_out" if metadata.get("provision_timed_out") else "failed"
+            if target_status == "terminated":
+                event = "terminated"
+            emit_deployment_lifecycle_notification(
+                event,
+                user_id=row["user_id"],
+                deployment=saved,
+                previous_status=row.get("status"),
+                error_message=message,
+            )
         return saved or {**row, **fields}
 
     def _clear_reconciliation_flag(self, row: Dict[str, Any]) -> Dict[str, Any]:

@@ -980,39 +980,12 @@ export function createMockSupabaseMiddleware() {
       return sendResponse(res, 200, store.wallet_transactions)
     }
 
-    // NOTIFICATIONS
+    // NOTIFICATIONS: served exclusively by the authoritative notifications service (8002) and PostgreSQL.
     if (table === 'notifications') {
-      const eqId = searchParams.get('id')?.replace(/^eq\./, '')
-      const eqUserId = searchParams.get('user_id')?.replace(/^eq\./, '')
-
-      if (req.method === 'GET') {
-        let results = store.notifications
-        if (eqId) results = results.filter((n) => n.id === eqId)
-        if (eqUserId) results = results.filter((n) => !n.user_id || n.user_id === eqUserId)
-        return sendResponse(res, 200, isSingleObject ? (results[0] || null) : results)
-      }
-      if (req.method === 'POST') {
-        const body = await readJson(req)
-        const row = { id: body.id || `notif_${Date.now()}`, ...body, created_at: new Date().toISOString() }
-        store.notifications.push(row)
-        return sendResponse(res, 201, isSingleObject ? row : [row])
-      }
-      if (req.method === 'PATCH') {
-        const body = await readJson(req)
-        const matched = store.notifications.filter((n) => {
-          if (eqId && n.id !== eqId) return false
-          if (eqUserId && n.user_id && n.user_id !== eqUserId) return false
-          return true
-        })
-        for (const m of matched) {
-          Object.assign(m, body)
-        }
-        return sendResponse(res, 200, isSingleObject ? (matched[0] || null) : matched)
-      }
-      if (req.method === 'DELETE') {
-        store.notifications = store.notifications.filter((n) => !eqId || n.id !== eqId)
-        return sendResponse(res, 200, [])
-      }
+      return sendResponse(res, 410, {
+        code: 'MOCK_NOTIFICATIONS_DISABLED',
+        message: 'Notifications are served exclusively by the authoritative notifications service (port 8002) and PostgreSQL.',
+      })
     }
 
     // SAVED GPU LISTINGS
