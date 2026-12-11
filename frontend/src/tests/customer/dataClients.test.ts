@@ -166,6 +166,7 @@ describe('service clients', () => {
     expect(lastRequest().init.method).toBe('POST')
     expect(JSON.parse(String(lastRequest().init.body))).toEqual({
       amount: 500,
+      currency: 'INR',
       idempotency_key: 'idem-test-123',
     })
     expect(onNotificationChange).toHaveBeenCalled()
