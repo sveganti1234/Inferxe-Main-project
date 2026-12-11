@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from .auth import AuthenticatedUser, get_current_user, require_admin_user, require_superadmin_user
-from .service import NotificationService
+from .service import NotificationService, convert_wallet_amount_to_inr, normalize_wallet_currency
 from .db import PG_DB, PG_HOST, DBConnection, PoolTimeoutError, HEALTH_CHECK_POOL_WAIT_SECONDS
 
 logger = logging.getLogger("inferxe.notifications.router")
@@ -64,6 +64,7 @@ class MaintenanceRequest(BaseModel):
 
 class WalletTransactionRequest(BaseModel):
     amount: float = Field(...)
+    currency: Optional[str] = Field(default="INR", max_length=16)
     status: Optional[str] = "completed"
     type: Optional[str] = None
     description: Optional[str] = "Wallet Transaction"
@@ -375,31 +376,52 @@ def process_wallet_transaction(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only administrators can act on another wallet.")
     if req.target_user_id and req.amount < 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="target_user_id is only supported for credits.")
+    try:
+        req_currency = normalize_wallet_currency(req.currency)
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     admin_credit = None
     if demo_topup:
-        if not (0 < req.amount <= MAX_DEMO_TOPUP):
+        try:
+            amount_inr = float(convert_wallet_amount_to_inr(req.amount, req_currency))
+        except ValueError:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Enter an amount greater than 0 and at most {MAX_DEMO_TOPUP:,}.")
+        if not (0 < amount_inr <= MAX_DEMO_TOPUP):
+            detail = (
+                f"Enter an amount greater than 0 and at most {MAX_DEMO_TOPUP:,}."
+                if req_currency == "INR"
+                else f"Top-up amount exceeds the ₹{MAX_DEMO_TOPUP:,} INR equivalent ceiling."
+            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
     elif req.amount >= 0:
         reason = (req.reason or "").strip()
         if not req.target_user_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose the customer whose wallet should be credited (target_user_id).")
         if len(reason) < 3:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please give a reason (at least 3 characters) for the audit history.")
-        if not (0 < req.amount <= MAX_ADMIN_CREDIT):
+        try:
+            amount_inr = float(convert_wallet_amount_to_inr(req.amount, req_currency))
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Credit must be greater than 0 and at most {MAX_ADMIN_CREDIT:,}.")
+        if not (0 < amount_inr <= MAX_ADMIN_CREDIT):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Credit must be greater than 0 and at most {MAX_ADMIN_CREDIT:,}.")
         admin_credit = {"administrator_email": user.email or user.user_id, "reason": reason}
     try:
         if req.amount >= 0:
-            result = NotificationService.process_wallet_recharge(
-                user_id=req.target_user_id or user.user_id,
-                amount=req.amount,
-                idempotency_key=req.idempotency_key,
-                admin_credit=admin_credit,
-            )
+            recharge_kwargs = {
+                "user_id": req.target_user_id or user.user_id,
+                "amount": req.amount,
+                "idempotency_key": req.idempotency_key,
+                "admin_credit": admin_credit,
+            }
+            if req_currency != "INR":
+                recharge_kwargs["currency"] = req_currency
+            result = NotificationService.process_wallet_recharge(**recharge_kwargs)
         else:
+            debit_amount = abs(req.amount) if req_currency == "INR" else float(convert_wallet_amount_to_inr(abs(req.amount), req_currency))
             result = NotificationService.process_wallet_debit(
                 user_id=user.user_id,
-                amount=abs(req.amount),
+                amount=debit_amount,
                 description=req.description or "GPU Compute Usage",
                 idempotency_key=req.idempotency_key,
             )

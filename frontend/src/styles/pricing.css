@@ -45,7 +45,7 @@
   position: relative;
   height: 18px;
   margin-left: 110px;
-  margin-right: 150px;
+  margin-right: 174px;
 }
 .ranges__axis span {
   position: absolute;
@@ -56,7 +56,7 @@
 }
 .ranges__row {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) 138px;
+  grid-template-columns: 96px minmax(0, 1fr) 160px;
   align-items: center;
   gap: 14px;
 }

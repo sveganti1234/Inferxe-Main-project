@@ -7,6 +7,7 @@
  * - Costs are only meaningful when the backend recorded a non-zero cost. Until per-model
  *   pricing exists, `pricingConfigured` is false and the UI must say so.
  */
+import { formatMoney, isSupportedCurrency } from '../../../lib/currency'
 import type {
   ApiKeyRecord,
   CustomerWorkspace,
@@ -508,6 +509,7 @@ export function formatCompact(value: number | null | undefined): string {
 
 export function formatCurrency(amount: number | null | undefined, currency: string | null | undefined): string {
   if (amount === null || amount === undefined || !currency) return '—'
+  if (isSupportedCurrency(currency)) return formatMoney(amount, currency)
   try {
     return new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 2 }).format(amount)
   } catch {

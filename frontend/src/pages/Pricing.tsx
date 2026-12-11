@@ -6,6 +6,7 @@ import { Accordion } from '../components/ui/Accordion'
 import { Glass, Plate } from '../components/ui/Glass'
 import { Reveal, Stagger, StaggerItem } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
+import { CurrencySelector } from '../components/widgets/CurrencySelector'
 import { CostEstimator, RateRanges, TokenCostCalc } from '../components/widgets/PricingTools'
 import { PRICING_FAQ, PRICING_MODELS } from '../data/content'
 import { usePageMeta } from '../lib/hooks'
@@ -54,15 +55,18 @@ export default function Pricing() {
 
       <section className="section">
         <div className="container">
-          <SectionHead
-            eyebrow="Indicative GPU rates"
-            title={
-              <>
-                What the GPUs <span className="grad-text">cost per hour</span>.
-              </>
-            }
-            lead="Planning figures from the project cost model: the on-demand range seen at the provider, and the suggested marketplace list rate that Inferxe would quote."
-          />
+          <div className="row row--between row--wrap cat__head">
+            <SectionHead
+              eyebrow="Indicative GPU rates"
+              title={
+                <>
+                  What the GPUs <span className="grad-text">cost per hour</span>.
+                </>
+              }
+              lead="Planning figures from the project cost model: the on-demand range seen at the provider, and the suggested marketplace list rate that Inferxe would quote."
+            />
+            <CurrencySelector label="Pricing currency" />
+          </div>
           <Reveal>
             <Glass className="pad-l" variant="deep">
               <RateRanges />

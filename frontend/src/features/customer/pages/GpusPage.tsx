@@ -19,6 +19,14 @@ import {
   CheckCircle2,
   AlertTriangle,
 } from 'lucide-react'
+import {
+  CURRENCY_OPTIONS,
+  convertCurrency,
+  formatMoney,
+  normalizeCurrency,
+  usePreferredCurrency,
+  type CurrencyCode,
+} from '../../../lib/currency'
 import { usePageMeta } from '../../../lib/hooks'
 import { CustomerApiError } from '../data/http'
 import { saveGpuListing, unsaveGpuListing } from '../data/serviceClients'
@@ -41,7 +49,7 @@ import {
   type ListingSort,
   type ListingView,
 } from '../data/marketplace'
-import { formatCurrency, formatDate, formatInteger, selectMarketplaceSummary } from '../data/selectors'
+import { formatDate, formatInteger, selectMarketplaceSummary } from '../data/selectors'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection, sectionHref } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
@@ -53,8 +61,21 @@ import { useTilt } from '../ui/useTilt'
 
 type SavedFilter = 'all' | 'saved'
 
+function formatHourlyPrice(hourlyPrice: number | null, sourceCurrency: string | null, displayCurrency: CurrencyCode): string {
+  if (hourlyPrice === null) return 'Price not listed'
+  const from = normalizeCurrency(sourceCurrency, 'INR')
+  const converted = convertCurrency(hourlyPrice, from, displayCurrency)
+  const isWhole = Math.abs(converted - Math.round(converted)) < 0.005
+  const formatted = formatMoney(converted, displayCurrency, {
+    minimumFractionDigits: displayCurrency === 'INR' && isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  })
+  return `${formatted.replace(/\.00$/, '')}/hr`
+}
+
 function ListingCard({
   listing,
+  displayCurrency,
   saved,
   busy,
   isCompared,
@@ -65,6 +86,7 @@ function ListingCard({
   onCheckHealth,
 }: {
   listing: ListingView
+  displayCurrency: CurrencyCode
   saved: boolean
   busy: boolean
   isCompared: boolean
@@ -160,11 +182,7 @@ function ListingCard({
         <div>
           <span className="cx-listing__metric-label">HOURLY RATE</span>
           <strong className="cx-listing__metric-val cx-listing__metric-val--price">
-            {listing.hourlyPrice !== null && listing.currency
-              ? `${formatCurrency(listing.hourlyPrice, listing.currency).replace(/\.00$/, '')}/hr`
-              : listing.hourlyPrice !== null
-              ? `₹${listing.hourlyPrice}/hr`
-              : 'Price not listed'}
+            {formatHourlyPrice(listing.hourlyPrice, listing.currency, displayCurrency)}
           </strong>
         </div>
       </div>
@@ -218,6 +236,7 @@ export default function GpusPage() {
   const [archOrStatus, setArchOrStatus] = useState<GpuArchOrStatusFilter>('all')
   const [sort, setSort] = useState<ListingSort>('price-asc')
   const [savedFilter, setSavedFilter] = useState<SavedFilter>('all')
+  const [displayCurrency, setDisplayCurrency] = usePreferredCurrency()
   const [comparedGpuIds, setComparedGpuIds] = useState<string[]>([])
   const [showCompareModal, setShowCompareModal] = useState(false)
   const [showSampleData, setShowSampleData] = useState<boolean>(() => {
@@ -403,7 +422,19 @@ export default function GpusPage() {
       title="GPU marketplace"
       description="Compare sovereign hardware listings across Indian Tier-IV datacenters and reserve compute."
       actions={
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Select
+            aria-label="Currency"
+            value={displayCurrency}
+            onChange={(e) => setDisplayCurrency(e.target.value as CurrencyCode)}
+            style={{ width: 'auto', minWidth: 112 }}
+          >
+            {CURRENCY_OPTIONS.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.code} ({c.symbol})
+              </option>
+            ))}
+          </Select>
           {comparedGpuIds.length > 0 ? (
             <Button variant="primary" size="sm" onClick={() => setShowCompareModal(true)}>
               Compare ({comparedGpuIds.length}) GPUs
@@ -611,6 +642,7 @@ export default function GpusPage() {
             <div role="listitem" key={l.id} className="cx-grid__item">
               <ListingCard
                 listing={l}
+                displayCurrency={displayCurrency}
                 saved={l.saved}
                 busy={busyId === l.id}
                 isCompared={comparedGpuIds.includes(l.id)}
@@ -661,7 +693,7 @@ export default function GpusPage() {
                 </div>
                 <div className="cx-compare-row">
                   <span>Hourly Rate</span>
-                  <strong>{gpu.hourlyPrice !== null ? `₹${gpu.hourlyPrice}/hr` : 'Price not listed'}</strong>
+                  <strong>{formatHourlyPrice(gpu.hourlyPrice, gpu.currency, displayCurrency)}</strong>
                 </div>
                 <div className="cx-compare-row">
                   <span>Status</span>

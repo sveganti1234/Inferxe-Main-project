@@ -8,9 +8,11 @@ import { Glass } from '../components/ui/Glass'
 import { Reveal, Stagger, StaggerItem } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
 import { BarChart } from '../components/widgets/BarChart'
+import { CurrencySelector } from '../components/widgets/CurrencySelector'
 import { GpuStudio } from '../components/widgets/GpuStudio'
 import { BENCH_METRICS } from '../data/content'
 import { GPUS, type GpuStatus } from '../data/gpus'
+import { formatCompactRateFromInr, usePreferredCurrency } from '../lib/currency'
 import { usePageMeta } from '../lib/hooks'
 
 type Filter = 'All' | GpuStatus
@@ -25,6 +27,7 @@ const PILLARS = [
 export default function Gpus() {
   usePageMeta('GPU catalogue', 'NVIDIA GPUs from L4 to GB200, mapped to workloads: VRAM, bandwidth, planning rates, a model-to-GPU compatibility matrix and the benchmark programme behind routing.')
   const [filter, setFilter] = useState<Filter>('All')
+  const [currency] = usePreferredCurrency()
   const list = GPUS.filter((g) => filter === 'All' || g.status === filter)
 
   return (
@@ -69,12 +72,15 @@ export default function Gpus() {
         <div className="container">
           <div className="row row--between row--wrap cat__head">
             <SectionHead eyebrow="Catalogue" title="Planning roles by GPU class" lead="What each class is best used for — and where it sits in the Inferxe roadmap." />
-            <div className="seg" role="group" aria-label="Filter by status">
-              {FILTERS.map((f) => (
-                <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}>
-                  {f === 'MVP' ? 'In MVP' : f}
-                </button>
-              ))}
+            <div className="row row--wrap" style={{ gap: 10 }}>
+              <CurrencySelector compact label="Catalogue currency" />
+              <div className="seg" role="group" aria-label="Filter by status">
+                {FILTERS.map((f) => (
+                  <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}>
+                    {f === 'MVP' ? 'In MVP' : f}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
           <motion.div layout className="grid grid-3 cat">
@@ -110,7 +116,7 @@ export default function Gpus() {
                         <>
                           <span className="readout-label">Planning range</span>
                           <b className="readout">
-                            ₹{g.providerRange![0]}–₹{g.providerRange![1]}
+                            {formatCompactRateFromInr(g.providerRange![0], currency)}–{formatCompactRateFromInr(g.providerRange![1], currency)}
                             <small>/hr</small>
                           </b>
                         </>

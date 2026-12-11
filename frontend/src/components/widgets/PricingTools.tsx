@@ -2,20 +2,37 @@ import { motion } from 'framer-motion'
 import { Info } from 'lucide-react'
 import { useState } from 'react'
 import { GPUS, gpuById } from '../../data/gpus'
-import { inr } from '../../lib/calc'
+import {
+  CURRENCIES,
+  convertFromInr,
+  formatCompactRateFromInr,
+  formatInrAs,
+  usePreferredCurrency,
+  type CurrencyCode,
+} from '../../lib/currency'
 import { Plate } from '../ui/Glass'
+import { CurrencySelector } from './CurrencySelector'
 
 const PRICED = GPUS.filter((g) => g.listRange)
 const SCALE = 420
 
-/** Provider range vs suggested list range on a shared ₹/hr axis. */
+function formatInrRange(lowInr: number, highInr: number, currency: CurrencyCode): string {
+  const low = formatCompactRateFromInr(lowInr, currency)
+  const high = formatCompactRateFromInr(highInr, currency)
+  const sym = CURRENCIES[currency].symbol
+  if (currency === 'AED') return `${low}–${high.replace(/^AED\s*/, '')}`
+  return `${low}–${high.startsWith(sym) ? high.slice(sym.length) : high}`
+}
+
+/** Provider range vs suggested list range on a shared hourly-rate axis. */
 export function RateRanges() {
+  const [currency] = usePreferredCurrency()
   return (
     <div className="ranges">
       <div className="ranges__axis" aria-hidden>
         {[0, 100, 200, 300, 400].map((t) => (
           <span key={t} style={{ left: `${(t / SCALE) * 100}%` }}>
-            ₹{t}
+            {formatCompactRateFromInr(t, currency)}
           </span>
         ))}
       </div>
@@ -47,22 +64,18 @@ export function RateRanges() {
               />
             </div>
             <div className="ranges__val">
-              <b className="readout">
-                ₹{ll}–{lh}
-              </b>
-              <small>
-                provider ₹{pl}–{ph}
-              </small>
+              <b className="readout">{formatInrRange(ll, lh, currency)}</b>
+              <small>provider {formatInrRange(pl, ph, currency)}</small>
             </div>
           </div>
         )
       })}
       <div className="ranges__legend">
         <span>
-          <i className="dot ranges__dot-prov" /> Indicative provider on-demand range
+          <i className="dot ranges__dot-prov" /> Indicative provider on-demand range ({currency}/hr)
         </span>
         <span>
-          <i className="dot dot--w" /> Suggested marketplace list rate
+          <i className="dot dot--w" /> Suggested marketplace list rate ({currency}/hr)
         </span>
       </div>
     </div>
@@ -98,6 +111,7 @@ function Slider({ label, value, min, max, onChange, readout }: { label: string; 
 
 /** Monthly infrastructure-cost estimator on the DPR's planning rates. */
 export function CostEstimator() {
+  const [currency, setCurrency] = usePreferredCurrency()
   const [gpuId, setGpuId] = useState('l40s')
   const [count, setCount] = useState(1)
   const [hours, setHours] = useState(8)
@@ -109,6 +123,10 @@ export function CostEstimator() {
   const lowL = hrs * ll
   const highL = hrs * lh
   const mid = (lowL + highL) / 2
+  const estDigits = currency === 'INR' ? 0 : 2
+  const fmtEst = (valInr: number) => formatInrAs(valInr, currency, { minimumFractionDigits: estDigits, maximumFractionDigits: estDigits })
+  const listRangeStr = formatInrRange(ll, lh, currency)
+  const provRangeStr = formatInrRange(pl, ph, currency)
 
   return (
     <div className="est">
@@ -117,7 +135,17 @@ export function CostEstimator() {
           <span className="row" style={{ gap: 10 }}>
             <span className="engrave">Cost estimator</span>
           </span>
-          <span className="tag">planning rates</span>
+          <span className="tag">{currency}</span>
+        </div>
+
+        <div className="studio__ctl">
+          <div className="studio__ctl-head">
+            <span className="engrave">Currency</span>
+            <span className="readout-label">
+              {currency === 'INR' ? 'Base INR' : `1 ${currency} = ₹${CURRENCIES[currency].inrPerUnit}`}
+            </span>
+          </div>
+          <CurrencySelector value={currency} onChange={setCurrency} compact label="Estimator currency" />
         </div>
 
         <div className="studio__ctl">
@@ -155,13 +183,13 @@ export function CostEstimator() {
       </Plate>
 
       <div className="est__out glass glass--deep">
-        <span className="eyebrow eyebrow--plain">Estimated monthly infrastructure cost</span>
+        <span className="eyebrow eyebrow--plain">Estimated monthly infrastructure cost ({currency})</span>
         <div className="est__big">
-          <motion.b key={Math.round(mid)} className="readout" initial={{ opacity: 0.4, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
-            {inr(mid)}
+          <motion.b key={`${currency}-${Math.round(convertFromInr(mid, currency) * 100)}`} className="readout" initial={{ opacity: 0.4, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
+            {fmtEst(mid)}
           </motion.b>
           <span className="readout-label">
-            range {inr(lowL)} – {inr(highL)}
+            range {fmtEst(lowL)} – {fmtEst(highL)}
           </span>
         </div>
 
@@ -172,13 +200,11 @@ export function CostEstimator() {
           </div>
           <div className="well">
             <span className="readout-label">List rate</span>
-            <b className="readout">
-              ₹{ll}–{lh}/hr
-            </b>
+            <b className="readout">{listRangeStr}/hr</b>
           </div>
           <div className="well">
             <span className="readout-label">Per day</span>
-            <b className="readout">{inr((mid / days) || 0)}</b>
+            <b className="readout">{fmtEst((mid / days) || 0)}</b>
           </div>
         </div>
 
@@ -189,16 +215,14 @@ export function CostEstimator() {
           <span className="op">×</span>
           <span className="var">{count} GPU</span>
           <span className="op">×</span>
-          <span className="var">
-            ₹{ll}–{lh}
-          </span>
+          <span className="var">{listRangeStr}</span>
           <span className="op">=</span>
           <span className="var">
-            {inr(lowL)}–{inr(highL)}
+            {fmtEst(lowL)}–{fmtEst(highL)}
           </span>
         </div>
         <p className="est__note">
-          <Info aria-hidden /> Indicative provider on-demand range for this GPU is ₹{pl}–₹{ph}/hr. Estimates exclude applicable taxes, storage and network charges; real
+          <Info aria-hidden /> Indicative provider on-demand range for this GPU is {provRangeStr}/hr. Estimates exclude applicable taxes, storage and network charges; real
           rates are verified against live provider rate cards before commercial launch.
         </p>
       </div>
@@ -208,6 +232,7 @@ export function CostEstimator() {
 
 /** Effective cost per 1M tokens from a GPU rate and a measured throughput. */
 export function TokenCostCalc() {
+  const [currency] = usePreferredCurrency()
   const [gpuId, setGpuId] = useState('l40s')
   const [tps, setTps] = useState(900)
   const [util, setUtil] = useState(70)
@@ -215,6 +240,8 @@ export function TokenCostCalc() {
   const rate = g.rate ?? 0
   const tokensPerHour = tps * 3600 * (util / 100)
   const perM = tokensPerHour > 0 ? (rate / tokensPerHour) * 1e6 : 0
+  const formattedRate = formatCompactRateFromInr(rate, currency)
+  const formattedPerM = formatInrAs(perM, currency, { minimumFractionDigits: 2, maximumFractionDigits: currency === 'INR' ? 2 : 3 })
 
   return (
     <div className="est">
@@ -223,12 +250,12 @@ export function TokenCostCalc() {
           <span className="row" style={{ gap: 10 }}>
             <span className="engrave">Token-equivalent price</span>
           </span>
-          <span className="tag">illustrative</span>
+          <span className="tag">{currency}</span>
         </div>
         <div className="studio__ctl">
           <div className="studio__ctl-head">
             <span className="engrave">GPU</span>
-            <span className="readout-label">₹{rate}/hr (mid list rate)</span>
+            <span className="readout-label">{formattedRate}/hr (mid list rate)</span>
           </div>
           <div className="seg studio__seg" role="group" aria-label="GPU">
             {PRICED.map((p) => (
@@ -242,9 +269,9 @@ export function TokenCostCalc() {
         <Slider label="GPU utilization" value={util} min={5} max={100} onChange={setUtil} readout={`${util}%`} />
       </Plate>
       <div className="est__out glass glass--deep">
-        <span className="eyebrow eyebrow--plain">Effective cost per 1M tokens</span>
+        <span className="eyebrow eyebrow--plain">Effective cost per 1M tokens ({currency})</span>
         <div className="est__big">
-          <b className="readout">{inr(perM)}</b>
+          <b className="readout">{formattedPerM}</b>
           <span className="readout-label">per 1M tokens processed</span>
         </div>
         <div className="est__rows est__rows--2">
@@ -254,11 +281,11 @@ export function TokenCostCalc() {
           </div>
           <div className="well">
             <span className="readout-label">GPU rate</span>
-            <b className="readout">₹{rate}/hr</b>
+            <b className="readout">{formattedRate}/hr</b>
           </div>
         </div>
         <div className="est__formula equation">
-          <span className="var">₹{rate}/hr</span>
+          <span className="var">{formattedRate}/hr</span>
           <span className="op">÷</span>
           <span className="var">{(tokensPerHour / 1e6).toFixed(2)}M tok/hr</span>
           <span className="op">×</span>

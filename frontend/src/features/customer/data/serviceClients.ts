@@ -7,6 +7,7 @@
  * - GPU deployments:                8001 (`/api/v1/gpu/*`)
  */
 import { INFERENCE_API_BASE } from '../../../lib/apiConfig'
+import { convertToInr, type CurrencyCode } from '../../../lib/currency'
 import { CustomerApiError, customerRequest, defaultMessage, kindForStatus } from './http'
 import type {
   InferenceServiceHealth,
@@ -128,15 +129,24 @@ export async function fetchWalletBalance(signal?: AbortSignal): Promise<WalletBa
 export const MAX_DEMO_TOPUP = 100_000
 
 /**
- * Demo "Add money": credits the signed-in customer's own wallet. No payment is taken; the service only
- * accepts it while WALLET_SELF_RECHARGE_ENABLED is on. One idempotency key per attempt prevents double credits.
+ * Demo "Add money": credits the signed-in customer's own wallet in INR, USD, EUR, GBP, or AED.
+ * No payment is taken; the service only accepts it while WALLET_SELF_RECHARGE_ENABLED is on.
  */
-export async function addMoneyToWallet(amount: number, idempotencyKey: string): Promise<void> {
-  await customerRequest<unknown>('/api/wallet/transactions', {
+export async function addMoneyToWallet(
+  amount: number,
+  idempotencyKey: string,
+  currency: CurrencyCode = 'INR',
+): Promise<{ amountInr: number; originalAmount: number; currency: CurrencyCode }> {
+  const body = await customerRequest<{ amount?: unknown }>('/api/wallet/transactions', {
     method: 'POST',
-    body: { amount, idempotency_key: idempotencyKey },
+    body: { amount, currency, idempotency_key: idempotencyKey },
   })
   announceNotificationsChanged()
+  return {
+    amountInr: toNumber(body?.amount) ?? convertToInr(amount, currency),
+    originalAmount: amount,
+    currency,
+  }
 }
 
 /* ── Monthly budget (8002) ── */

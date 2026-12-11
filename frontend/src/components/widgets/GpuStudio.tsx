@@ -3,13 +3,14 @@ import { ArrowRight, Info, ShieldCheck, Sparkles, Wallet, Zap } from 'lucide-rea
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { MODELS, QUANTS, gpuById, modelById, type Quant } from '../../data/gpus'
-import { BUDGET_MAX, defaultWorkload, fmtGB, inr, recommend, type CandidateState, type Priority, type Workload } from '../../lib/calc'
+import { BUDGET_MAX, defaultWorkload, fmtGB, recommend, type CandidateState, type Priority, type Workload } from '../../lib/calc'
+import { formatCompactRateFromInr, usePreferredCurrency } from '../../lib/currency'
 import { Plate } from '../ui/Glass'
 
 const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072]
 const CONCURRENCY = [1, 2, 4, 8, 16, 32, 64]
 const PRIORITIES: { id: Priority; label: string; desc: string; icon: typeof Wallet }[] = [
-  { id: 'cost', label: 'Cost', desc: 'Lowest ₹/hr', icon: Wallet },
+  { id: 'cost', label: 'Cost', desc: 'Lowest hourly rate', icon: Wallet },
   { id: 'speed', label: 'Speed', desc: 'Max tok/s', icon: Zap },
   { id: 'policy', label: 'Policy', desc: 'Region & SLA', icon: ShieldCheck },
 ]
@@ -64,6 +65,7 @@ function Fader({
 }
 
 export function GpuStudio({ id = 'studio' }: { id?: string }) {
+  const [currency] = usePreferredCurrency()
   const [w, setW] = useState<Workload>(defaultWorkload)
   const set = <K extends keyof Workload>(k: K, v: Workload[K]) => setW((p) => ({ ...p, [k]: v }))
 
@@ -145,7 +147,7 @@ export function GpuStudio({ id = 'studio' }: { id?: string }) {
           max={BUDGET_MAX}
           step={10}
           onChange={(n) => set('budget', n)}
-          readout={w.budget >= BUDGET_MAX ? 'NO CAP' : `${inr(w.budget)}/hr`}
+          readout={w.budget >= BUDGET_MAX ? 'NO CAP' : `${formatCompactRateFromInr(w.budget, currency)}/hr`}
         />
 
         <div className="studio__group">
@@ -223,7 +225,7 @@ export function GpuStudio({ id = 'studio' }: { id?: string }) {
                   <span className="cand__limit" />
                 </div>
                 <div className="cand__meta">
-                  <span className="cand__rate readout-label">{c.rate == null ? 'Price on request' : `${inr(c.rate)}/hr`}</span>
+                  <span className="cand__rate readout-label">{c.rate == null ? 'Price on request' : `${formatCompactRateFromInr(c.rate, currency)}/hr`}</span>
                   <span className={`cand__state cand__state--${c.state}`}>
                     {STATE_LABEL[c.state]}
                   </span>
@@ -251,7 +253,7 @@ export function GpuStudio({ id = 'studio' }: { id?: string }) {
                 </div>
                 <div>
                   <span className="readout-label">Cost</span>
-                  <b className="readout">{pick.rate == null ? 'On request' : `${inr(pick.rate)}/hr`}</b>
+                  <b className="readout">{pick.rate == null ? 'On request' : `${formatCompactRateFromInr(pick.rate, currency)}/hr`}</b>
                 </div>
                 <div>
                   <span className="readout-label">Decode ceiling</span>
