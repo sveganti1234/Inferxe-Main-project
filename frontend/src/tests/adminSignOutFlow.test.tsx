@@ -1,7 +1,7 @@
 /**
  * Admin & Super Admin sign-out flow tests: mirrors customer signOutFlow.test.tsx so admin logout
  * behaves identically to customer logout (clears local session + caches, notifies /api/admin/logout,
- * redirects to /login via window.location.replace, blocks protected routes, and handles cross-tab /
+ * redirects to / via window.location.replace, blocks protected routes, and handles cross-tab /
  * bfcache sign-out).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -120,7 +120,7 @@ async function renderApp(path: string) {
 }
 
 describe('admin sign-out', () => {
-  it('revokes the server session, clears local session and caches, and redirects to /login like customer logout', async () => {
+  it('revokes the server session, clears local session and caches, and redirects to / like customer logout', async () => {
     const token = storeAdminSession('admin')
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input).split('?')[0]
@@ -167,8 +167,43 @@ describe('admin sign-out', () => {
     expect(getSession()).toBeNull()
     expect(isSessionVerifiedRecently(token)).toBe(false)
     expect(replaceSpy).toHaveBeenCalledTimes(1)
-    expect(replaceSpy).toHaveBeenCalledWith('/login')
+    expect(replaceSpy).toHaveBeenCalledWith('/')
     expect(host.textContent ?? '').not.toContain('Sign in to Inferxe')
+  })
+
+  it('redirects superadmin sign-out to the main website landing page (/)', async () => {
+    storeAdminSession('superadmin')
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input).split('?')[0]
+      if (path === '/api/admin/verify') {
+        return jsonResponse(200, {
+          ok: true,
+          valid: true,
+          user: { id: 'adm-1', fullName: 'Super Admin', email: 'super@inferxe.com', username: 'super', role: 'superadmin' },
+        })
+      }
+      return jsonResponse(200, { ok: true })
+    }) as unknown as typeof fetch
+
+    await renderApp('/dashboard/super-admin')
+    expect(host.querySelector('.cx-account__trigger')).not.toBeNull()
+
+    await act(async () => {
+      host.querySelector<HTMLElement>('.cx-account__trigger')!.click()
+    })
+    const signOutBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      /sign out/i.test(b.textContent ?? ''),
+    )
+    expect(signOutBtn).toBeTruthy()
+
+    await act(async () => {
+      signOutBtn!.click()
+      await new Promise((r) => setTimeout(r, 50))
+    })
+
+    expect(getSession()).toBeNull()
+    expect(replaceSpy).toHaveBeenCalledTimes(1)
+    expect(replaceSpy).toHaveBeenCalledWith('/')
   })
 
   it('makes admin and superadmin routes inaccessible after sign-out', async () => {

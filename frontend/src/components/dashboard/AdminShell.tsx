@@ -411,7 +411,7 @@ export function AdminShell() {
     signingOutRef.current = true
     setSigningOut(true)
     setAdminMenuOpen(false)
-    await performSignOut('/login')
+    await performSignOut('/')
   }
 
   useEffect(() => {

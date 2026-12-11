@@ -7,7 +7,6 @@ export const LLM_PORTAL_PATH = '/llm'
 export const LLM_PATHS = {
   models: `${LLM_PORTAL_PATH}/models`,
   playground: `${LLM_PORTAL_PATH}/playground`,
-  routing: `${LLM_PORTAL_PATH}/routing`,
   apiKeys: `${LLM_PORTAL_PATH}/api-keys`,
   usage: `${LLM_PORTAL_PATH}/usage`,
   billing: `${LLM_PORTAL_PATH}/billing`,

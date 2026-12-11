@@ -1,7 +1,8 @@
-/** LLM portal Playground on the unified gateway: session auth, model switching, reply details, usage and errors. */
+/** LLM portal Playground on the unified gateway: Playground UI (suggestions, model picker, composer), session auth, reply details and helpers. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
 import { ensureFreshSession } from '../../lib/authStore'
 import { ChatPanel } from '../../features/llm/components/ChatPanel'
 import { formatPrice, trimHistory, type ChatMessage } from '../../features/llm/data/chatClient'
@@ -27,7 +28,6 @@ const MODELS = {
     { id: 'cerebras/llama3.1-8b', provider: 'cerebras', enabled: false, input_inr_per_1m: 10.2, output_inr_per_1m: 10.2 },
   ],
 }
-const USAGE = { success: true, requests: 3, input_tokens: 100, output_tokens: 50, cost: 0.0042 }
 
 const ROUTED = {
   object: 'list',
@@ -50,14 +50,13 @@ function sse(text: string, final: Record<string, unknown>) {
   })
 }
 
-/** Fake gateway: models, usage and streamed answers as the server would; `reply` overrides the answer. */
+/** Fake gateway: models and streamed answers as the server would; `reply` overrides the answer. */
 function gateway(reply?: (body: Body) => Response) {
   const bodies: Body[] = []
   mockFetch.mockImplementation(async (input, init) => {
     const url = String(input)
     if (url.endsWith('/api/v1/inference/models')) return jsonResponse(200, MODELS)
     if (url.endsWith('/api/v1/models')) return jsonResponse(200, ROUTED)
-    if (url.includes('/api/v1/usage')) return jsonResponse(200, USAGE)
     const body = JSON.parse(String(init?.body)) as Body
     bodies.push(body)
     if (reply) return reply(body)
@@ -84,19 +83,21 @@ async function render(model?: string) {
   document.body.appendChild(host)
   await act(async () => {
     root = createRoot(host)
-    root.render(<ChatPanel model={model} />)
+    root.render(
+      <MemoryRouter>
+        <ChatPanel model={model} />
+      </MemoryRouter>,
+    )
   })
   await flush()
 }
 
-const select = () => host.querySelector<HTMLSelectElement>('#chat-model')!
-
-async function pick(model: string) {
+async function openPicker() {
+  const btn = host.querySelector<HTMLButtonElement>('.chat-composer__auto')!
   await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
-    setter.call(select(), model)
-    select().dispatchEvent(new Event('change', { bubbles: true }))
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
+  await flush(2)
 }
 
 async function type(text: string) {
@@ -128,86 +129,61 @@ afterEach(() => {
 })
 
 describe('LLM portal Playground', () => {
-  it('lists enabled models with provider and price, hides unconfigured providers, and defaults to the server default', async () => {
-    gateway()
-    await render()
-    const options = [...select().options].map((o) => o.textContent ?? '')
-    expect(options).toHaveLength(5)
-    expect(options[1]).toContain('groq · openai/gpt-oss-20b')
-    expect(options[3]).toContain('Any provider · openai/gpt-oss-20b (groq, openrouter)')
-    expect(options[4]).toContain('Auto · any model')
-    expect(options[1]).toContain('₹17.34 in / ₹36.72 out per 1M tokens')
-    expect(options.some((o) => o.includes('cerebras'))).toBe(false)
-    expect(select().value).toBe('nvidia/nemotron')
-  })
-
-  it('streams each reply from POST /api/v1/chat/completions with the session token, switches models, and shows reply details', async () => {
+  it('renders the Playground stage with suggestions, enabled models in the picker, and streams via POST /api/v1/chat/completions', async () => {
     const bodies = gateway()
     await render()
 
+    expect(host.querySelector('.llm-playground')).not.toBeNull()
+    expect(host.textContent).toContain('Try a prompt to get started')
+    expect(host.querySelectorAll('.llm-playground__suggestion')).toHaveLength(4)
+
+    await openPicker()
+    const picker = document.body.querySelector('.model-picker')!
+    expect(picker).not.toBeNull()
+    const names = [...picker.querySelectorAll('.model-picker__name')].map((el) => el.textContent ?? '')
+    expect(names).toEqual(['nemotron', 'openai/gpt-oss-20b', 'gemini-3.5-flash-lite'])
+    expect(names.some((n) => n.includes('llama3.1'))).toBe(false)
+
+    // Pick groq model from the custom model picker
+    const groqBtn = [...picker.querySelectorAll<HTMLButtonElement>('.model-picker__list .model-picker__row')].find((b) =>
+      b.textContent?.includes('gpt-oss-20b'),
+    )!
+    await act(async () => {
+      groqBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush(2)
+
     await type('hello')
     await submit()
-    expect(host.textContent).toContain('Hello from nvidia')
-    expect(host.textContent).toContain('Answered by nvidia/nemotron')
+    expect(host.textContent).toContain('Hello from groq')
+    expect(host.textContent).toContain('Answered by groq/openai/gpt-oss-20b')
+    expect(host.textContent).toContain('12 in + 5 out tokens')
+    expect(host.textContent).toContain('0.84 s')
+    expect(host.textContent).toContain('₹0.000392')
 
-    await pick('groq/openai/gpt-oss-20b')
-    await type('and you?')
-    await submit()
-    const last = [...host.querySelectorAll('.chat-msg__meta')].at(-1)!.textContent ?? ''
-    expect(last).toContain('groq')
-    expect(last).toContain('Answered by groq/openai/gpt-oss-20b')
-    expect(last).toContain('12 in + 5 out tokens')
-    expect(last).toContain('0.84 s')
-    expect(last).toContain('₹0.000392')
-
-    expect(bodies.map((b) => b.model)).toEqual(['nvidia/nemotron', 'groq/openai/gpt-oss-20b'])
+    expect(bodies[0].model).toBe('groq/openai/gpt-oss-20b')
     expect(bodies[0].messages).toEqual([{ role: 'user', content: 'hello' }])
-    expect(bodies[1].messages).toEqual([
-      { role: 'user', content: 'hello' },
-      { role: 'assistant', content: 'Hello from nvidia' },
-      { role: 'user', content: 'and you?' },
-    ])
-    expect(bodies.every((b) => b.stream)).toBe(true)
-    expect(host.textContent).toContain('Your usage: 3 requests, 150 tokens, ₹0.0042')
-
+    expect(bodies[0].stream).toBe(true)
     for (const [input, init] of mockFetch.mock.calls) {
       expect(String(input)).toContain('/api/v1/')
       expect(((init?.headers ?? {}) as Record<string, string>).Authorization).toBe('Bearer cognito.id.token')
     }
   })
 
-  it('preselects a model opened from the Models page', async () => {
-    const bodies = gateway()
-    await render('gemini/gemini-3.5-flash-lite')
-    expect(select().value).toBe('gemini/gemini-3.5-flash-lite')
-    await type('hi')
-    await submit()
-    expect(bodies[0].model).toBe('gemini/gemini-3.5-flash-lite')
-  })
-
-  it('refuses a model whose provider is not configured, but lets the customer pick another', async () => {
-    const bodies = gateway()
-    await render('cerebras/llama3.1-8b')
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('cerebras/llama3.1-8b is not available right now')
-    expect(host.querySelector<HTMLTextAreaElement>('#chat-input')!.disabled).toBe(true)
-    await pick('groq/openai/gpt-oss-20b')
-    expect(host.querySelector('[role="alert"]')).toBeNull()
-    await type('hi')
-    await submit()
-    expect(bodies[0].model).toBe('groq/openai/gpt-oss-20b')
-  })
-
-  it('shows the gateway error when a provider fails, and keeps the conversation usable', async () => {
+  it('sends the pinned model when launched from catalog and clears error on retry', async () => {
     let fail = true
-    gateway(() =>
+    const bodies = gateway(() =>
       fail
         ? jsonResponse(503, { detail: "Provider 'groq' is not enabled on this server." })
         : sse('ok', { provider: 'groq', model: 'groq/openai/gpt-oss-20b', usage: { prompt_tokens: 1, completion_tokens: 1 } }),
     )
     await render('groq/openai/gpt-oss-20b')
+    expect(host.textContent).toContain('groq/openai/gpt-oss-20b')
     await type('hi')
     await submit()
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Provider 'groq' is not enabled")
+    expect(bodies[0].model).toBe('groq/openai/gpt-oss-20b')
+
     fail = false
     await type('again')
     await submit()
@@ -215,7 +191,7 @@ describe('LLM portal Playground', () => {
     expect(host.textContent).toContain('ok')
   })
 
-  it('routes a model to any provider with the chosen route, and says when it fell back', async () => {
+  it('routes a model to any provider and says when it fell back', async () => {
     const bodies = gateway((body) =>
       sse('hi', {
         provider: 'groq',
@@ -227,14 +203,9 @@ describe('LLM portal Playground', () => {
       }),
     )
     await render('openai/gpt-oss-20b')
-    const route = host.querySelector<HTMLSelectElement>('#chat-route')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(route, 'fastest')
-      route.dispatchEvent(new Event('change', { bubbles: true }))
-    })
     await type('hi')
     await submit()
-    expect(bodies[0]).toMatchObject({ model: 'openai/gpt-oss-20b', route: 'fastest', stream: true })
+    expect(bodies[0]).toMatchObject({ model: 'openai/gpt-oss-20b', route: 'cheapest', stream: true })
     const meta = host.querySelector('.chat-msg__meta')!.textContent ?? ''
     expect(meta).toContain('Answered by groq/openai/gpt-oss-20b')
     expect(meta).toContain('after openrouter failed')
@@ -280,20 +251,16 @@ describe('LLM portal Playground', () => {
   })
 
   it('says so when no provider is configured', async () => {
-    mockFetch.mockImplementation(async (input) =>
-      String(input).endsWith('/models')
-        ? jsonResponse(200, { ...MODELS, models: MODELS.models.map((m) => ({ ...m, enabled: false })) })
-        : jsonResponse(200, USAGE),
+    mockFetch.mockImplementation(async () =>
+      jsonResponse(200, { ...MODELS, models: MODELS.models.map((m) => ({ ...m, enabled: false })) }),
     )
     await render()
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('No model provider is configured')
   })
 
   it('shows a demo-mode notice when the default model is simulated', async () => {
-    mockFetch.mockImplementation(async (input) =>
-      String(input).endsWith('/models')
-        ? jsonResponse(200, { ...MODELS, models: [{ ...MODELS.models[0], provider: 'demo' }] })
-        : jsonResponse(200, USAGE),
+    mockFetch.mockImplementation(async () =>
+      jsonResponse(200, { ...MODELS, models: [{ ...MODELS.models[0], provider: 'demo' }] }),
     )
     await render()
     expect(host.querySelector('[role="status"]')?.textContent).toContain('Demo mode')

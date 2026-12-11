@@ -122,8 +122,6 @@ describe('lazy routes resolve inside their shells', () => {
 
   it.each([
     ['/llm/models', 'LLM catalog'],
-    ['/llm/playground', 'Playground'],
-    ['/llm/routing', 'Routing'],
     ['/llm/api-keys', 'API Keys'],
     ['/llm/usage', 'Usage & Analytics'],
     ['/llm/billing', 'Billing'],
@@ -133,6 +131,13 @@ describe('lazy routes resolve inside their shells', () => {
     storeSession('customer')
     const ok = await renderApp(path, () => host.querySelector('.llm-main h1')?.textContent === heading)
     expect(ok, `${path}: "${heading}" not rendered`).toBe(true)
+  })
+
+  it('LLM portal playground opens without a page title header', async () => {
+    storeSession('customer')
+    const ok = await renderApp('/llm/playground', () => Boolean(host.querySelector('.llm-playground')))
+    expect(ok, '/llm/playground: playground not rendered').toBe(true)
+    expect(host.querySelector('.llm-page-header')).toBeNull()
   })
 
   it('the LLM portal sends a visitor without a session to sign-in', async () => {

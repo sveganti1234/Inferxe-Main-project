@@ -46,35 +46,24 @@ describe('LLM portal overview', () => {
     expect(formatInr(12.5)).toBe('₹12.50')
   })
 
-  it('shows the wallet balance, the count of enabled models, and empty usage sections', async () => {
+  it('shows the wallet balance and empty usage sections', async () => {
     mockFetch.mockImplementation(async (input) => {
       const url = String(input)
       if (url.includes('/api/wallet/balance')) return jsonResponse(200, { balance: 2450, currency: 'INR' })
-      if (url.includes('/api/v1/inference/models'))
-        return jsonResponse(200, {
-          default_model: 'a/x',
-          models: [
-            { id: 'a/x', provider: 'nvidia', enabled: true },
-            { id: 'groq/y', provider: 'groq', enabled: true },
-            { id: 'cerebras/z', provider: 'cerebras', enabled: false },
-          ],
-        })
       return jsonResponse(404, {})
     })
     await render()
     const text = host.textContent ?? ''
     expect(text).toContain('₹2,450.00')
-    expect(text).toContain('2 models available')
     expect(host.querySelectorAll('.ov-stat__value')).toHaveLength(4)
     expect([...host.querySelectorAll('.ov-stat__value')].slice(1).map((el) => el.textContent)).toEqual(['—', '—', '—'])
     expect(host.querySelectorAll('.ov-empty')).toHaveLength(3)
-    expect(host.querySelector('.ov-step.is-done')?.textContent).toContain('Add credits')
+    expect(text).not.toContain('Get started')
   })
 
   it('says the balance is unavailable instead of inventing one', async () => {
     mockFetch.mockImplementation(async () => jsonResponse(503, {}))
     await render()
     expect(host.textContent).toContain('Balance unavailable')
-    expect(host.querySelector('.ov-step.is-done')).toBeNull()
   })
 })

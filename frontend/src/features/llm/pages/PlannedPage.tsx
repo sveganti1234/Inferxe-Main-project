@@ -15,7 +15,7 @@ interface Props {
 
 /**
  * A portal page whose service is not built yet: an honest empty state, never sample rows.
- * shortcut: no backend behind Routing, API Keys, Usage, Billing, Documentation or Support yet; give each its own page once its API exists.
+ * shortcut: no backend behind Usage, Billing, Documentation or Support yet; give each its own page once its API exists.
  */
 export default function PlannedPage({ title, sub, icon: Icon, empty }: Props) {
   usePageMeta(`${title} · LLM Portal`, sub)

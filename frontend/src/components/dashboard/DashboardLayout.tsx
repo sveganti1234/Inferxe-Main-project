@@ -1072,7 +1072,7 @@ export function DashboardLayout({
                             className="dash-nav-item dash-nav-item--danger"
                             onClick={async () => {
                               setSidebarMenuOpen(false)
-                              await performSignOut('/login')
+                              await performSignOut('/')
                             }}
                           >
                             <LogOut size={15} /> Sign Out
@@ -1274,7 +1274,7 @@ export function DashboardLayout({
                           className="dash-nav-item dash-nav-item--danger"
                           onClick={async () => {
                             setAdminMenuOpen(false)
-                            await performSignOut('/login')
+                            await performSignOut('/')
                           }}
                         >
                           <LogOut size={15} /> Sign Out
@@ -1669,7 +1669,7 @@ export function DashboardLayout({
                       className="dash-nav-item dash-nav-item--danger"
                       onClick={async () => {
                         setAdminMenuOpen(false)
-                        await performSignOut('/login')
+                        await performSignOut('/')
                       }}
                     >
                       <LogOut size={15} /> Sign Out
