@@ -27,6 +27,13 @@ from backend.rag.server import (
 )
 
 CHUNKS_FILE = os.path.join(DB_ROOT, "datasets", "knowledge", "cleaned_knowledge_chunks.json")
+# The legacy chunks (synthetic and unverified sources) behind the v1 collection. Re-indexing them needs an explicit
+# allow_legacy=True / --legacy, so no caller can refresh v1 from legacy data by accident.
+LEGACY_CHUNKS_FILE = CHUNKS_FILE
+
+
+class LegacyIndexingDisabledError(RuntimeError):
+    """index_all_chunks was asked to index the legacy chunks file without allow_legacy=True."""
 MANIFEST_FILE = os.path.join(DB_ROOT, "config", "index_manifest.json")
 COLLECTION_NAME = "inferxe_knowledge_base"
 EMBEDDING_MODEL = "local-subword-hash-384"
@@ -93,9 +100,13 @@ def secure_existing_curated_vectors(collection, chunks) -> int:
     return tagged
 
 
-def index_all_chunks(force: bool = False):
+def index_all_chunks(force: bool = False, allow_legacy: bool = False):
+    if os.path.abspath(CHUNKS_FILE) == os.path.abspath(LEGACY_CHUNKS_FILE) and not allow_legacy:
+        raise LegacyIndexingDisabledError(
+            f"Refusing to index the legacy chunks file ({LEGACY_CHUNKS_FILE}). It holds unverified data; pass "
+            "allow_legacy=True (CLI: --legacy) only if you really mean to rebuild the v1 collection from it."
+        )
     provider_name, model_name = active_embedding_config()
-
     print("=" * 80)
     print("INFERXE RAG VECTOR INDEXING PIPELINE")
     print("=" * 80)
@@ -276,4 +287,8 @@ if __name__ == "__main__":
             if idx + 1 < len(sys.argv):
                 os.environ["RAG_EMBEDDING_PROVIDER"] = sys.argv[idx + 1]
         force_flag = "--force" in sys.argv
-        index_all_chunks(force=force_flag)
+        try:
+            index_all_chunks(force=force_flag, allow_legacy="--legacy" in sys.argv)
+        except LegacyIndexingDisabledError as err:
+            print(f"[REFUSED] {err}")
+            sys.exit(1)

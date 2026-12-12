@@ -118,13 +118,15 @@ def env(monkeypatch, tmp_path):
             return False
 
         def read(self):
-            return json.dumps({"message": {"content": "stub answer"}, "model": self._model}).encode()
+            # /api/generate (v2) reads "response", /api/chat (v1 adapter) reads "message"
+            return json.dumps({"response": "stub answer", "message": {"content": "stub answer"}, "model": self._model}).encode()
 
     def fake_urlopen(req, timeout, probe=False):
         payload = json.loads(req.data.decode())
         llm_requests.append({"url": req.full_url, "payload": payload})
         messages = payload.get("messages") or []
-        prompts.append("\n".join(f"[{m.get('role')}] {m.get('content', '')}" for m in messages))
+        # v2 generation sends a ChatML "prompt" (/api/generate); the v1 provider adapter sends chat "messages"
+        prompts.append(payload.get("prompt") or "\n".join(f"[{m.get('role')}] {m.get('content', '')}" for m in messages))
         return _Resp(payload.get("model", "qwen2.5:1.5b"))
 
     monkeypatch.setattr(server, "ollama_urlopen", fake_urlopen)

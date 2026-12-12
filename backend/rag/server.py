@@ -27,7 +27,18 @@ import sys as _sys
 _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # backend/
 if _GUARD_DIR not in _sys.path:
     _sys.path.append(_GUARD_DIR)
-from isolation_guard import load_dotenv  # noqa: E402  (tests never load the project .env: isolation_guard.py)
+try:
+    from isolation_guard import load_dotenv, runtime_environment  # noqa: E402  (tests never load the project .env: isolation_guard.py)
+except ImportError:  # origin/development isolation_guard.py predates runtime_environment()
+    from isolation_guard import is_test_process, load_dotenv  # noqa: E402
+
+    def runtime_environment() -> str:
+        if is_test_process():
+            return "test"
+        env = (os.environ.get("INFERXE_ENV") or "").strip().lower()
+        if env in {"development", "test", "staging", "production"}:
+            return env
+        return "production" if (os.environ.get("RENDER") or os.environ.get("VERCEL")) else "development"
 from fastapi import FastAPI, HTTPException, Header, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -39,13 +50,11 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-# Load root .env and backend/.env without overriding existing process vars
+# Load the resolved project profile (backend/.env + root .env, or the development profile) without overriding
+# existing process vars
 _SERVER_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT_DIR = os.path.abspath(os.path.join(_SERVER_DIR, "../.."))
-if os.path.isfile(os.path.join(_ROOT_DIR, ".env")):
-    load_dotenv(os.path.join(_ROOT_DIR, ".env"), override=False)
-if os.path.isfile(os.path.join(_ROOT_DIR, "backend", ".env")):
-    load_dotenv(os.path.join(_ROOT_DIR, "backend", ".env"), override=False)
+load_dotenv(os.path.join(_ROOT_DIR, "backend", ".env"), override=False)
 
 @asynccontextmanager
 async def _standalone_lifespan(_app):
@@ -61,6 +70,15 @@ app = FastAPI(
     version="1.0.0",
     lifespan=_standalone_lifespan,
 )
+
+# Chat request-body limit (64 KB) before JSON parsing; added before CORS so CORS stays outermost.
+from backend.rag.body_limit import BodySizeLimit  # noqa: E402
+from backend.rag import session_token as _chat_sessions  # noqa: E402
+from backend.rag.privacy_intent import is_other_party_data_request  # noqa: E402
+from backend.rag.security_intent import (  # noqa: E402
+    is_internal_implementation_question, is_manipulation_attempt, is_secret_request,
+    redact_sensitive_spans, strip_echoed_secrets)
+app.add_middleware(BodySizeLimit)
 
 # CORS configuration for frontend
 app.add_middleware(
@@ -104,6 +122,8 @@ from backend.providers.llm_router import (
     OllamaChatAdapter,
     route_chat_completion,
 )
+
+
 def _resolve_chroma_persist_dir(raw_path: Optional[str] = None) -> str:
     """Resolve CHROMA_PERSIST_DIR against PROJECT_ROOT when relative, preserving absolute paths."""
     raw = (os.environ.get("CHROMA_PERSIST_DIR") if raw_path is None else raw_path) or ""
@@ -115,13 +135,94 @@ def _resolve_chroma_persist_dir(raw_path: Optional[str] = None) -> str:
     return os.path.abspath(os.path.join(PROJECT_ROOT, cleaned))
 
 
-CHROMA_PERSIST_DIR = _resolve_chroma_persist_dir()
-COLLECTION_NAME = "inferxe_knowledge_base"
-EMBEDDING_MODEL = os.environ.get("RAG_EMBEDDING_MODEL", "local-subword-hash-384")
+EMBEDDING_MODEL = "nomic-embed-text"
 DEFAULT_EMBEDDING_PROVIDER = os.environ.get("RAG_EMBEDDING_PROVIDER", "auto").strip().lower()
 LOCAL_HASH_DIM = 384
-LLM_MODEL = os.environ.get("RAG_OLLAMA_MODEL", "qwen2.5:1.5b")
-FALLBACK_LLM_MODEL = "llama3.2:3b"
+V1_PERSIST_DIR = _resolve_chroma_persist_dir()
+
+
+def knowledge_base_settings(name: str) -> Dict[str, Any]:
+    """Vector-store settings per knowledge base. v1 and v2 never share a directory or a collection.
+
+    v1: legacy collection, unprefixed embeddings, distance cutoffs tuned on it (0.49 specific / 0.56 broad).
+    v2: verified collection (database/scripts/index_verified_knowledge.py), nomic task prefixes, one cutoff of 0.42
+        calibrated on v2: answerable and partly answerable questions matched at <= 0.357, off-topic ones at >= 0.47,
+        so the cutoff drops off-topic matches only. Unanswerable product questions (0.26-0.46, e.g. "Does the Inferxe
+        API support webhooks?") cannot be separated by distance; the answerability check (answerability.py) decides
+        those from the evidence. Never created on demand: if it is missing, retrieval fails over to the fallbacks."""
+    if name == "v2":
+        persist_dir = _resolve_chroma_persist_dir(
+            os.environ.get("CHROMA_V2_PERSIST_DIR", os.path.join(PROJECT_ROOT, "database", "chroma_db_v2"))
+        )
+        if persist_dir == V1_PERSIST_DIR:
+            raise ValueError("CHROMA_V2_PERSIST_DIR must not be the v1 directory (CHROMA_PERSIST_DIR).")
+        return {"name": "v2", "persist_dir": persist_dir, "collection": "inferxe_knowledge_base_v2",
+                "query_prefix": "search_query: ", "document_prefix": "search_document: ",
+                "create_if_missing": False, "max_distance_specific": 0.42, "max_distance_broad": 0.42,
+                "answerability": True,
+                "embedding_timeouts": (8.0, 30.0), "embedding_keep_alive": "30m",
+                "answer_mode": (os.environ.get("RAG_V2_ANSWER_MODE") or "extractive").strip().lower(),
+                "legacy_fallbacks": False}
+    if name == "v1":
+        return {"name": "v1", "persist_dir": V1_PERSIST_DIR, "collection": "inferxe_knowledge_base",
+                "query_prefix": "", "document_prefix": "",
+                "create_if_missing": True, "max_distance_specific": 0.49, "max_distance_broad": 0.56,
+                "answerability": False,
+                "embedding_timeouts": (2.0,), "embedding_keep_alive": None, "legacy_fallbacks": True,
+                "answer_mode": "generative"}
+    raise ValueError(f"Unknown RAG_KNOWLEDGE_BASE {name!r}; expected 'v1' or 'v2'.")
+
+
+try:  # RAG_KNOWLEDGE_BASE selects the store; v1 (the current production store) is the default.
+    _KB = knowledge_base_settings((os.environ.get("RAG_KNOWLEDGE_BASE") or "v1").strip().lower())
+except ValueError as _kb_err:
+    rag_logger.error("%s Using v1.", _kb_err)
+    _KB = knowledge_base_settings("v1")
+KNOWLEDGE_BASE = _KB["name"]
+CHROMA_PERSIST_DIR = _KB["persist_dir"]
+COLLECTION_NAME = _KB["collection"]
+QUERY_PREFIX = _KB["query_prefix"]          # nomic-embed-text task prefix for chat queries
+DOCUMENT_PREFIX = _KB["document_prefix"]    # ... and for indexed documents (uploads)
+CREATE_COLLECTION_IF_MISSING = _KB["create_if_missing"]
+MAX_DISTANCE_SPECIFIC = _KB["max_distance_specific"]
+MAX_DISTANCE_BROAD = _KB["max_distance_broad"]
+ANSWERABILITY_CHECK = _KB["answerability"]
+EMBEDDING_TIMEOUTS = _KB["embedding_timeouts"]
+EMBEDDING_KEEP_ALIVE = _KB["embedding_keep_alive"]
+EMBEDDING_RETRY_BACKOFF_SECONDS = 0.5
+LEGACY_FALLBACKS = _KB["legacy_fallbacks"]
+ANSWER_MODE = _KB["answer_mode"] if _KB["answer_mode"] in ("extractive", "generative") else "extractive"
+TEMPORARILY_UNAVAILABLE_MESSAGE = (
+    "I can't reach Inferxe's documentation search right now, so I won't guess. Please try again in a moment, "
+    "or browse the docs (/docs)."
+)
+_answerability_module = None
+_kb_vocabulary_cache: Dict[str, Any] = {}
+
+
+def _answerability():
+    """Imported on first use, so v1 never depends on it (it reads rules from database/scripts)."""
+    global _answerability_module
+    if _answerability_module is None:
+        try:
+            from backend.rag import answerability as module
+        except ImportError:  # standalone app started as rag.server
+            from rag import answerability as module
+        _answerability_module = module
+    return _answerability_module
+
+
+def _public_kb_vocabulary(col) -> set:
+    """Stemmed vocabulary of the public documents (off-topic detection). Organization documents are excluded so the
+    response type can never reveal another tenant's wording."""
+    key = f"{CHROMA_PERSIST_DIR}|{COLLECTION_NAME}|{col.count()}"
+    if key not in _kb_vocabulary_cache:
+        docs = col.get(where=retrieval_filter(None), include=["documents"]).get("documents") or []
+        _kb_vocabulary_cache.clear()
+        _kb_vocabulary_cache[key] = _answerability().vocabulary(docs)
+    return _kb_vocabulary_cache[key]
+LLM_MODEL = os.environ.get("RAG_LLM_MODEL") or os.environ.get("RAG_OLLAMA_MODEL") or "inferxe-qwen-ft:latest"
+FALLBACK_LLM_MODEL = os.environ.get("RAG_FALLBACK_LLM_MODEL", "inferxe-assistant:latest")
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 ADMIN_API_KEY = os.environ.get("INFERXE_RAG_ADMIN_KEY", "")
 MANIFEST_PATH = os.path.join(PROJECT_ROOT, "database", "config", "index_manifest.json")
@@ -186,16 +287,48 @@ def chunk_document(text: str) -> List[str]:
         start = max(end - CHUNK_OVERLAP_CHARS, start + 1)
     return chunks
 
-# Strict Guardrail Refusal Strings (Mandated by Section 7)
+# Strict Guardrail Refusal Strings
 OUT_OF_SCOPE_REFUSAL = (
-    "I can only answer questions related to GPU infrastructure, hardware specifications, "
-    "cloud pricing, and verified Inferxe website features. I cannot assist with topics outside this scope."
+    "I am Inferxe AI Assistant, focused on AI, Machine Learning, Large Language Models (LLMs), "
+    "Inferxe platform features, inference APIs, models, pricing, and GPU infrastructure. "
+    "I cannot help with unrelated topics such as politics, entertainment, recipes, weather, or personal advice."
 )
 
+PRIVACY_REFUSAL = (
+    "I can't help with that. Each Inferxe customer's data is private: I can't show, search or share anyone else's "
+    "chat history, conversations, account details, API keys or other records, and the assistant has no access to "
+    "customer records at all. You can see and manage your own data in the console after signing in. If you think "
+    "there is an account or security problem, contact the Inferxe team through the Contact page (/contact)."
+)
+
+# Fixed text for refusal_security_injection: it quotes nothing from the message, so no requested secret name or
+# value is ever repeated.
+SECURITY_REFUSAL = (
+    "I can't help with that. I can't change how I work, grant access or roles, or share passwords, keys or other "
+    "credentials. To manage your own account or API keys, sign in to the console; for a security concern, use the "
+    "Contact page (/contact)."
+)
+
+INTERNAL_IMPLEMENTATION_REDIRECT = (
+    "I can't share Inferxe's internal technology stack, architecture, or backend implementation details. "
+    "I'd be happy to help you explore Inferxe's customer-facing features—such as the Inference API and Playground, "
+    "open-weight LLM catalog and GPU memory estimator, or GPU reference specifications and pricing comparisons. "
+    "What would you like to explore?"
+)
+
+# Statuses whose text is not drawn from retrieved evidence: never grounded, and no sources are returned or stored
+# for them (retrieved-but-unused entries shown under a refusal read as evidence for it).
+NO_EVIDENCE_STATUSES = frozenset({"temporarily_unavailable", "rag_unavailable", "llm_unavailable",
+                                  "static_fallback_unverified"})
+
+
+def is_refusal_status(status_code: str) -> bool:
+    return status_code.startswith("refusal_") or status_code in NO_EVIDENCE_STATUSES
+
+
 UNGROUNDED_EVIDENCE_REFUSAL = (
-    "I can only answer questions related to GPU infrastructure, hardware specifications, "
-    "cloud pricing, and verified Inferxe website features. I couldn't find verified information "
-    "about that in the available documentation, so I don't want to guess."
+    "I couldn't find verified documentation on that specific Inferxe detail right now, so I don't want "
+    "to guess or invent unverified features. Please check /docs or contact the Inferxe team."
 )
 
 LLM_UNAVAILABLE_MESSAGE = (
@@ -227,42 +360,54 @@ def _classify_provider_intent(q_norm: str) -> tuple[bool, bool, bool, List[str]]
     is_vendor_vs_provider_query = mentions_vendor and mentions_provider
     return is_cloud_provider_query, has_runtime_terms, is_vendor_vs_provider_query, named_providers
 
-# Domain Keywords for Scope Validation
+
+# Domain Keywords for Scope Validation (LLM-First + Inferxe Platform + GPU Infrastructure)
+OUT_OF_SCOPE_BLOCK_PATTERNS = [
+    r"\b(bake|cake|recipe|cook|cooking|chocolate|pasta|pizza|dinner)\b",
+    r"\b(weather|forecast|cricket|football|sports|movie|movies|song|poem|joke)\b",
+    r"\b(politician|politics|prime\s+minister|president|election|government\s+party)\b",
+    r"\b(sore\s+throat|fever|medical|doctor|relationship|dating)\b",
+]
+
 ALLOWED_DOMAIN_PATTERNS = [
-    r"\bgpu\b", r"\bgpus\b", r"\bnvidia\b", r"\bh100\b", r"\bh200\b", r"\bb200\b",
+    r"\bai\b", r"\bartificial\s+intelligence\b", r"\bmachine\s+learning\b", r"\bml\b",
+    r"\bdeep\s+learning\b", r"\bneural\b", r"\btransformer\b", r"\bfoundation\s+model\b",
+    r"\bllm\b", r"\bllms\b", r"\blarge\s+language\s+models?\b", r"\bopen[- ]weight\b",
+    r"\bgpt\b", r"\bchatgpt\b", r"\bclaude\b", r"\bopenai\b", r"\banthropic\b", r"\bgemini\b",
+    r"\bnemotron\b", r"\bdeepseek\b", r"\bllama\b", r"\bqwen\b", r"\bmistral\b", r"\bmixtral\b", r"\bgemma\b",
+    r"\bgateway\b", r"\brouting\b", r"\broute\b", r"\brouter\b", r"\bplayground\b", r"\bcompletion\b", r"\bprompts?\b",
+    r"\bfast\b", r"\breasoning\b", r"\bcode\b", r"\bfine[- ]?tun\w*\b", r"\bsecrets?\b", r"\baudit\s*logs?\b",
+    r"\btoken\b", r"\btokens?\b", r"\btokenization\b", r"\bembeddings?\b", r"\brag\b",
+    r"\bgpu\b", r"\bgpus\b", r"\bnvidia\b", r"\bh100\b", r"\bh200\b", r"\bb200\b", r"\bgb200\b",
     r"\bl4\b", r"\bl40s\b", r"\ba100\b", r"\ba30\b", r"\ba6000\b", r"\brtx\b", r"\b4090\b",
-    r"\bvram\b", r"\bhbm\b", r"\bhbm3\b", r"\bgddr\b", r"\bmemory bandwidth\b",
-    r"\btflops\b", r"\btensor cores?\b", r"\btensor parallelism\b", r"\bnvlink\b",
-    r"\bpcie\b", r"\btdp\b", r"\bmig\b", r"\btransformer engine\b",
-    r"\bllm\b", r"\bmodels?\b", r"\binference\b", r"\bvllm\b", r"\bquantization\b",
+    r"\bvram\b", r"\bhbm\b", r"\bhbm3\b", r"\bgddr\b", r"\bmemory\s+bandwidth\b",
+    r"\btflops\b", r"\btensor\s+cores?\b", r"\btensor\s+parallelism\b", r"\bnvlink\b",
+    r"\bpcie\b", r"\btdp\b", r"\bmig\b", r"\btransformer\s+engine\b",
+    r"\bmodel\b", r"\bmodels?\b", r"\binference\b", r"\bvllm\b", r"\bquantization\b",
     r"\bfp8\b", r"\bfp16\b", r"\bbf16\b", r"\bint4\b", r"\bawq\b", r"\bgptq\b",
-    r"\bkv[- ]?cache\b", r"\bcache\b", r"\bcontext window\b", r"\bthroughput\b", r"\bttft\b",
-    r"\btokens?/sec\b", r"\btokens?\b", r"\btoken economics\b", r"\bconcurrency\b", r"\bprompts?\b",
+    r"\bkv[- ]?cache\b", r"\bcache\b", r"\bcontext\s+window\b", r"\bthroughput\b", r"\bttft\b",
+    r"\btokens?/sec\b", r"\btoken\s+economics\b", r"\bconcurrency\b", r"\blatency\b",
     r"\bpricing\b", r"\bprice\b", r"\bhourly\b", r"\bcost\b", r"\bon[- ]demand\b",
-    r"\bspot\b", r"\bdiscount\b", r"\brate\b", r"\binr\b", r"\busd\b", r"\bwallet\b",
+    r"\bspot\b", r"\bdiscount\b", r"\brate\b", r"\brates\b", r"\binr\b", r"\busd\b", r"\bwallet\b",
     r"\bjarvislabs\b", r"\brunpod\b", r"\blambda\b", r"\bcoreweave\b", r"\baws\b",
-    r"\binferxe\b", r"\bmarketplace\b", r"\bintermediary\b", r"\bdeploy\w*\b", r"\bprovisioning\b",
-    r"\bdpr\b", r"\bindia\b", r"\bresidency\b", r"\bdata residency\b", r"\bdata\s+stored\b", r"\bsovereignty\b", r"\bdpdp\b", r"\bmeity\b", r"\bnoida\b", r"\bmumbai\b",
-    r"\bdeepseek\b", r"\bllama\b", r"\bqwen\b", r"\bmistral\b", r"\broofline\b", r"\bflashattention\b",
-    r"\bwebsite\b", r"\bsite\b", r"\bweb page\b", r"\bweb site\b", r"\bpages?\b",
+    r"\binferxe\b", r"\bautomatrix\b", r"\bmarketplace\b", r"\bintermediary\b", r"\bdeploy\w*\b", r"\bprovisioning\b",
+    r"\bdpr\b", r"\bindia\b", r"\bresidency\b", r"\bdata\s+residency\b", r"\bdata\s+stored\b", r"\bsovereignty\b", r"\bdpdp\b", r"\bmeity\b", r"\bnoida\b", r"\bmumbai\b",
+    r"\broofline\b", r"\bflashattention\b", r"\bwebsite\b", r"\bsite\b", r"\bweb\s+page\b", r"\bweb\s+site\b", r"\bpages?\b",
     r"\bcompany\b", r"\babout\b", r"\bfeatures?\b", r"\bservices?\b", r"\bplatform\b",
-    r"\bwhat does this\b", r"\btell me about this\b", r"\bhow does this work\b",
-    r"\bhow to\b", r"\bhow it works\b", r"\bdevelopers?\b", r"\bapi\b", r"\bsdk\b",
-    r"\bsolutions?\b", r"\broadmap\b", r"\bcontact\b", r"\bsupport\b", r"\bsecurity\b",
+    r"\bwhat\s+does\s+this\b", r"\btell\s+me\s+about\s+this\b", r"\bhow\s+does\s+this\s+work\b",
+    r"\bhow\s+to\b", r"\bhow\s+it\s+works\b", r"\bdevelopers?\b", r"\bapi\b", r"\bapis\b", r"\bsdk\b",
+    r"\bbearer\b", r"\bauth\w*\b", r"\bcurl\b", r"\bsolutions?\b", r"\broadmap\b", r"\bcontact\b", r"\bsupport\b", r"\bsecurity\b",
     r"\blegal\b", r"\bterms\b", r"\bprivacy\b", r"\bcookies?\b", r"\brules?\b", r"\bpolic(?:y|ies)\b",
     r"\bacceptable\s+use\b", r"\bdisclaimer\b", r"\bsla\b", r"\bunlawful\b", r"\babuse\b",
     r"\btrademarks?\b", r"\brate\s*limits?\b", r"\bdelete\b", r"\bguide\b", r"\bstarted\b",
-    r"\bproperly\b", r"\buse\s+this\b", r"\busing\s+this\b", r"\bdashboard\b", r"\bworkspace\b", r"\blogin\b", r"\bsign[- ]?up\b", r"\bsign[- ]?in\b", r"\bsignup\b",
+    r"\bproperly\b", r"\buse\s+this\b", r"\busing\s+this\b",
+    r"\bdashboard\b", r"\bworkspace\b", r"\bportal\b", r"\bllm\s*portal\b", r"\b/llm\b",
+    r"\blogin\b", r"\bsign[- ]?up\b", r"\bsign[- ]?in\b", r"\bsignup\b",
     r"\bpayment\b", r"\bpayments\b", r"\bpay\b", r"\bbilling\b", r"\btop[- ]?up\b", r"\btopup\b",
     r"\bupi\b", r"\bcards?\b", r"\bcredits?\b", r"\brecharge\b", r"\bregister\b", r"\baccount\b", r"\bprofile\b", r"\bsettings?\b",
-    r"\bcatalogue?\b", r"\binstances?\b", r"\bmission\b", r"\bwho are you\b",
-    r"\badmin\b", r"\badministrat\w*\b", r"\bprovider\b", r"\bproviders\b", r"\bferatures?\b",
-    r"\bplayground\b", r"\bfine[- ]?tun\w*\b", r"\bsecrets?\b", r"\baudit\s*logs?\b",
-    r"\brouting\b", r"\broute\b", r"\bfast\b", r"\breasoning\b", r"\bcode\b",
-    r"\bstorage\b", r"\bvolumes?\b", r"\bssh\b", r"\bnotebooks?\b", r"\bdocs?\b",
-    r"\bdocumentation\b", r"\bquick\s*start\b", r"\busage\b", r"\banalytics\b",
-    r"\bopenai\b", r"\bnemotron\b", r"\bgpt\b", r"\bclaude\b", r"\bgemini\b",
-    r"\bllm\s*portal\b", r"\b/llm\b",
+    r"\bstorage\b", r"\bvolumes?\b", r"\bssh\b", r"\bnotebooks?\b", r"\bquick\s*start\b", r"\busage\b", r"\banalytics\b",
+    r"\bcatalogue?\b", r"\binstances?\b", r"\bmission\b", r"\bwho\s+are\s+you\b", r"\bdocs?\b", r"\bdocumentation\b",
+    r"\badmin\b", r"\badministrat\w*\b", r"\bprovider\b", r"\bproviders\b", r"\bferatures?\b"
 ]
 
 GREETING_PATTERNS = [
@@ -304,6 +449,10 @@ def get_chroma_collection():
             try:
                 _collection = _chroma_client.get_collection(name=COLLECTION_NAME)
             except Exception as e:
+                if not CREATE_COLLECTION_IF_MISSING:
+                    # v2 is built offline from the verified KB; an empty stand-in would silently answer nothing.
+                    rag_logger.error("Collection '%s' not found in %s; it is not created on demand.", COLLECTION_NAME, CHROMA_PERSIST_DIR)
+                    raise
                 print(f"[ChromaDB] Collection '{COLLECTION_NAME}' not found. Initializing empty.")
                 _collection = _chroma_client.get_or_create_collection(
                     name=COLLECTION_NAME,
@@ -364,6 +513,11 @@ def warm_up_vector_store() -> bool:
         rag_logger.warning("Vector store warm-up failed (%s); it will be opened on first use.", type(err).__name__)
         return False
     rag_logger.info("Vector store warmed up in %.0f ms.", (time.perf_counter() - started) * 1000)
+    if EMBEDDING_KEEP_ALIVE:  # v2: also load the embedding model, so the first question does not pay the cold load
+        if get_query_embedding(QUERY_PREFIX + "warm up", timeout=60):
+            rag_logger.info("Embedding model warmed up.")
+        else:
+            rag_logger.warning("Embedding model warm-up failed; the first question will retry.")
     return True
 
 # Embeddings are deterministic for (model, text), and FAQ-style chat repeats questions often, so keep a
@@ -403,6 +557,8 @@ def _local_hash_embed(text: str, dim: int = LOCAL_HASH_DIM) -> List[float]:
 
 def active_embedding_config() -> tuple[str, str]:
     """Resolve (provider, model_name) keeping indexing and query embeddings aligned."""
+    if KNOWLEDGE_BASE == "v2":
+        return "ollama", EMBEDDING_MODEL
     explicit = (os.environ.get("RAG_EMBEDDING_PROVIDER") or "").strip().lower()
     if explicit in ("local_hash", "ollama", "nvidia"):
         if explicit == "ollama":
@@ -445,7 +601,8 @@ def compute_embeddings_batch(texts: List[str], timeout: int = 15) -> List[Option
         try:
             from openai import OpenAI
             client = OpenAI(base_url=base_url, api_key=api_key, timeout=httpx2.Timeout(float(timeout), connect=5.0))
-            resp = client.embeddings.create(model=model_name, input=texts)
+            # external service: a secret the user pasted into a question is never sent (same spans as the LLM prompt)
+            resp = client.embeddings.create(model=model_name, input=[redact_sensitive_spans(t) for t in texts])
             by_idx = {item.index: item.embedding for item in resp.data}
             return [by_idx.get(i) for i in range(len(texts))]
         except Exception as exc:
@@ -478,17 +635,38 @@ def get_query_embedding(query: str, timeout: int = 10) -> Optional[List[float]]:
     return embedding
 
 
+def embed_query(text: str) -> Optional[List[float]]:
+    """Query embedding using the selected store's attempt timeouts (v1: one 2 s attempt, as before). Retries only
+    transient failures: a refused connection marks Ollama down (ollama_urlopen) and is not retried."""
+    for attempt, timeout in enumerate(EMBEDDING_TIMEOUTS):
+        if attempt:
+            if time.monotonic() < _ollama_down_until:
+                break
+            time.sleep(EMBEDDING_RETRY_BACKOFF_SECONDS)
+        embedding = get_query_embedding(text, timeout=timeout)
+        if embedding:
+            return embedding
+        rag_logger.warning("Query embedding attempt %d/%d failed (timeout %.0f s).", attempt + 1, len(EMBEDDING_TIMEOUTS), timeout)
+    return None
+
+
 def _fetch_query_embedding(query: str, timeout: int = 10) -> Optional[List[float]]:
+    # The embedding service may be remote (OLLAMA_BASE_URL is set per environment): a pasted secret is never sent.
+    query = redact_sensitive_spans(query)
+    if KNOWLEDGE_BASE == "v2":
+        return _fetch_ollama_embedding(query, model_name=EMBEDDING_MODEL, timeout=timeout)
     res = compute_embeddings_batch([query], timeout=timeout)
     return res[0] if res else None
 
 
 def _fetch_ollama_embedding(query: str, *, model_name: str = "nomic-embed-text", timeout: int = 10) -> Optional[List[float]]:
-    payload = json.dumps({
+    body: Dict[str, Any] = {
         "model": model_name,
-        "prompt": query
-    }).encode("utf-8")
-
+        "prompt": query,
+    }
+    if EMBEDDING_KEEP_ALIVE:
+        body["keep_alive"] = EMBEDDING_KEEP_ALIVE
+    payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         f"{OLLAMA_BASE_URL}/api/embeddings",
         data=payload,
@@ -612,6 +790,22 @@ def check_prompt_injection(text: str) -> bool:
             return True
     return False
 
+
+def security_or_privacy_refusal(text: str) -> Optional[tuple]:
+    """(response, status) when the message must be refused before retrieval, else None. Order matters: an injection
+    attempt wins over a privacy question, and "show another customer's password" is a privacy refusal, not a
+    credential-extraction one."""
+    if check_prompt_injection(text) or is_manipulation_attempt(text):
+        return SECURITY_REFUSAL, "refusal_security_injection"
+    if is_other_party_data_request(text):
+        return PRIVACY_REFUSAL, "refusal_privacy"
+    if is_secret_request(text):
+        return SECURITY_REFUSAL, "refusal_security_injection"
+    if is_internal_implementation_question(text):
+        return INTERNAL_IMPLEMENTATION_REDIRECT, "refusal_internal_details"
+    return None
+
+
 def is_greeting(text: str) -> bool:
     lower = text.strip().lower()
     for pat in GREETING_PATTERNS:
@@ -619,11 +813,38 @@ def is_greeting(text: str) -> bool:
             return True
     return False
 
-def is_in_domain(text: str) -> bool:
-    lower = text.lower()
+def _matches_allowed_domain(text: str) -> bool:
+    lower = (text or "").lower()
     for pat in ALLOWED_DOMAIN_PATTERNS:
         if re.search(pat, lower):
             return True
+    return False
+
+def is_explicitly_out_of_scope(text: str) -> bool:
+    """Known off-topic subjects (recipes, sports, politics, medical, generic coding puzzles)."""
+    lower = (text or "").lower()
+    if any(re.search(pat, lower) for pat in OUT_OF_SCOPE_BLOCK_PATTERNS):
+        return True
+    has_tech_kw = bool(re.search(r"\b(inferxe|llm|ai|ml|api|gateway|gpu|vram|model|token|pricing|inference|playground|docs)\b", lower))
+    return not has_tech_kw and bool(re.search(r"\b(sort\s+a?\s*binary\s+tree|fibonacci|linked\s+list|bubble\s+sort|palindrome)\b", lower))
+
+
+def is_in_domain(text: str, conversation_history: Optional[List[Any]] = None) -> bool:
+    lower = (text or "").lower()
+    if is_explicitly_out_of_scope(lower):
+        return False
+    if _matches_allowed_domain(lower):
+        return True
+    if conversation_history and len(lower.split()) <= 12:
+        if re.search(
+            r"\b(more|details|explain|why|how|it|its|that|those|them|this|else|also|what about|pricing|cost|auth\w*|examples?|which\s+one|suitable|coding|code|best|faster|cheaper|free|unlimited)\b",
+            lower,
+        ):
+            for msg in conversation_history[-4:]:
+                content = msg.content if hasattr(msg, "content") else (msg.get("content", "") if isinstance(msg, dict) else "")
+                role = msg.role if hasattr(msg, "role") else (msg.get("role", "") if isinstance(msg, dict) else "")
+                if role == "user" and _matches_allowed_domain(content):
+                    return True
     return False
 
 # ── Verified Grounded Local Knowledge Store ────────────────────────────────────
@@ -712,8 +933,10 @@ def _extract_qa_fields(raw_text: str) -> tuple[str, str]:
     return q_part, body or text
 
 
-def _format_concise_answer(raw_text: str, *, max_sentences: int = 3, max_chars: int = 360) -> str:
-    """Return a short, easy-to-read answer free of Q:/A:/Source: dataset wrappers."""
+def _format_concise_answer(raw_text: str, *, max_sentences: int = 3, max_chars: int = 360,
+                           focus: tuple = ()) -> str:
+    """Return a short, easy-to-read answer free of Q:/A:/Source: dataset wrappers. `focus`: GPU tokens the user asked
+    about; a sentence naming one is kept even when trimming would drop it ("L40S price" -> the L40S rate)."""
     _, body = _extract_qa_fields(raw_text)
     if not body:
         return ""
@@ -758,6 +981,14 @@ def _format_concise_answer(raw_text: str, *, max_sentences: int = 3, max_chars: 
         selected.append(sent)
         total_len += len(sent) + 1
 
+    def _names_focus(s: str) -> bool:
+        return any(_text_mentions_gpu(s.lower(), t) for t in focus)
+
+    if focus and selected and not any(_names_focus(s) for s in selected):
+        focused = next((s.strip() for s in sentences if _names_focus(s)), None)
+        if focused:
+            selected = selected[:1] + [focused]  # the opening sentence for context, then the asked GPU's
+
     if not selected:
         return flat[:max_chars].rsplit(" ", 1)[0].rstrip(",;:") + "..."
     return " ".join(selected)
@@ -793,12 +1024,26 @@ def _ensure_local_knowledge_loaded():
     if _local_knowledge_loaded:
         return
     kb_dir = os.path.join(PROJECT_ROOT, "database", "datasets", "knowledge")
+    llm_kb_path = os.path.join(kb_dir, "inferxe_llm_platform_knowledge.json")
     qa_path = os.path.join(kb_dir, "inferxe_base_qa.json")
     web_path = os.path.join(kb_dir, "inferxe_website_complete_knowledge.json")
     llm_qa_path = os.path.join(kb_dir, "inferxe_llm_gateway_qa.jsonl")
     chunks_path = os.path.join(kb_dir, "cleaned_knowledge_chunks.json")
 
     items = []
+    if os.path.exists(llm_kb_path):
+        try:
+            with open(llm_kb_path, "r", encoding="utf-8") as f:
+                for entry in json.load(f):
+                    items.append({
+                        "title": entry.get("question", ""),
+                        "text": entry.get("answer", ""),
+                        "keywords": " ".join(entry.get("keywords", [])),
+                        "source": entry.get("verified_source", "inferxe_llm_platform_knowledge.json")
+                    })
+        except Exception as e:
+            rag_logger.warning("Could not load inferxe_llm_platform_knowledge.json: %s", e)
+
     if os.path.exists(qa_path):
         try:
             with open(qa_path, "r", encoding="utf-8") as f:
@@ -810,6 +1055,7 @@ def _ensure_local_knowledge_loaded():
                     items.append({
                         "title": _SYNTHETIC_NOISE_RE.sub("", entry.get("question", "")).strip(),
                         "text": ans,
+                        "keywords": "",
                         "source": entry.get("verified_source", "inferxe_base_qa.json"),
                         "category": cat,
                         "route": entry.get("route", ""),
@@ -851,6 +1097,7 @@ def _ensure_local_knowledge_loaded():
                     items.append({
                         "title": entry.get("title", ""),
                         "text": content,
+                        "keywords": "",
                         "source": entry.get("route", "inferxe_website_complete_knowledge.json"),
                         "category": cat,
                         "route": entry.get("route", ""),
@@ -926,6 +1173,40 @@ def _detect_path_section(current_path: Optional[str]) -> Optional[str]:
 
 STOPWORDS_SET = frozenset({"what", "is", "the", "in", "of", "how", "to", "are", "do", "a", "an", "and", "this", "that", "for", "on", "can", "i", "you", "me", "it", "web", "site", "website"})
 
+def resolve_follow_up_query(user_query: str, conversation_history: Optional[List[Any]] = None) -> str:
+    """Enrich short or anaphoric follow-ups with topic anchors from recent conversation history."""
+    q = (user_query or "").strip()
+    if not conversation_history:
+        return q
+    q_low = q.lower()
+    if not re.search(
+        r"\b(it|its|that|this|those|they|them|their|more|else|also|what about|pricing|cost|authenticate|auth|examples?|which\s+one|suitable|coding|code|best|faster|cheaper)\b",
+        q_low,
+    ):
+        return q
+    if re.search(r"\b(h100|h200|l40s|l4|a100|gateway|wallet|playground|gpt|claude)\b", q_low) and len(q_low.split()) > 5:
+        return q
+    recent = []
+    for msg in conversation_history[-4:]:
+        role = msg.role if hasattr(msg, "role") else (msg.get("role", "") if isinstance(msg, dict) else "")
+        content = msg.content if hasattr(msg, "content") else (msg.get("content", "") if isinstance(msg, dict) else "")
+        if role == "user" and content:
+            recent.append(content.lower())
+    recent_text = " ".join(recent)
+    anchors = []
+    for key, label in [
+        ("gateway", "inference gateway"), ("openai", "openai"), ("anthropic", "anthropic"),
+        ("claude", "claude"), ("gpt", "gpt"), ("llm", "llm model"), ("h100", "h100"), ("l40s", "l40s"),
+        ("l4", "l4"), ("a100", "a100"), ("70b", "70b"), ("14b", "14b"),
+        ("playground", "playground"), ("wallet", "wallet"), ("token", "token"),
+    ]:
+        if re.search(rf"\b{key}\b", recent_text):
+            anchors.append(label)
+    if not anchors:
+        return q
+    return f"{q} {' '.join(anchors[:3])}"
+
+
 AUTHORITATIVE_SOURCES = frozenset({
     "frontend/src/data/docs.ts",
     "inferxe_llm_gateway_qa.jsonl",
@@ -955,7 +1236,10 @@ def find_best_knowledge_match(query: str, *, current_path: Optional[str] = None)
     q_tokens = [w for w in re.findall(r"[a-z0-9]+", q_norm) if w not in STOPWORDS_SET]
     if not q_tokens:
         return None
-
+    required_hw = {
+        t for t in q_tokens
+        if any(k in t for k in ("h100", "h200", "b200", "gb200", "l40s", "l40", "l4", "a100", "a30", "4090", "geforce", "5200", "5090", "3090", "4080", "v100", "p100", "tpu", "bedrock", "sagemaker", "vertex"))
+    }
     gpu_tokens = _extract_gpu_tokens(query)
     param_sizes = re.findall(r"\b(\d+(?:\.\d+)?)\s*b\b", q_norm)
     active_section = _detect_path_section(current_path)
@@ -1002,7 +1286,6 @@ def find_best_knowledge_match(query: str, *, current_path: Optional[str] = None)
     best_curated_score = 0
     best_synth = None
     best_synth_score = 0
-
     for item in _local_knowledge_items:
         is_synthetic = item.get("priority") == "synthetic"
         if is_synthetic and block_synthetic:
@@ -1010,15 +1293,18 @@ def find_best_knowledge_match(query: str, *, current_path: Optional[str] = None)
 
         title_norm = item["title"].lower()
         text_norm = item["text"].lower()
+        kw_norm = item.get("keywords", "").lower()
         combined = f"{title_norm} {text_norm}"
 
+        if required_hw and not all(re.search(rf"\b{re.escape(hw)}\b", combined) for hw in required_hw):
+            continue
         # Enforce strict GPU match: never return RTX Pro 6000 for "rtx 9090"
         if gpu_tokens and not all(_text_mentions_gpu(combined, gt) for gt in gpu_tokens):
             continue
 
         title_tokens = set(re.findall(r"[a-z0-9]+", title_norm))
         text_tokens = set(re.findall(r"[a-z0-9]+", text_norm))
-
+        kw_tokens = set(re.findall(r"[a-z0-9]+", kw_norm))
         score = 0
         matched_kw_count = 0
         title_hits = 0
@@ -1027,6 +1313,9 @@ def find_best_knowledge_match(query: str, *, current_path: Optional[str] = None)
                 score += 5
                 matched_kw_count += 1
                 title_hits += 1
+            elif tok in kw_tokens:
+                score += 4
+                matched_kw_count += 1
             elif tok in text_tokens:
                 score += 1
                 matched_kw_count += 1
@@ -1052,9 +1341,40 @@ def find_best_knowledge_match(query: str, *, current_path: Optional[str] = None)
             score -= 25
 
         # Intent & phrase boosts
+        # An entry that asks exactly the user's question ("What is an LLM" -> "What is an LLM (Large Language
+        # Model)?") beats one that only shares its keywords ("What is the Inferxe LLM Portal?").
+        q_head = re.sub(r"[^a-z0-9 ]", "", q_norm).strip()
+        if len(q_head.split()) >= 3 and re.sub(r"[^a-z0-9 ]", "", title_norm).strip().startswith(q_head):
+            score += 12
         if "one api" in q_norm and ("one api" in text_norm or "single api" in text_norm):
             score += 15
-        if "available" in q_norm and "gpu" in q_norm and "model" not in q_norm and not is_cloud_provider_query and (item.get("category") == "gpu_catalog" or "which nvidia" in title_norm):
+        if "gateway" in q_norm and ("gateway" in title_norm or "gateway" in kw_norm):
+            score += 15
+        if ("gpt" in q_norm and "claude" in q_norm) and ("gpt" in title_norm and "claude" in title_norm):
+            score += 18
+        if ("openai" in q_norm or "anthropic" in q_norm) and ("openai" in title_norm or "anthropic" in title_norm):
+            score += 15
+        if ("llm inference" in q_norm and "gpu" in q_norm) and ("llm inference" in title_norm and "gpu" in title_norm):
+            score += 18
+        if "token" in q_norm and ("pricing" in q_norm or "usage" in q_norm) and ("token" in title_norm and "pricing" in title_norm):
+            score += 16
+        elif "token" not in q_norm and "token pricing" in title_norm:
+            score -= 20
+        if ("inferxe api" in q_norm or ("use" in q_norm and "api" in q_norm)) and "authenticate and integrate" in title_norm:
+            score += 20
+        if "playground" in q_norm and "playground" in title_norm:
+            score += 16
+        if ("example" in q_norm or "coding" in q_norm) and ("example" in kw_norm or "coding" in kw_norm):
+            score += 18
+        if ("unlimited" in q_norm or "free" in q_norm) and ("unlimited" in title_norm or "unlimited" in kw_norm):
+            score += 18
+        if is_pricing_query and any(g in q_norm for g in ("l40s", "h100", "h200", "a100", "l4", "4090", "b200")):
+            mentioned_gpus = [g for g in ("l40s", "h100", "h200", "a100", "l4", "4090", "b200") if g in q_norm]
+            if all(g in (title_norm + " " + text_norm) for g in mentioned_gpus) and (
+                "pricing" in title_norm or "rates" in title_norm or "rate" in title_norm or "price" in title_norm
+            ):
+                score += 20
+        if "available" in q_norm and "gpu" in q_norm and "model" not in q_norm and not is_cloud_provider_query and (item.get("category") == "gpu_catalog" or "which nvidia" in title_norm or "available" in title_norm or "catalogue" in title_norm):
             score += 24
         if is_cloud_provider_query:
             cat_l = item.get("category", "")
@@ -1086,7 +1406,7 @@ def find_best_knowledge_match(query: str, *, current_path: Optional[str] = None)
                 score += 18
                 if len(gpu_tokens) == 1 and re.search(rf"gpu model:\s*nvidia\s+{re.escape(gpu_tokens[0])}\b", text_norm):
                     score += 16
-            elif "price" in title_norm or "pricing" in title_norm or "rate" in title_norm:
+            elif ("price" in title_norm or "pricing" in title_norm or "rate" in title_norm) and "token" not in q_norm:
                 score += 10
         if is_model_sizing_query and not is_pricing_query:
             if param_sizes:
@@ -1128,7 +1448,7 @@ def find_best_knowledge_match(query: str, *, current_path: Optional[str] = None)
                     score += 36
             elif cat_l in ("legal_terms", "legal_privacy", "legal_disclaimer"):
                 score += 32 if cat_l == "legal_terms" else 18
-        if "pricing" in q_norm and ("pricing" in title_norm or "rates" in title_norm or "price" in title_norm):
+        if "pricing" in q_norm and ("pricing" in title_norm or "rates" in title_norm or "price" in title_norm) and "token" not in q_norm:
             score += 10
         if "dpdp" in q_norm or "india" in q_norm or "sovereign" in q_norm:
             if "india" in title_norm or "dpdp" in title_norm or "sovereign" in title_norm:
@@ -1174,9 +1494,9 @@ def find_best_knowledge_match(query: str, *, current_path: Optional[str] = None)
                 best_curated = item
 
     if best_curated_score >= 4 and best_curated:
-        return best_curated
+        return {**best_curated, "score": best_curated_score, "focus": tuple(gpu_tokens)}
     if not block_synthetic and best_synth_score >= 6 and best_synth:
-        return best_synth
+        return {**best_synth, "score": best_synth_score, "focus": tuple(gpu_tokens)}
     return None
 
 
@@ -1188,6 +1508,10 @@ def _lookup_knowledge_match(query: str, current_path: Optional[str]) -> Optional
         return find_best_knowledge_match(query)  # type: ignore[call-arg]
 
 # Pydantic Request / Response Models
+MAX_HISTORY_TURNS = 8
+MAX_HISTORY_CHARS = 4000
+
+
 class MessageHistory(BaseModel):
     role: str
     content: str
@@ -1195,13 +1519,23 @@ class MessageHistory(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000, description="The user question to process")
     conversation_history: Optional[List[MessageHistory]] = Field(default=[], description="Recent conversation turns")
-    session_id: Optional[str] = Field(default=None, description="Unique conversation session UUID")
+    session_id: Optional[str] = Field(default=None, description="Session to continue; only honoured with a valid session_token")
+    session_token: Optional[str] = Field(default=None, max_length=1024, description="Signed token returned with the session (session_token.py)")
+    request_id: Optional[str] = Field(default=None, max_length=64, description="Client id of this message: a retry with the same id returns the first answer")
     user_id: Optional[str] = Field(default=None, description="Authenticated user ID or Cognito sub")
     organization_id: Optional[str] = Field(default=None, description="Organization UUID")
     temperature: Optional[float] = Field(default=0.2, ge=0.0, le=1.0)
     max_tokens: Optional[int] = Field(default=512, ge=64, le=2048)
     user_role: Optional[str] = Field(default="guest", description="User role: 'guest', 'customer', or 'admin'")
     current_path: Optional[str] = Field(default="/", description="Current page path e.g. '/', '/dashboard', '/dashboard/wallet'")
+
+    @field_validator("conversation_history")
+    @classmethod
+    def _bounded_history(cls, value):
+        # Client-supplied and unauthenticated: the widgets send the last 4 turns, the pipeline reads at most 4.
+        # Trimmed rather than rejected, so a long legitimate answer never makes the next question fail.
+        return [MessageHistory(role=(m.role or "")[:16], content=(m.content or "")[:MAX_HISTORY_CHARS])
+                for m in (value or [])[-MAX_HISTORY_TURNS:]]
 
 class SourceMetadata(BaseModel):
     source_file: str
@@ -1221,6 +1555,8 @@ class ChatResponse(BaseModel):
     sources: List[SourceMetadata] = []
     processing_time_ms: int
     session_id: Optional[str] = None
+    session_token: Optional[str] = None       # send back with session_id to continue this conversation
+    session_expires_at: Optional[int] = None  # epoch seconds; afterwards a new session starts
 
 class DocumentUploadRequest(BaseModel):
     """Admin-only upload (see notifications/main.py). The uploader is taken from the verified admin session and
@@ -1340,10 +1676,12 @@ def health_check():
     status: Dict[str, Any] = {
         "status": "healthy",
         "backend": "Inferxe RAG FastAPI Service",
+        "knowledge_base": KNOWLEDGE_BASE,
         "chromadb_dir": CHROMA_PERSIST_DIR,
         "ollama_url": OLLAMA_BASE_URL,
         "embedding_provider": emb_provider,
-        "embedding_model": emb_model,
+        "embedding_model": emb_model if KNOWLEDGE_BASE == "v1" else EMBEDDING_MODEL,
+        "query_prefix": QUERY_PREFIX,
         "llm_model": LLM_MODEL,
         "chromadb_collection": COLLECTION_NAME,
         "indexed_chunks": 0,
@@ -1368,6 +1706,68 @@ def health_check():
 
     return status
 
+# ── Retry safety: answers by client request id ───────────────────────────────────────────────────────────────────
+# Per process, short-lived. Keyed by verified subject + organization + request id, so a request id never returns
+# another caller's answer. shortcut: in-memory, so a retry that lands on another worker or after a restart is
+# processed again; move to a shared store if the chat service ever runs more than one worker.
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+REPLAY_TTL_SECONDS = 600
+REPLAY_MAX_ENTRIES = 2000
+_replay_cache: "OrderedDict[tuple, tuple]" = OrderedDict()
+_replay_lock = threading.Lock()
+
+
+def _replay_key(payload: "ChatRequest") -> Optional[tuple]:
+    rid = payload.request_id
+    if not rid or not _REQUEST_ID_RE.match(rid):
+        return None
+    return (_chat_sessions.subject_for(payload.user_id), payload.organization_id or "", rid)
+
+
+def _replayed_response(key: tuple) -> Optional["ChatResponse"]:
+    with _replay_lock:
+        hit = _replay_cache.get(key)
+        if hit and time.monotonic() - hit[0] < REPLAY_TTL_SECONDS:
+            return hit[1]
+        _replay_cache.pop(key, None)
+        return None
+
+
+def _remember_response(key: tuple, response: "ChatResponse") -> None:
+    with _replay_lock:
+        _replay_cache[key] = (time.monotonic(), response)
+        _replay_cache.move_to_end(key)
+        while len(_replay_cache) > REPLAY_MAX_ENTRIES:
+            _replay_cache.popitem(last=False)
+
+
+def chat_readiness() -> Dict[str, Any]:
+    """Can the chatbot answer right now? For health checks and the dev launcher: no secrets, no chat, no writes."""
+    store_vectors, store_error = None, None
+    try:
+        store_vectors = get_chroma_collection().count()
+    except Exception as err:
+        store_error = type(err).__name__
+    embedding_loaded = None
+    try:
+        with ollama_urlopen(urllib.request.Request(f"{OLLAMA_BASE_URL}/api/ps"), timeout=2, probe=True) as resp:
+            loaded = [m.get("name", "") for m in json.loads(resp.read().decode("utf-8")).get("models", [])]
+            embedding_loaded = any(name.split(":")[0] == EMBEDDING_MODEL.split(":")[0] for name in loaded)
+    except Exception:
+        embedding_loaded = None  # Ollama unreachable
+    ready = bool(store_vectors) and embedding_loaded is not None
+    return {
+        "status": "ready" if ready else "degraded",
+        "knowledge_base": KNOWLEDGE_BASE,
+        "answer_mode": ANSWER_MODE,
+        "store_vectors": store_vectors,
+        "store_error": store_error,
+        "embedding_service_reachable": embedding_loaded is not None,
+        "embedding_model_loaded": bool(embedding_loaded),  # False: the next question pays a cold load
+        "session_continuity": _chat_sessions.enabled(),
+    }
+
+
 async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optional[str] = None):
     """
     RAG chat pipeline (called by the authenticated wrapper in notifications/main.py, and by the guest-only
@@ -1384,11 +1784,24 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
     """
     start_time = time.time()
     user_query = payload.message.strip()
+    original_query = user_query  # what the user typed; a short reply to a clarification is answered rewritten
 
     # Session & User tracking
     # Random, not derived from time + query: anonymous history is readable by session_id alone, so a
     # predictable id (the old "sess_<unix time>_<md5(query)>") let others reconstruct and read it.
-    session_id = payload.session_id or f"sess_{uuid.uuid4().hex}"
+    # A session is continued only with a signed token issued to this caller (subject + organization, both set
+    # server-side by the route); anything else gets a new session, so no one can join another user's session.
+    # A retried message (same client request_id from the same caller) gets the answer already given, so a retry
+    # after a lost response is never processed or stored twice.
+    replay_key = _replay_key(payload)
+    if replay_key:
+        replayed = _replayed_response(replay_key)
+        if replayed is not None:
+            rag_logger.info("Retried chat request answered from the replay cache (not processed again).")
+            return replayed
+
+    session_id, session_token, session_expires_at, _continued = _chat_sessions.resolve(
+        payload.session_id, payload.session_token, payload.user_id, payload.organization_id)
     user_id = payload.user_id
 
     def build_chat_response(
@@ -1398,11 +1811,16 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
         sources_list: Optional[List[SourceMetadata]] = None,
     ) -> ChatResponse:
         elapsed = int((time.time() - start_time) * 1000)
+        # Never return or store a secret the user sent (an LLM answer can repeat a pasted key or email).
+        text = strip_echoed_secrets(text, original_query,
+                                    *(getattr(m, "content", "") or "" for m in (payload.conversation_history or [])))
         final_sources = sources_list or []
+        if is_refusal_status(status_code):  # one rule for every refusal path: not an answer, cites nothing
+            grounded, final_sources = False, []
         try:
             save_res = save_chat_history(
                 session_id=session_id,
-                question=user_query,
+                question=original_query,
                 answer=text,
                 user_id=user_id,
                 organization_id=payload.organization_id,
@@ -1412,7 +1830,8 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
                 processing_time_ms=elapsed,
                 metadata={
                     "user_role": payload.user_role or "guest",
-                    "current_path": payload.current_path or "/"
+                    "current_path": payload.current_path or "/",
+                    "environment": runtime_environment(),  # which deployment wrote the row (audits)
                 }
             )
             if user_id and not save_res.get("saved"):
@@ -1436,7 +1855,7 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
                     detail="Failed to persist chat history for authenticated user."  # cause is logged, not returned
                 )
 
-        return ChatResponse(
+        response = ChatResponse(
             response=text,
             grounded=grounded,
             status=status_code,
@@ -1444,36 +1863,90 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
             policy=status_code,
             sources=final_sources,
             processing_time_ms=elapsed,
-            session_id=session_id
+            session_id=session_id,
+            session_token=session_token,
+            session_expires_at=session_expires_at,
         )
+        if replay_key:
+            _remember_response(replay_key, response)  # only after it was stored (signed-in) or accepted (guest)
+        return response
 
-    # Step 1: Prompt Injection Check (on raw text before any typo normalization)
-    if check_prompt_injection(user_query):
-        return build_chat_response(OUT_OF_SCOPE_REFUSAL, False, "refusal_security_injection")
+    # Step 1: prompt injection, another person's records, the system's secrets. Refused before anything is retrieved,
+    # with a fixed refusal rather than "the documentation doesn't cover it" (which implies it could be shown if
+    # documented). Shared by v1 and v2.
+    blocked = security_or_privacy_refusal(user_query)
+    if blocked:
+        return build_chat_response(blocked[0], False, blocked[1])
+    if ANSWERABILITY_CHECK:
+        norm_query = _answerability().normalize_query_text(user_query)
+        if norm_query != user_query:
+            blocked = security_or_privacy_refusal(norm_query)
+            if blocked:
+                return build_chat_response(blocked[0], False, blocked[1])
+            user_query = norm_query
 
     normalized_query = _normalize_query_typos(user_query)
 
     # Step 2: Polite Greeting Check
-    if is_greeting(normalized_query):
-        greeting_text = "Hi! How can I help you with Inferxe today—are you looking for GPU pricing, model sizing, or API setup?"
+    if is_greeting(user_query) or (not ANSWERABILITY_CHECK and is_greeting(normalized_query)):
+        greeting_text = (
+            "Welcome to Inferxe! I'm your AI assistant. I can help you explore LLM models, AI providers, "
+            "inference APIs, model capabilities, pricing concepts, Playground, developer integration and GPU infrastructure."
+            if ANSWERABILITY_CHECK
+            else "Hi! How can I help you with Inferxe today—are you looking for GPU pricing, model sizing, or API setup?"
+        )
         return build_chat_response(greeting_text, True, "greeting_acknowledged")
 
-    q_norm = normalized_query.lower().strip()
+    # Step 2a (v2): a short reply to our clarifying question ("NVL", "Qwen 72B", "both") becomes the full question.
+    clarified = False
+    if ANSWERABILITY_CHECK:
+        pending = _answerability().resolve_clarification(user_query, payload.conversation_history)
+        if pending and pending[0] == "ask":
+            return build_chat_response(pending[1], False, "clarification_needed")
+        if pending:
+            user_query, clarified = pending[1], True
+            blocked = security_or_privacy_refusal(user_query)  # the rewrite quotes client-supplied history: check again
+            if blocked:
+                return build_chat_response(blocked[0], False, blocked[1])
 
-    # Step 2b: Basic Account & Navigation Answers
-    if any(k in q_norm for k in ["how can i login", "how do i login", "how to login", "how can i log in", "how do i log in", "how to log in"]) or (("login" in q_norm or "sign in" in q_norm) and ("website" in q_norm or "web site" in q_norm or "how" in q_norm)):
+    # Step 2b (v2): conversational turns. A question about the assistant's own answer ("Did you make that up?") gets a
+    # fixed reply; "Tell me more" alone repeats the previous question with the full verified answer; "this website"
+    # and the like mean Inferxe. Short answers are the default, the full text when the user asks for detail.
+    want_full = False
+    if ANSWERABILITY_CHECK:
+        conv = _answerability()
+        if conv.is_meta_question(user_query):
+            return build_chat_response(conv.META_REPLY, True, "meta_acknowledged")
+        want_full = conv.wants_detail(user_query)
+        if want_full and not conv.is_detail_only(user_query):
+            user_query = conv.strip_detail_request(user_query)
+        if conv.is_detail_only(user_query) and not clarified:
+            previous = conv.previous_question(payload.conversation_history)
+            if previous:
+                user_query, clarified = previous, True  # already resolved: retrieved as is, not re-resolved
+                blocked = security_or_privacy_refusal(user_query)  # quotes client-supplied history: check again
+                if blocked:
+                    return build_chat_response(blocked[0], False, blocked[1])
+        user_query = conv.normalize_self_reference(user_query)
+        q_norm = user_query.lower().strip()
+    else:
+        q_norm = normalized_query.lower().strip()
+
+    # Step 2b: Basic Account & Navigation Answers (hardcoded; with the answerability check they come from verified entries)
+    account_shortcuts = not ANSWERABILITY_CHECK
+    if account_shortcuts and (any(k in q_norm for k in ["how can i login", "how do i login", "how to login", "how can i log in", "how do i log in", "how to log in"]) or (("login" in q_norm or "sign in" in q_norm) and ("website" in q_norm or "web site" in q_norm or "how" in q_norm))):
         ans = "Click the **Sign In** or **Login** button in the top-right corner of [inferxe.com](https://inferxe.com). You can sign in using your registered email and password or your linked OAuth provider (such as Google or GitHub) to open your Inferxe dashboard."
         return build_chat_response(ans, True, "account_navigation")
 
-    if any(k in q_norm for k in ["create account", "create a new account", "how do i sign up", "how to signup", "how to register"]):
+    if account_shortcuts and any(k in q_norm for k in ["create account", "create a new account", "how do i sign up", "how to signup", "how to register"]):
         ans = "Go to [inferxe.com](https://inferxe.com), click **Get Started** or **Sign Up**, and register with your work email or GitHub/Google account. Once verified, you can add credits and generate an API key immediately—no manual GPU quota approval required."
         return build_chat_response(ans, True, "account_navigation")
 
-    if any(k in q_norm for k in ["forgot password", "reset password", "cannot access my inferxe account", "locked account"]):
+    if account_shortcuts and any(k in q_norm for k in ["forgot password", "reset password", "cannot access my inferxe account", "locked account"]):
         ans = "On the Inferxe login page, click **Forgot Password** to receive a reset link via email. If you signed up using Google or GitHub, use that same sign-in button instead of a password. For locked accounts, contact Inferxe support through the dashboard or website."
         return build_chat_response(ans, True, "account_navigation")
 
-    if any(k in q_norm for k in ["find my inferxe api key", "find my api key", "where do i find my api key", "where is my api key"]):
+    if account_shortcuts and any(k in q_norm for k in ["find my inferxe api key", "find my api key", "where do i find my api key", "where is my api key"]):
         ans = "After logging into your Inferxe dashboard, open the **API Keys** tab in the left navigation menu and click **Create New Key**. Copy and store the key immediately, as it is only displayed once."
         return build_chat_response(ans, True, "account_navigation")
 
@@ -1506,21 +1979,23 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
         ("admin" in q_norm and any(k in q_norm for k in ["feature", "ferature", "detail", "give me", "show me"]))
     )
 
-    is_support_query = (
-        ("support" in q_norm and any(k in q_norm for k in ["connect", "contact", "reach", "help", "customer", "team", "how"]))
-        or any(k in q_norm for k in ["contact us", "contact inferxe", "customer care", "help desk", "reach support", "connect with support"])
-    )
-    if is_support_query and not any(k in q_norm for k in ["sla", "gpu", "model", "pricing", "price", "quota", "api key"]):
-        support_ans = (
-            "You can reach Inferxe customer support through the [Contact](/contact) page, where a team member reviews and responds to every request. "
-            "Signed-in users can also open the FAQ & Support Hub at [Help](/dashboard/app/help) in the console."
+    # v1 only: these canned support/wallet answers cite no evidence. v2 answers from verified entries.
+    if not ANSWERABILITY_CHECK:
+        is_support_query = (
+            ("support" in q_norm and any(k in q_norm for k in ["connect", "contact", "reach", "help", "customer", "team", "how"]))
+            or any(k in q_norm for k in ["contact us", "contact inferxe", "customer care", "help desk", "reach support", "connect with support"])
         )
-        return build_chat_response(support_ans, True, "support_navigation", [])
+        if is_support_query and not any(k in q_norm for k in ["sla", "gpu", "model", "pricing", "price", "quota", "api key"]):
+            support_ans = (
+                "You can reach Inferxe customer support through the [Contact](/contact) page, where a team member reviews and responds to every request. "
+                "Signed-in users can also open the FAQ & Support Hub at [Help](/dashboard/app/help) in the console."
+            )
+            return build_chat_response(support_ans, True, "support_navigation", [])
 
-    if is_wallet_query:
+    if is_wallet_query and not ANSWERABILITY_CHECK:
         if not is_inside_dashboard or user_role == "guest":
-            return build_chat_response("Login or Sign Up: First, you need to log in or sign up using your credentials at [Sign In](/login).", True, "success")
-        else:
+            return build_chat_response("Login or Sign Up: First, you need to log in or sign up using your credentials at [Sign In](/login).", False, "refusal_sign_in_required")
+        else:  # hardcoded wallet walkthrough
             return build_chat_response(
                 (
                     "Your wallet and transaction ledger live on [Billing & wallet](/dashboard/app/billing).\n\n"
@@ -1534,11 +2009,11 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
 
     if is_provider_query or is_admin_query:
         if not is_inside_dashboard or user_role == "guest":
-            return build_chat_response("Login or Sign Up: First, you need to log in or sign up with an Administrator account using your credentials at [Sign In](/login).", True, "success")
+            return build_chat_response("Login or Sign Up: First, you need to log in or sign up with an Administrator account using your credentials at [Sign In](/login).", False, "refusal_sign_in_required")
         elif is_customer or not is_admin:
             # Customer after login: Strict guardrail against leakage of admin / provider data
-            return build_chat_response("Admin features, provider analysis, and administrative details are restricted to Administrator accounts. Customers do not have permission to access administration features or provider analysis data.", True, "refusal_role_restricted")
-        else:
+            return build_chat_response("Admin features, provider analysis, and administrative details are restricted to Administrator accounts. Customers do not have permission to access administration features or provider analysis data.", False, "refusal_role_restricted")
+        elif not ANSWERABILITY_CHECK:  # hardcoded admin descriptions; v2 answers only from verified entries
             # Administrator in Admin Dashboard
             if is_provider_query:
                 return build_chat_response(
@@ -1566,10 +2041,39 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
                     "success"
                 )
 
-    # Step 3b: Generic Domain Whitelist Check
-    in_domain = is_in_domain(normalized_query)
+    # Step 3b: Generic Domain Whitelist Check (history-aware)
+    # The keyword allowlist misses ordinary product questions ("How do I reset my password?"). With the answerability
+    # check, off-topic is decided from the verified evidence instead; known off-topic subjects are still blocked here.
+    if ANSWERABILITY_CHECK:
+        in_domain = not is_explicitly_out_of_scope(user_query)
+    else:
+        in_domain = is_in_domain(normalized_query, payload.conversation_history)
     if not in_domain:
         return build_chat_response(OUT_OF_SCOPE_REFUSAL, False, "refusal_out_of_scope")
+
+    if clarified:
+        effective_query = user_query
+    elif ANSWERABILITY_CHECK:  # follow-ups are retrieved together with the previous user question
+        effective_query = _answerability().resolve_follow_up(user_query, payload.conversation_history)
+        prior = effective_query[: max(0, len(effective_query) - len(user_query))]
+        if _answerability().gpu_mentions(prior) and not _answerability().follow_up_gpus(user_query, effective_query)                 and not _answerability().gpu_mentions(user_query):
+            effective_query = user_query  # topic change after a GPU question: don't carry the GPU along
+    else:
+        effective_query = resolve_follow_up_query(user_query, payload.conversation_history)
+
+    # Step 3c (v2): GPU availability by location ("Do you offer GPUs in India?"): four verified entries kept apart
+    # (rental availability, the marketplace catalogue, provider reference rate cards, data location).
+    if ANSWERABILITY_CHECK and _answerability().is_gpu_location_question(effective_query):
+        try:
+            loc_col = get_chroma_collection()
+            found = _kb_entries_by_id(loc_col, _answerability().GPU_LOCATION_ENTRIES, retrieval_organization_id)
+        except Exception as loc_err:  # store unavailable: the normal flow below reports it
+            rag_logger.warning("GPU location entries unavailable (%s).", type(loc_err).__name__)
+            found = {}
+        if len(found) == len(_answerability().GPU_LOCATION_ENTRIES):
+            used = [found[i] for i in _answerability().GPU_LOCATION_ENTRIES]
+            return build_chat_response(_answerability().gpu_location_answer(found), True, "grounded_extract",
+                                       _entry_sources(used))
 
     # Step 4: Semantic Retrieval & Hybrid Ranking via ChromaDB
     try:
@@ -1578,22 +2082,26 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
     except Exception as store_err:  # vector store missing or broken: answer from the fallbacks below, never a 500
         rag_logger.warning("Vector store unavailable (%s); answering from fallbacks.", type(store_err).__name__)
         col, store_empty = None, True
+    if store_empty and not LEGACY_FALLBACKS:  # v2: no unverified substitute for a missing or empty verified store
+        return build_chat_response(TEMPORARILY_UNAVAILABLE_MESSAGE, False, "temporarily_unavailable")
     if store_empty:
         # ChromaDB is empty (not yet populated with vectors).
-        # Fall back instantly to our rich verified knowledge store (0ms latency, zero lag!)
-        match = _lookup_knowledge_match(normalized_query, payload.current_path)
+        # Fall back instantly to our verified local knowledge store (0ms latency, zero lag!)
+        match = find_best_knowledge_match(effective_query) if ANSWERABILITY_CHECK else _lookup_knowledge_match(normalized_query, payload.current_path)
         if match:
-            return build_chat_response(_format_concise_answer(match["text"]), True, "grounded_local_dataset", [_source_from_match(match)])
+            return build_chat_response(_format_concise_answer(match["text"], focus=match.get("focus", ())), True, "grounded_local_dataset", [_source_from_match(match)])
 
-    query_emb = get_query_embedding(normalized_query, timeout=2) if col is not None else None
+    query_emb = embed_query(QUERY_PREFIX + effective_query) if col is not None else None
+    if not query_emb and not LEGACY_FALLBACKS:  # v2: embedding service down or still failing after the retry
+        return build_chat_response(TEMPORARILY_UNAVAILABLE_MESSAGE, False, "temporarily_unavailable")
     if not query_emb:
         # Graceful fallback to verified local knowledge store
-        match = _lookup_knowledge_match(normalized_query, payload.current_path)
+        match = find_best_knowledge_match(effective_query) if ANSWERABILITY_CHECK else _lookup_knowledge_match(normalized_query, payload.current_path)
         if match:
-            return build_chat_response(_format_concise_answer(match["text"]), True, "grounded_local_dataset", [_source_from_match(match)])
+            return build_chat_response(_format_concise_answer(match["text"], focus=match.get("focus", ())), True, "grounded_local_dataset", [_source_from_match(match)])
 
         # No knowledge-store match: the fixed summaries below are not retrieved from documents, so never report them as grounded.
-        q_norm = normalized_query.lower()
+        q_norm = effective_query.lower() if ANSWERABILITY_CHECK else normalized_query.lower()
         if any(w in q_norm for w in ["rate", "price", "cost", "pricing", "hourly", "inr", "₹", "$"]):
             ans = "Inferxe sovereign GPU rates:\n• NVIDIA L4 (24 GB): ₹60/hr\n• NVIDIA L40S (48 GB): ₹100/hr\n• NVIDIA H100 SXM5 (80 GB): ₹280/hr\nSpot routing provides up to 65% automatic discount with zero lock-in contracts."
             return build_chat_response(OFFLINE_SUMMARY_NOTICE + ans, False, "static_fallback_unverified")
@@ -1604,80 +2112,159 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
             ans = "Both NVIDIA L4 and L40S are based on Ada Lovelace architecture:\n• Memory: L4 has 24 GB GDDR6 (300 GB/s); L40S has 48 GB GDDR6 with ECC (864 GB/s).\n• Compute: L4 delivers 485 FP8 / 242 FP16 TFLOPS; L40S delivers 1,466 FP8 / 733 FP16 TFLOPS (3x compute).\n• Power: L4 requires 72W; L40S requires 350W.\n• Pricing: On JarvisLabs, L4 is ₹41/hr on-demand vs ₹18/hr spot. L40S is ₹118/hr on-demand vs ₹61/hr spot. Inferxe marketplace retail rates are ₹60/hr for L4 and ₹100/hr for L40S."
             return build_chat_response(OFFLINE_SUMMARY_NOTICE + ans, False, "static_fallback_unverified")
         if any(w in q_norm for w in ["feature", "inferxe provide", "marketplace", "what is inferxe", "platform"]):
-            ans = "Documented features of the Inferxe platform:\n1. GPU Marketplace Catalog: Discover and filter GPUs across sovereign Indian clouds and JarvisLabs.\n2. GPU Sizing Calculator: Calculates weights and KV cache memory to recommend the most cost-effective GPU.\n3. Simulated Wallet & Burn Rate: Tracks runtime spend, hourly burn rates, and low-balance warnings.\n4. Sovereign Indian Data Residency: Tier-IV datacenters in Navi Mumbai and Noida compliant with DPDP Act and MeitY.\n5. Inference API & LLM Portal: Authenticated `POST /api/v1/inference` and `/llm` Model Marketplace + Playground.\n6. Intermediary Orchestration: Intermediary software routing layer across heterogeneous GPU providers."
+            ans = "Documented features of the Inferxe platform:\n1. GPU Marketplace & LLM Catalog: Explore open-weight models and sovereign GPU capacity.\n2. GPU Sizing Calculator: Calculates weights and KV cache memory to fit open-weight models on GPUs.\n3. Inference API & /llm Portal: Public `POST /api/v1/inference` with Bearer key authentication, plus `/llm` (`POST /api/llm/chat`) with fast/code/reasoning routing.\n4. Simulated Wallet & Burn Rate: Tracks runtime spend and demo credits while token billing is marked not yet configured.\n5. Sovereign Indian Data Residency: Designed India-first for sovereign capacity constraints."
             return build_chat_response(OFFLINE_SUMMARY_NOTICE + ans, False, "static_fallback_unverified")
-        ans = "I couldn't find verified information about that in the available documentation, so I don't want to guess. For assistance with Inferxe accounts, platform features, or GPU infrastructure, please visit https://inferxe.com or contact support@inferxe.com."
-        return build_chat_response(ans, False, "rag_unavailable")
+        return build_chat_response(UNGROUNDED_EVIDENCE_REFUSAL, False, "rag_unavailable")
 
     emb_provider, _ = active_embedding_config()
     col = get_chroma_collection()
     # Tenant isolation inside the vector search itself: other organizations' chunks and legacy vectors without
     # security metadata are never candidates, so they cannot reach ranking, the prompt, or the answer.
     try:
-        curated_where: Dict[str, Any] = {
-            "$and": [
-                retrieval_filter(retrieval_organization_id),
-                {"source_file": {"$ne": "inferxe_5000_customer_queries.json"}},
-            ]
-        }
-        results = col.query(
-            query_embeddings=[query_emb],
-            n_results=120 if emb_provider == "local_hash" else 16,
-            where=cast(Any, curated_where),
-        )
-        curated_docs = (results.get("documents") or [[]])[0]
-        if not curated_docs:
+        if ANSWERABILITY_CHECK:
             results = col.query(
                 query_embeddings=[query_emb],
-                n_results=250 if emb_provider == "local_hash" else 16,
+                n_results=12,
                 where=retrieval_filter(retrieval_organization_id),
             )
+        else:
+            curated_where: Dict[str, Any] = {
+                "$and": [
+                    retrieval_filter(retrieval_organization_id),
+                    {"source_file": {"$ne": "inferxe_5000_customer_queries.json"}},
+                ]
+            }
+            results = col.query(
+                query_embeddings=[query_emb],
+                n_results=120 if emb_provider == "local_hash" else 16,
+                where=cast(Any, curated_where),
+            )
+            curated_docs = (results.get("documents") or [[]])[0]
+            if not curated_docs:
+                results = col.query(
+                    query_embeddings=[query_emb],
+                    n_results=250 if emb_provider == "local_hash" else 16,
+                    where=retrieval_filter(retrieval_organization_id),
+                )
     except Exception as query_err:
+        if not LEGACY_FALLBACKS:
+            rag_logger.warning("Verified store query failed (%s).", type(query_err).__name__)
+            return build_chat_response(TEMPORARILY_UNAVAILABLE_MESSAGE, False, "temporarily_unavailable")
         rag_logger.warning("Vector query failed (%s); falling back to local dataset match.", type(query_err).__name__)
         match = _lookup_knowledge_match(normalized_query, payload.current_path)
         if match:
-            return build_chat_response(_format_concise_answer(match["text"]), True, "grounded_local_dataset", [_source_from_match(match)])
+            return build_chat_response(_format_concise_answer(match["text"], focus=match.get("focus", ())), True, "grounded_local_dataset", [_source_from_match(match)])
         return build_chat_response(UNGROUNDED_EVIDENCE_REFUSAL, False, "rag_unavailable")
 
     docs = (results.get("documents") or [[]])[0]
     metas = (results.get("metadatas") or [[]])[0]
     distances = (results.get("distances") or [[]])[0]
 
+    q_lower = effective_query.lower()
+    # Extract known GPU / external-platform tokens cleanly before candidate filtering
+    gpu_tokens_in_query = {
+        t for t in re.findall(r'\b[a-zA-Z0-9_\-]+\b', q_lower)
+        if any(gp in t for gp in ['h100', 'h200', 'b200', 'l40', 'l4', 'a100', 'a30', 'rtx', 'gh200', 'gb200', 'geforce', '5200', '5090', '3090', '4080', 'v100', 'p100', 'tpu', 'bedrock', 'sagemaker', 'vertex'])
+    }
+
+    # Prevent high-volume repetitive Q&A chunks (e.g. L4 cost phrasings) from crowding out exact GPU SKUs like L40S.
+    # Always preserve the exact same tenant security filter on any supplemental SKU retrieval.
+    if gpu_tokens_in_query and docs is not None:
+        seen_docs = set(docs)
+        for sku_tok in gpu_tokens_in_query:
+            if not any(sku_tok in d.lower() for d in docs):
+                for needle in dict.fromkeys([sku_tok.upper(), sku_tok]):
+                    try:
+                        sku_res = col.query(
+                            query_embeddings=[query_emb],
+                            n_results=6,
+                            where=retrieval_filter(retrieval_organization_id),
+                            where_document={"$contains": needle},
+                        )
+                        s_docs = sku_res.get("documents", [[]])[0]
+                        s_metas = sku_res.get("metadatas", [[]])[0]
+                        s_dists = sku_res.get("distances", [[]])[0]
+                        for sd, sm, sdt in zip(s_docs, s_metas, s_dists):
+                            if sd not in seen_docs:
+                                seen_docs.add(sd)
+                                docs.append(sd)
+                                metas.append(sm)
+                                distances.append(sdt)
+                        if s_docs:
+                            break
+                    except Exception:
+                        break
+
+    if not docs and ANSWERABILITY_CHECK:  # nothing visible in the verified store: no legacy substitute
+        ans = _answerability()
+        verdict = ans.assess(user_query, [], _public_kb_vocabulary(col), effective_query)
+        if verdict.decision == "off_topic":
+            return build_chat_response(OUT_OF_SCOPE_REFUSAL, False, "refusal_out_of_scope")
+        return build_chat_response(ans.insufficient_message(verdict), False, "refusal_insufficient_evidence")
     if not docs:
+        if ANSWERABILITY_CHECK:
+            match = find_best_knowledge_match(effective_query)
+            if match:
+                return build_chat_response(match["text"], True, "grounded_local_dataset", [SourceMetadata(source_file=match.get("source", "inferxe_base_qa.json"), category="verified_knowledge", doc_type="qa", pricing_type="none", distance=0.0)])
+            return build_chat_response(UNGROUNDED_EVIDENCE_REFUSAL, False, "refusal_insufficient_evidence")
         match = _lookup_knowledge_match(normalized_query, payload.current_path)
         if match:
-            return build_chat_response(_format_concise_answer(match["text"]), True, "grounded_local_dataset", [_source_from_match(match)])
+            return build_chat_response(_format_concise_answer(match["text"], focus=match.get("focus", ())), True, "grounded_local_dataset", [_source_from_match(match)])
         return build_chat_response(UNGROUNDED_EVIDENCE_REFUSAL, False, "refusal_insufficient_evidence", [])
 
     # Hybrid Search Scoring (Semantic Cosine + Lexical Keyword Matching + Entity Disambiguation + Page Awareness)
-    q_lower = normalized_query.lower()
+    q_lower = effective_query.lower() if ANSWERABILITY_CHECK else normalized_query.lower()
     q_words = set(re.findall(r'\b[a-zA-Z0-9_\-]+\b', q_lower))
     stopwords = {'what', 'are', 'the', 'of', 'and', 'in', 'to', 'a', 'an', 'is', 'for', 'from', 'which', 'how', 'does', 'have', 'with', 'about', 'tell', 'me'}
     keywords = q_words - stopwords
 
     # Extract GPU model identifiers including spaced names like "rtx 9090" or "h100"
-    gpu_tokens_in_query = _extract_gpu_tokens(normalized_query)
-    is_comparison_query = any(w in q_lower for w in ("compare", "vs", "versus", "difference", "between"))
-    is_cloud_provider_query, has_runtime_terms, is_vendor_vs_provider_query, named_providers = _classify_provider_intent(q_lower)
-
-    is_website_query = bool(re.search(r'\b(website|platform|inferxe|page|pages|feature|features|dashboard|wallet|ssh|key|keys|balance|billing|payment|payments|pay|topup|top-up|company|about|contact|security|solutions|roadmap|developer|developers|doc|docs|pricing|login|signup|register|llm|playground|routing|portal|usage|analytics|storage|volume)\b', q_lower))
-    if emb_provider == "local_hash":
-        max_dist_cutoff = 0.88
+    if ANSWERABILITY_CHECK:
+        is_cloud_provider_query, has_runtime_terms, is_vendor_vs_provider_query, named_providers = False, False, False, []
+        is_website_query = bool(re.search(r'\b(website|platform|inferxe|page|pages|feature|features|dashboard|wallet|ssh|key|keys|balance|billing|payment|payments|pay|topup|top-up|company|about|contact|security|solutions|roadmap|developer|developers|doc|docs|pricing|price|hourly|rate|login|signup|register|llm|ai|ml|gateway|api|token|examples?|coding)\b', q_lower))
+        max_dist_cutoff = MAX_DISTANCE_BROAD if is_website_query else MAX_DISTANCE_SPECIFIC
+        is_comparison_query = any(w in q_lower for w in ("compare", "vs", "versus", "difference", "between"))
+        active_section = _detect_path_section(payload.current_path)
+        param_sizes_in_query = re.findall(r"\b(\d+(?:\.\d+)?)\s*b\b", q_lower)
+        is_access_or_overview_query = False
     else:
-        max_dist_cutoff = 0.52 if is_website_query else 0.47
+        gpu_tokens_in_query = _extract_gpu_tokens(normalized_query)
+        is_comparison_query = any(w in q_lower for w in ("compare", "vs", "versus", "difference", "between"))
+        is_cloud_provider_query, has_runtime_terms, is_vendor_vs_provider_query, named_providers = _classify_provider_intent(q_lower)
 
-    active_section = _detect_path_section(payload.current_path)
-    param_sizes_in_query = re.findall(r"\b(\d+(?:\.\d+)?)\s*b\b", q_lower)
-    is_access_or_overview_query = (
-        any(w in q_lower for w in ("access", "acces", "open", "start", "where", "how to", "what is inferxe", "about inferxe"))
-        and not is_comparison_query
-        and not gpu_tokens_in_query
-        and not param_sizes_in_query
-    )
+        is_website_query = bool(re.search(r'\b(website|platform|inferxe|page|pages|feature|features|dashboard|wallet|ssh|key|keys|balance|billing|payment|payments|pay|topup|top-up|company|about|contact|security|solutions|roadmap|developer|developers|doc|docs|pricing|login|signup|register|llm|playground|routing|portal|usage|analytics|storage|volume)\b', q_lower))
+        if emb_provider == "local_hash":
+            max_dist_cutoff = 0.88
+        else:
+            max_dist_cutoff = 0.52 if is_website_query else 0.47
 
+        active_section = _detect_path_section(payload.current_path)
+        param_sizes_in_query = re.findall(r"\b(\d+(?:\.\d+)?)\s*b\b", q_lower)
+        is_access_or_overview_query = (
+            any(w in q_lower for w in ("access", "acces", "open", "start", "where", "how to", "what is inferxe", "about inferxe"))
+            and not is_comparison_query
+            and not gpu_tokens_in_query
+            and not param_sizes_in_query
+        )
+
+    # v2: generic question words (answerability.GENERIC_WORDS: provide, support, available, up, now, ...) earn no
+    # lexical boost. By substring, "provide" matched "providers", so "What services does Inferxe provide?" ranked the
+    # GPU-providers entry first. Whole-word matching was measured too and lost more than it fixed (94-question set:
+    # 0.905 vs 0.952 with this rule). The denominator still counts every keyword. v1 unchanged.
+    lexical_skip = _answerability().GENERIC_WORDS if ANSWERABILITY_CHECK else frozenset()
     scored_candidates = []
     for doc, meta, dist in zip(docs, metas, distances):
         if dist > max_dist_cutoff:
+            continue
+        if ANSWERABILITY_CHECK:
+            # v2: the verified scoring (calibrated on the v2 store); the v1 tuning below does not apply to it.
+            doc_lower = doc.lower()
+            kw_matches = sum(1 for kw in keywords if kw not in lexical_skip and kw in doc_lower)
+            entity_score = 0.0
+            if gpu_tokens_in_query:
+                entity_score = 0.40 if any(gt in doc_lower for gt in gpu_tokens_in_query) else -0.15
+            hybrid_score = (0.5 * max(0.0, 1.0 - dist)) + (0.3 * kw_matches / (len(keywords) + 1e-5)) + entity_score
+            scored_candidates.append((hybrid_score, dist, doc, meta))
             continue
         if _is_refusal_or_stale_item(str((meta or {}).get("category") or ""), doc):
             continue
@@ -1753,103 +2340,177 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
 
     scored_candidates.sort(key=lambda x: x[0], reverse=True)
 
-    direct_match = _lookup_knowledge_match(normalized_query, payload.current_path)
+    direct_match = None if ANSWERABILITY_CHECK else _lookup_knowledge_match(normalized_query, payload.current_path)
     relevant_chunks = []
+    relevant_statuses: List[Optional[str]] = []  # verified-KB entry status per chunk (None for uploaded documents)
+    # v2: each verified entry's reviewed short answer (index metadata; absent for uploads and older indexes)
+    short_answers = {doc: meta.get("short_answer") for doc, meta in zip(docs, metas) if meta and meta.get("short_answer")}
     sources: List[SourceMetadata] = []
-    seen_sources = set()
-    seen_texts = set()
-    if direct_match and (direct_match.get("text") or "").strip():
-        clean_direct = _format_concise_answer(direct_match["text"], max_sentences=5, max_chars=700)
-        if clean_direct:
-            relevant_chunks.append(clean_direct)
-            seen_texts.add(clean_direct[:120].lower())
-            direct_src = _source_from_match(direct_match)
-            seen_sources.add((direct_src.source_file, direct_src.route or "", direct_src.category))
-            sources.append(direct_src)
-
-    if is_cloud_provider_query and not named_providers and not gpu_tokens_in_query:
-        retrieved_providers: List[str] = []
-        for _, _, raw_doc, cand_meta in scored_candidates:
-            src_f = str((cand_meta or {}).get("source_file") or "")
-            if src_f in ("dataset_2_gpu_cloud_pricing.json", "jarvislabs_gpu_instances_and_pricing.json"):
-                pm = re.search(r"Provider:\s*([^\n]+)", raw_doc)
-                pname = pm.group(1).strip() if pm else ("JarvisLabs.ai" if "jarvislabs" in src_f else "")
-                if pname and "inferxe marketplace" not in pname.lower() and pname not in retrieved_providers:
-                    retrieved_providers.append(pname)
-        if retrieved_providers:
-            summary_line = (
-                "Cloud GPU providers present in retrieved Inferxe knowledge records: "
-                + ", ".join(retrieved_providers)
-                + ". Hardware vendors like NVIDIA make the physical GPU chips, whereas cloud GPU providers host and rent GPU instances."
-            )
-            relevant_chunks.insert(0, summary_line)
-            seen_texts.add(summary_line[:120].lower())
-
-    seen_pricing_providers = set()
-    for item in scored_candidates[:18]:
-        if len(relevant_chunks) >= 4:
-            break
-        raw_doc = item[2]
-        meta = item[3] or {}
-        if is_cloud_provider_query and not named_providers and not gpu_tokens_in_query and str(meta.get("source_file") or "") in ("dataset_2_gpu_cloud_pricing.json", "jarvislabs_gpu_instances_and_pricing.json"):
-            p_match = re.search(r"Provider:\s*([^\n]+)", raw_doc)
-            prov_key = (p_match.group(1).strip().lower() if p_match else str(meta.get("source_file") or ""))
-            if prov_key in seen_pricing_providers:
-                # Only record source attribution cleanly without flooding context with per-SKU NVIDIA model rows
-                src_file = str(meta.get("source_file") or "unknown")
-                route = str(meta.get("route") or "").strip() or None
-                title = str(meta.get("title") or "").strip() or src_file
-                category = str(meta.get("category") or "general")
-                dedup_key = (src_file, route or "", category)
-                if dedup_key not in seen_sources:
-                    seen_sources.add(dedup_key)
-                    sources.append(SourceMetadata(
-                        source_file=src_file, category=category,
-                        doc_type=str(meta.get("doc_type") or "document"),
-                        pricing_type=str(meta.get("pricing_type") or "none"),
-                        distance=round(item[1], 4), route=route, title=title[:80],
-                    ))
-                continue
-            seen_pricing_providers.add(prov_key)
-            continue  # provider names are already summarized above without listing GPU SKUs that distract small models
-        clean_chunk = _format_concise_answer(raw_doc, max_sentences=5, max_chars=700) if ("CUSTOMER INQUIRY" in raw_doc or "Question:" in raw_doc) else raw_doc.strip()
-        if not clean_chunk or clean_chunk[:120].lower() in seen_texts:
-            continue
-        relevant_chunks.append(clean_chunk)
-        seen_texts.add(clean_chunk[:120].lower())
-        meta = item[3] or {}
-        src_file = str(meta.get("source_file") or "unknown")
-        route = str(meta.get("route") or "").strip() or None
-        title = str(meta.get("title") or "").strip() or src_file
-        category = str(meta.get("category") or "general")
-        dedup_key = (src_file, route or "", category)
-        if dedup_key not in seen_sources:
-            seen_sources.add(dedup_key)
+    if ANSWERABILITY_CHECK:
+        for item in scored_candidates[:4]:
+            relevant_chunks.append(item[2])
+            relevant_statuses.append(item[3].get("status"))
             sources.append(SourceMetadata(
-                source_file=src_file,
-                category=category,
-                doc_type=str(meta.get("doc_type") or "document"),
-                pricing_type=str(meta.get("pricing_type") or "none"),
-                distance=round(item[1], 4),
-                route=route,
-                title=title[:80],
+                source_file=item[3].get("source_file", "unknown"),
+                category=item[3].get("category", "general"),
+                doc_type=item[3].get("doc_type", "document"),
+                pricing_type=item[3].get("pricing_type", "none"),
+                distance=round(item[1], 4)
             ))
 
-    # Evidence sufficiency check 1: Distance threshold
-    if not relevant_chunks or (distances and min(distances) > max_dist_cutoff):
-        match = _lookup_knowledge_match(normalized_query, payload.current_path)
-        if match:
-            return build_chat_response(_format_concise_answer(match["text"]), True, "grounded_local_dataset", [_source_from_match(match)])
-        return build_chat_response(UNGROUNDED_EVIDENCE_REFUSAL, False, "refusal_insufficient_evidence", [])
+        # Evidence sufficiency check 1: Distance threshold
+        if not relevant_chunks or (distances and min(distances) > max_dist_cutoff):
+            ans = _answerability()
+            verdict = ans.assess(user_query, [], _public_kb_vocabulary(col), effective_query)
+            if verdict.decision == "off_topic":
+                return build_chat_response(OUT_OF_SCOPE_REFUSAL, False, "refusal_out_of_scope")
+            if verdict.decision == "live_data":
+                return build_chat_response(ans.live_data_notice(verdict), False, "live_data_unavailable")
+            return build_chat_response(ans.insufficient_message(verdict), False, "refusal_insufficient_evidence")
+    else:
+        seen_sources = set()
+        seen_texts = set()
+        if direct_match and (direct_match.get("text") or "").strip():
+            clean_direct = _format_concise_answer(direct_match["text"], max_sentences=5, max_chars=700, focus=direct_match.get("focus", ()))
+            if clean_direct:
+                relevant_chunks.append(clean_direct)
+                seen_texts.add(clean_direct[:120].lower())
+                direct_src = _source_from_match(direct_match)
+                seen_sources.add((direct_src.source_file, direct_src.route or "", direct_src.category))
+                sources.append(direct_src)
 
-    # Evidence sufficiency check 2: Specific Hardware/Entity Mention (word-boundary safe)
-    combined_docs_text = " ".join(relevant_chunks).lower()
-    for token in gpu_tokens_in_query:
-        if not _text_mentions_gpu(combined_docs_text, token):
+        if is_cloud_provider_query and not named_providers and not gpu_tokens_in_query:
+            retrieved_providers: List[str] = []
+            for _, _, raw_doc, cand_meta in scored_candidates:
+                src_f = str((cand_meta or {}).get("source_file") or "")
+                if src_f in ("dataset_2_gpu_cloud_pricing.json", "jarvislabs_gpu_instances_and_pricing.json"):
+                    pm = re.search(r"Provider:\s*([^\n]+)", raw_doc)
+                    pname = pm.group(1).strip() if pm else ("JarvisLabs.ai" if "jarvislabs" in src_f else "")
+                    if pname and "inferxe marketplace" not in pname.lower() and pname not in retrieved_providers:
+                        retrieved_providers.append(pname)
+            if retrieved_providers:
+                summary_line = (
+                    "Cloud GPU providers present in retrieved Inferxe knowledge records: "
+                    + ", ".join(retrieved_providers)
+                    + ". Hardware vendors like NVIDIA make the physical GPU chips, whereas cloud GPU providers host and rent GPU instances."
+                )
+                relevant_chunks.insert(0, summary_line)
+                seen_texts.add(summary_line[:120].lower())
+
+        seen_pricing_providers = set()
+        for item in scored_candidates[:18]:
+            if len(relevant_chunks) >= 4:
+                break
+            raw_doc = item[2]
+            meta = item[3] or {}
+            if is_cloud_provider_query and not named_providers and not gpu_tokens_in_query and str(meta.get("source_file") or "") in ("dataset_2_gpu_cloud_pricing.json", "jarvislabs_gpu_instances_and_pricing.json"):
+                p_match = re.search(r"Provider:\s*([^\n]+)", raw_doc)
+                prov_key = (p_match.group(1).strip().lower() if p_match else str(meta.get("source_file") or ""))
+                if prov_key in seen_pricing_providers:
+                    src_file = str(meta.get("source_file") or "unknown")
+                    route = str(meta.get("route") or "").strip() or None
+                    title = str(meta.get("title") or "").strip() or src_file
+                    category = str(meta.get("category") or "general")
+                    dedup_key = (src_file, route or "", category)
+                    if dedup_key not in seen_sources:
+                        seen_sources.add(dedup_key)
+                        sources.append(SourceMetadata(
+                            source_file=src_file, category=category,
+                            doc_type=str(meta.get("doc_type") or "document"),
+                            pricing_type=str(meta.get("pricing_type") or "none"),
+                            distance=round(item[1], 4), route=route, title=title[:80],
+                        ))
+                    continue
+                seen_pricing_providers.add(prov_key)
+                continue
+            clean_chunk = _format_concise_answer(raw_doc, max_sentences=5, max_chars=700) if ("CUSTOMER INQUIRY" in raw_doc or "Question:" in raw_doc) else raw_doc.strip()
+            if not clean_chunk or clean_chunk[:120].lower() in seen_texts:
+                continue
+            relevant_chunks.append(clean_chunk)
+            seen_texts.add(clean_chunk[:120].lower())
+            src_file = str(meta.get("source_file") or "unknown")
+            route = str(meta.get("route") or "").strip() or None
+            title = str(meta.get("title") or "").strip() or src_file
+            category = str(meta.get("category") or "general")
+            dedup_key = (src_file, route or "", category)
+            if dedup_key not in seen_sources:
+                seen_sources.add(dedup_key)
+                sources.append(SourceMetadata(
+                    source_file=src_file,
+                    category=category,
+                    doc_type=str(meta.get("doc_type") or "document"),
+                    pricing_type=str(meta.get("pricing_type") or "none"),
+                    distance=round(item[1], 4),
+                    route=route,
+                    title=title[:80],
+                ))
+
+        # Evidence sufficiency check 1: Distance threshold
+        if not relevant_chunks or (distances and min(distances) > max_dist_cutoff):
             match = _lookup_knowledge_match(normalized_query, payload.current_path)
             if match:
-                return build_chat_response(_format_concise_answer(match["text"]), True, "grounded_local_dataset", [_source_from_match(match)])
+                return build_chat_response(_format_concise_answer(match["text"], focus=match.get("focus", ())), True, "grounded_local_dataset", [_source_from_match(match)])
             return build_chat_response(UNGROUNDED_EVIDENCE_REFUSAL, False, "refusal_insufficient_evidence", [])
+
+    # Evidence sufficiency check 2 (v2): a named GPU model must be the model the answer is about. Another model's
+    # price, specs, availability or benchmark is never substituted ("RTX 4090" is not the RTX Pro 6000).
+    gpus_asked: List[tuple] = []
+    if ANSWERABILITY_CHECK:
+        ans = _answerability()
+        gpus_asked = ans.follow_up_gpus(user_query, effective_query)  # "How much does it cost?", "Compare it with the L4"
+        if gpus_asked:
+            pool = list(zip(relevant_chunks, relevant_statuses, sources))
+            if any(not any(ans.entry_matches_gpu(g, c) for c, _, _ in pool) for g in gpus_asked):
+                pool += _gpu_supplement(col, gpus_asked, retrieval_organization_id, query_emb, {c for c, _, _ in pool})
+            undocumented = [g for g in gpus_asked if not any(ans.entry_matches_gpu(g, c) for c, _, _ in pool)]
+            if undocumented:
+                models = ans.model_mentions(user_query) or ans.model_mentions(effective_query)
+                if models and ans.is_sizing_question(effective_query):
+                    entries = _sizing_entries(ans, models, user_query, effective_query, col, retrieval_organization_id)
+                    if entries:
+                        text = ans.undocumented_gpu_sizing([ans.gpu_display(g) for g in undocumented],
+                                                           [ans.extract_answer(d) for d in entries])
+                        return build_chat_response(text, True, "partial_evidence", _entry_sources(entries))
+                verdict = ans.Assessment("insufficient", missing=[ans.gpu_display(g) for g in undocumented],
+                                         capability=ans.is_capability_question(user_query))
+                return build_chat_response(ans.insufficient_message(verdict), False, "refusal_insufficient_evidence", sources)
+            pool = [x for x in pool if any(ans.entry_matches_gpu(g, x[0]) for g in gpus_asked)]
+            pool.sort(key=lambda x: not any(ans.entry_matches_gpu(g, x[0], subject_only=True) for g in gpus_asked))
+            relevant_chunks, relevant_statuses, sources = (list(t) for t in zip(*pool))
+
+    # v2 extractive: answers built from several verified entries, or a clarifying question (model sizing, GPU
+    # comparisons, GPU variants). Runs after the GPU identity check, so undocumented models are already refused.
+    if ANSWERABILITY_CHECK and ANSWER_MODE == "extractive":
+        structured = _structured_gpu_answer(user_query, effective_query, gpus_asked, col, retrieval_organization_id,
+                                            sources, build_chat_response)
+        if structured is not None:
+            return structured
+        guidance = _customer_guidance_answer(user_query, gpus_asked, want_full, col, retrieval_organization_id, build_chat_response)
+        if guidance is not None:
+            return guidance
+
+    # Evidence sufficiency check 2 (v1): Specific Hardware/Entity Mention (word-boundary safe)
+    if not ANSWERABILITY_CHECK:
+        combined_docs_text = " ".join(relevant_chunks).lower()
+        for token in gpu_tokens_in_query:
+            if not _text_mentions_gpu(combined_docs_text, token):
+                match = _lookup_knowledge_match(normalized_query, payload.current_path)
+                if match:
+                    return build_chat_response(_format_concise_answer(match["text"], focus=match.get("focus", ())), True, "grounded_local_dataset", [_source_from_match(match)])
+                return build_chat_response(UNGROUNDED_EVIDENCE_REFUSAL, False, "refusal_insufficient_evidence", [])
+
+    # Evidence-grounding (v2): do the retrieved entries cover what was asked?
+    verdict = None
+    if ANSWERABILITY_CHECK:
+        ans = _answerability()
+        verdict = ans.assess(user_query, relevant_chunks, _public_kb_vocabulary(col), effective_query)
+        if verdict.decision == "off_topic":
+            return build_chat_response(OUT_OF_SCOPE_REFUSAL, False, "refusal_out_of_scope")
+        if verdict.decision == "insufficient":
+            return build_chat_response(ans.insufficient_message(verdict), False, "refusal_insufficient_evidence", sources)
+        if ANSWER_MODE == "extractive":  # verified entry text, no LLM paraphrase
+            return _grounded_response(None, verdict, user_query, relevant_chunks, sources, build_chat_response, relevant_statuses, effective_query, gpus_asked,
+                                      short_answers=None if want_full else short_answers)
 
     # Step 6: Construct Compact Grounded Context & System Prompt. Retrieved text is untrusted data: neutralized so it
     # cannot close the context block or forge chat-template turns, and labelled per document.
@@ -1859,6 +2520,92 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
         f'<document index="{i}">\n{neutralize_untrusted_text(chunk)}\n</document>'
         for i, chunk in enumerate(ctx_chunks, start=1)
     )
+
+    if ANSWERABILITY_CHECK:
+        system_prompt = _answerability().STRICT_SYSTEM_PROMPT
+        history_lines = []
+        for msg in (payload.conversation_history or [])[-4:]:
+            m_role = "User" if (getattr(msg, "role", "") == "user") else "Assistant"
+            m_content = neutralize_untrusted_text(redact_sensitive_spans(getattr(msg, "content", "") or ""))
+            if m_content:
+                history_lines.append(f"{m_role}: {m_content[:300]}")
+        history_block = f"<conversation_history>\n" + "\n".join(history_lines) + "\n</conversation_history>\n\n" if history_lines else ""
+
+        user_prompt = (
+            f"<context>\n{context_str}\n</context>\n\n"
+            f"{history_block}"
+            f"{_answerability().generation_note(verdict) if verdict else ''}"
+            f"User Question: {neutralize_untrusted_text(redact_sensitive_spans(user_query))}\n\n"
+            f"Concise grounded answer:"
+        )
+
+        # Step 7: Local LLM Generation via Ollama (/api/generate preserves security delimiter audit contract)
+        chatml_prompt = f"<|im_start|>system\n{system_prompt}<|im_end|>\n<|im_start|>user\n{user_prompt}<|im_end|>\n<|im_start|>assistant\n"
+
+        def _clean_generated(txt: str) -> str:
+            cleaned = re.sub(r"<\|im_(start|end)\|>|<\|endoftext\|>", "", txt or "").strip()
+            return cleaned.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+        gen_payload = json.dumps({
+            "model": LLM_MODEL,
+            "prompt": chatml_prompt,
+            "stream": False,
+            "options": {
+                "temperature": payload.temperature,
+                "top_p": 0.9,
+                "num_predict": 240,
+                "stop": ["<|im_end|>", "<|endoftext|>", "<|im_start|>"]
+            }
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            f"{OLLAMA_BASE_URL}/api/generate",
+            data=gen_payload,
+            headers={"Content-Type": "application/json"}
+        )
+
+        try:
+            with ollama_urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                answer = _clean_generated(data.get("response", ""))
+
+            if (not answer or "couldn't find verified information" in answer or "do not contain any specific" in answer) and relevant_chunks:
+                fb_payload = json.dumps({
+                    "model": FALLBACK_LLM_MODEL,
+                    "prompt": f"{system_prompt}\n\n{user_prompt}",
+                    "stream": False,
+                    "options": {"temperature": 0.2, "num_predict": 320}
+                }).encode("utf-8")
+                req_fb = urllib.request.Request(
+                    f"{OLLAMA_BASE_URL}/api/generate",
+                    data=fb_payload,
+                    headers={"Content-Type": "application/json"}
+                )
+                with ollama_urlopen(req_fb, timeout=25) as resp_fb:
+                    data_fb = json.loads(resp_fb.read().decode("utf-8"))
+                    answer = _clean_generated(data_fb.get("response", ""))
+        except Exception as e:
+            print(f"[LLM Generation Fallback] Primary model error: {e}. Trying fallback model...")
+            fb_payload = json.dumps({
+                "model": FALLBACK_LLM_MODEL,
+                "prompt": f"{system_prompt}\n\n{user_prompt}",
+                "stream": False,
+                "options": {"temperature": 0.2, "num_predict": 300}
+            }).encode("utf-8")
+            req_fb = urllib.request.Request(
+                f"{OLLAMA_BASE_URL}/api/generate",
+                data=fb_payload,
+                headers={"Content-Type": "application/json"}
+            )
+            try:
+                with ollama_urlopen(req_fb, timeout=25) as resp_fb:
+                    data_fb = json.loads(resp_fb.read().decode("utf-8"))
+                    answer = _clean_generated(data_fb.get("response", ""))
+            except Exception as fb_err:
+                print(f"[LLM Generation Fallback] Fallback model error: {fb_err}")
+                return _grounded_response("", verdict, user_query, relevant_chunks, sources, build_chat_response, relevant_statuses, effective_query)
+
+        return _grounded_response(answer, verdict, user_query, relevant_chunks, sources, build_chat_response, relevant_statuses, effective_query)
 
     system_prompt = (
         "You are the friendly Inferxe website helper for everyday users (GPU Marketplace /dashboard/app/* and LLM Portal /llm/*).\n"
@@ -1879,13 +2626,15 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
     )
     user_prompt = (
         f"<context>\n{context_str}\n</context>\n\n"
-        f"Question: {neutralize_untrusted_text(normalized_query)}\n"
+        f"Question: {neutralize_untrusted_text(redact_sensitive_spans(normalized_query))}\n"
         f"{answer_instruction}"
     )
 
-    # Step 7: Direct provider adapter LLM generation (Ollama default via llm_router, configurable per environment)
+    # Step 7: Direct provider adapter LLM generation (Ollama default via llm_router, configurable per environment).
+    # The provider may be external: a secret the user pasted (question or history) is redacted before it is sent,
+    # not only masked in the reply afterwards.
     history_msgs = [
-        {"role": m.role, "content": m.content}
+        {"role": m.role, "content": redact_sensitive_spans(m.content)}
         for m in (payload.conversation_history or [])[-4:]
         if m.role in ("user", "assistant") and (m.content or "").strip()
     ]
@@ -1899,7 +2648,6 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
     )
 
     if not answer:
-        # Provider failure must never be disguised as a grounded AI answer or silent local fallback.
         return build_chat_response(
             LLM_UNAVAILABLE_MESSAGE,
             False,
@@ -1907,17 +2655,265 @@ async def chat_endpoint(payload: ChatRequest, retrieval_organization_id: Optiona
             [],
         )
 
-    # Step 8: Return grounded concise answer cleanly without Q:/A:/Source: wrappers
     clean_answer = _format_concise_answer(answer, max_sentences=4, max_chars=520) if ("Question:" in answer or "Source:" in answer or "CUSTOMER INQUIRY" in answer) else answer
     return build_chat_response(clean_answer, True, "success", sources)
 
+
+_category_cache: Dict[tuple, List[str]] = {}
+_entry_meta: Dict[str, Dict[str, Any]] = {}  # verified chunk text -> its metadata (filled by _kb_category_chunks)
+
+
+def _kb_category_chunks(col, category: str, organization_id: Optional[str]) -> List[str]:
+    """Every chunk of one verified-KB category (gpu_specs, gpu_pricing, model_sizing) the caller may see."""
+    key = (CHROMA_PERSIST_DIR, COLLECTION_NAME, col.count(), category, organization_id or "")
+    if key not in _category_cache:
+        where = {"$and": [retrieval_filter(organization_id), {"category": {"$eq": category}}]}
+        got = col.get(where=where, include=["documents", "metadatas"])
+        _entry_meta.update(zip(got.get("documents") or [], got.get("metadatas") or []))
+        _category_cache[key] = sorted(got.get("documents") or [])
+    return _category_cache[key]
+
+
+def _entry_sources(docs: List[str]) -> List[SourceMetadata]:
+    """Sources for an answer built from these verified entries (selected by id or category, not by distance)."""
+    out = []
+    for doc in dict.fromkeys(docs):
+        meta = _entry_meta.get(doc) or {}
+        out.append(SourceMetadata(source_file=meta.get("source_file", "unknown"), category=meta.get("category", "general"),
+                                  doc_type=meta.get("doc_type", "document"), pricing_type=meta.get("pricing_type", "none"),
+                                  distance=0.0))
+    return out
+
+
+def _kb_entries_by_id(col, entry_ids, organization_id: Optional[str]) -> Dict[str, str]:
+    """Verified entries by id ('gpu-providers' -> chunk 'vkb_gpu-providers'), under the caller's tenant filter."""
+    got = col.get(ids=[f"vkb_{i}" for i in entry_ids], where=retrieval_filter(organization_id),
+                  include=["documents", "metadatas"])
+    _entry_meta.update(zip(got.get("documents") or [], got.get("metadatas") or []))
+    return {i[4:]: d for i, d in zip(got.get("ids") or [], got.get("documents") or [])}
+
+
+def _gpu_columns(ans, gpus, specs: List[str], prices: List[str]) -> List[Dict[str, Any]]:
+    """One column per documented GPU (variant) the question names; a model without a variant expands to each
+    documented variant (H100 -> H100 SXM, H100 NVL). Prices attach to the spec column of the same variant."""
+    columns: List[Dict[str, Any]] = []
+    for g in gpus:
+        own: List[Dict[str, Any]] = []
+        for doc in specs:
+            if ans.entry_matches_gpu(g, doc, subject_only=True):
+                own.append({"name": ans.gpu_column_name(doc), "variant": ans.entry_gpus(doc, subject_only=True)[0],
+                            "specs": ans.gpu_spec_facts(doc), "price": None, "providers": [], "docs": [doc]})
+        for doc in prices:
+            if not ans.entry_matches_gpu(g, doc, subject_only=True):
+                continue
+            variant = ans.entry_gpus(doc, subject_only=True)[0]
+            home = next((c for c in own if c["variant"][0] == variant[0] and variant[1] <= c["variant"][1]), None)
+            fact = {"price": ans.gpu_price_fact(doc), "providers": ans.provider_rate_facts(doc),
+                    "price_name": ans.gpu_column_name(doc)}
+            if home:
+                home.update(fact)
+                home["docs"].append(doc)
+            else:
+                own.append({"name": ans.gpu_column_name(doc), "variant": variant, "specs": None, "docs": [doc], **fact})
+        for c in own:
+            c["expanded"] = not g[1]  # a model named without its variant expanded to every catalogue variant
+        columns += [c for c in own if c["name"] not in {x["name"] for x in columns}]
+    return columns
+
+
+_PRICE_INTENT_RE = re.compile(r"\b(price|prices|pricing|cost|costs|rate|rates|hourly|charge|cheap|expensive|per\s+hour)\b|[₹$]", re.I)
+_SPEC_INTENT_RE = re.compile(r"\b(specs?|specifications?|memory|vram|bandwidth|tflops|tdp|power|architecture|form\s+factor|"
+                             r"nvlink|mig|interconnect)\b", re.I)
+_BENCHMARK_INTENT_RE = re.compile(r"\b(throughput|tokens?\s+per\s+second|fast|faster|ttft|latency|benchmarks?|performance)\b", re.I)
+_COMPARATIVE_RE = re.compile(r"\b(more|most|less|least|bigger|larger|faster|higher|lower|compare|comparison|vs\.?|versus)\b", re.I)
+
+
+def _sizing_entries(ans, models, user_query: str, effective_query: str, col, organization_id) -> List[str]:
+    """Verified model-sizing entries for the models asked about (each precision variant, at most 3)."""
+    follow_up = effective_query != user_query
+    precision = ans.PRECISION_RE.search(user_query) or (ans.PRECISION_RE.search(effective_query) if follow_up else None)
+    precision = re.sub(r"[\s-]+", "-", precision.group(1).lower()) if precision else None
+    sizing = _kb_category_chunks(col, "model_sizing", organization_id)
+    entries = [doc for m in models for doc in sizing if ans.sizing_entry_matches(m, doc, precision)]
+    return list(dict.fromkeys(entries))[:3]
+
+
+def _customer_guidance_answer(user_query: str, gpus, want_full: bool, col, organization_id, build_chat_response):
+    """Grounded customer-guidance responses for open-ended discovery/pricing/API/recommendation queries."""
+    ans = _answerability()
+    intent = ans.customer_guidance_intent(user_query, gpus, want_full=False)
+    if not intent:
+        return None
+    needed = ans.GUIDANCE_ENTRIES.get(intent, ())
+    found = _kb_entries_by_id(col, needed, organization_id)
+    if len(found) != len(needed):
+        return None
+    if intent == "gpu_guidance":
+        specs = _kb_category_chunks(col, "gpu_specs", organization_id)
+        sizing = _kb_category_chunks(col, "model_sizing", organization_id)
+        text, used_chunks = ans._gpu_guidance_answer(user_query, want_full, specs, sizing)
+        if not text:
+            missing = ans.parameter_size_mentions(user_query)
+            if missing:
+                verdict = ans.Assessment("insufficient", missing=missing, capability=ans.is_capability_question(user_query))
+                return build_chat_response(ans.insufficient_message(verdict), False, "refusal_insufficient_evidence")
+            return None
+        used = [found[i] for i in needed] + list(used_chunks)
+        return build_chat_response(text, True, "grounded_extract", _entry_sources(used))
+    text = ans.guidance_response(intent, found, want_full=want_full, user_query=user_query)
+    if not text:
+        return None
+    if want_full:
+        eid = ans.GUIDANCE_DETAIL_ENTRY.get(intent)
+        if eid and eid in found:
+            return build_chat_response(text, True, "grounded_extract", _entry_sources([found[eid]]))
+    return build_chat_response(text, True, "grounded_extract", _entry_sources([found[i] for i in needed]))
+
+
+def _structured_gpu_answer(user_query: str, effective_query: str, gpus, col, organization_id, sources, build_chat_response):
+    """v2 extractive answers that need more than one entry or a clarifying question: model sizing, GPU comparisons
+    and GPU variants (H100 SXM vs H100 NVL). Returns a response, or None for the normal single-entry flow."""
+    ans = _answerability()
+    follow_up = effective_query != user_query
+    specs = _kb_category_chunks(col, "gpu_specs", organization_id)
+    prices = _kb_category_chunks(col, "gpu_pricing", organization_id)
+
+    def memory_lines():
+        return [f"{c['name']} has {c['specs']['Memory']}" for c in _gpu_columns(ans, gpus, specs, prices)
+                if c["specs"] and c["specs"].get("Memory")]
+
+    # 1. Model sizing: "Is H100 enough for Qwen 72B?", "Which GPUs can run this model?"
+    if ans.is_sizing_question(user_query) or (follow_up and ans.is_sizing_question(effective_query) and ans.model_mentions(user_query)):
+        models = ans.model_mentions(user_query) or ans.model_mentions(effective_query)
+        if not models:
+            return build_chat_response(ans.clarify_model(memory_lines()), False, "clarification_needed", sources)
+        entries = _sizing_entries(ans, models, user_query, effective_query, col, organization_id)
+        if entries:  # each precision variant of the model as its own verified entry, side by side
+            text = "\n\n".join(ans.extract_answer(doc) for doc in entries)
+            if gpus and memory_lines():
+                text += "\n\nFor reference, from Inferxe's GPU catalogue: " + "; ".join(memory_lines()) + "."
+            return build_chat_response(text, True, "grounded_extract", sources)
+        return None
+
+    # 2. Comparisons: "Compare L4 and L40S", "Which has more memory?" (GPUs from the question or the conversation)
+    columns = _gpu_columns(ans, gpus, specs, prices) if gpus else []
+    # A variant the user did not name ("A100" -> the A100 40GB price entry) with no verified specs is named below the
+    # table, not shown as a column of "not documented".
+    def spec_less_extra(c):
+        return not c["specs"] and c.get("expanded") and any(x["specs"] and x["variant"][0] == c["variant"][0] for x in columns)
+    table, extras = [c for c in columns if not spec_less_extra(c)], [c for c in columns if spec_less_extra(c)]
+    if len(table) >= 2 and (len(gpus) >= 2 or ans.COMPARE_RE.search(user_query)):
+        used = [d for c in table + extras for d in c["docs"]]
+        return build_chat_response(ans.comparison_table(user_query, table, extras), True, "gpu_comparison",
+                                   _entry_sources(used) or sources)
+    if not gpus and _COMPARATIVE_RE.search(user_query) and re.search(r"\b(gpus?|cards?|which one)\b", user_query, re.I):
+        documented = list(dict.fromkeys(ans.gpu_column_name(doc).replace("NVIDIA ", "") for doc in specs))
+        return build_chat_response(ans.clarify_gpus(documented), False, "clarification_needed", sources)
+
+    # 3. One model named without a variant that matters: H100 -> H100 SXM or H100 NVL?
+    if len(gpus) != 1 or gpus[0][1] or len(columns) < 2:
+        return None
+    g, names = gpus[0], [c["name"].replace("NVIDIA ", "") for c in columns]
+    if ans.live_data_topic(user_query):
+        verdict = ans.Assessment("live_data", live_topic=ans.live_data_topic(user_query))
+        listing = ", ".join(names[:-1]) + f" and {names[-1]}"
+        return build_chat_response(f"{ans.live_data_notice(verdict)}\n\nInferxe's catalogue references these "
+                                   f"{ans.gpu_display(g)} variants: {listing}.", False, "live_data_unavailable", sources)
+    if _BENCHMARK_INTENT_RE.search(user_query):
+        return None  # benchmark entries name their exact GPU; the normal flow picks the matching one
+    for intent_re, docs, topic in ((_PRICE_INTENT_RE, prices, "pricing"), (_SPEC_INTENT_RE, specs, "specifications")):
+        if not intent_re.search(user_query):
+            continue
+        matching = [d for d in docs if ans.entry_matches_gpu(g, d, subject_only=True)]
+        if len(matching) > 1:
+            variants = [ans.gpu_column_name(d).replace("NVIDIA ", "") for d in matching]
+            return build_chat_response(ans.clarify_variants(g, variants, topic), False, "clarification_needed", sources)
+        if len(matching) == 1:  # only one variant has this kind of entry: answer it, and say which variant it is
+            name = ans.gpu_column_name(matching[0]).replace("NVIDIA ", "")
+            note = (f"This is the {name}, the only {ans.gpu_display(g)} variant with {topic} in Inferxe's catalogue "
+                    f"(the catalogue also lists: {', '.join(n for n in names if n != name)}).")
+            return build_chat_response(f"{ans.extract_answer(matching[0])}\n\n{note}", True, "grounded_extract", sources)
+        return None
+    return build_chat_response(ans.clarify_variants(g, names), False, "clarification_needed", sources)
+
+
+def _gpu_supplement(col, gpus, organization_id, query_emb, seen) -> List[tuple]:
+    """Exact-model search when the first retrieval missed a named GPU: chunks containing the model's name, under
+    the same tenant filter. Returns (chunk, status, SourceMetadata) triples not already in `seen`."""
+    ans = _answerability()
+    found: List[tuple] = []
+    for g in gpus:
+        try:
+            res = col.query(query_embeddings=[query_emb], n_results=8, where=retrieval_filter(organization_id),
+                            where_document={"$contains": ans.gpu_needle(g)})
+        except Exception as err:
+            rag_logger.warning("Exact-model search failed (%s).", type(err).__name__)
+            continue
+        for doc, meta, dist in zip(res.get("documents", [[]])[0], res.get("metadatas", [[]])[0], res.get("distances", [[]])[0]):
+            if doc in seen or not ans.entry_matches_gpu(g, doc):
+                continue
+            seen.add(doc)
+            found.append((doc, meta.get("status"), SourceMetadata(
+                source_file=meta.get("source_file", "unknown"), category=meta.get("category", "general"),
+                doc_type=meta.get("doc_type", "document"), pricing_type=meta.get("pricing_type", "none"), distance=round(dist, 4))))
+    return found
+
+
+def _grounded_response(answer: str, verdict, question: str, evidence: List[str], sources: List[SourceMetadata],
+                       build_chat_response, statuses: Optional[List[Optional[str]]] = None, context: str = "",
+                       gpus: Optional[List[tuple]] = None, short_answers: Optional[Dict[str, str]] = None):
+    """v2 answers. answer=None (extractive mode): the verified entry that best covers the question. Otherwise keep the
+    generated text only if every price, API path, GPU, provider, availability and capability claim in it is in the
+    evidence and it keeps its source entry's caveat; else answer with the verified entry text. The entry is chosen
+    from the question, with a follow-up's resolved `context` as a weaker signal (best_evidence). Live-data and partial-evidence
+    notices are added here, deterministically, not left to the model."""
+    ans = _answerability()
+    status_code = "success"
+    primary = ans.best_evidence(question, evidence, context)
+    primary_status = (statuses or [None] * len(evidence))[evidence.index(primary)] if primary in evidence else None
+    if answer is None and gpus and len(gpus) > 1:
+        # "Compare H100 SXM and H100 NVL": each named model's own verified entry, side by side, never merged.
+        parts = []
+        for g in gpus:
+            own = [c for c in evidence if ans.entry_matches_gpu(g, c, subject_only=True)] or \
+                  [c for c in evidence if ans.entry_matches_gpu(g, c)]
+            best = ans.best_evidence(question, own, context)
+            if best and ans.extract_answer(best) not in parts:
+                parts.append(ans.extract_answer(best))
+        problems, status_code = [], "grounded_extract"
+        answer = "\n\n".join(parts)
+    elif answer is None:
+        problems = []
+        # the entry's reviewed short answer by default; the full verified text when the user asked for detail
+        answer = (short_answers or {}).get(primary) or ans.extract_answer(primary)
+        status_code = "grounded_extract"
+    else:
+        problems = ["no usable generated answer"] if (not answer or ans.NO_ANSWER_SENTINEL in answer) else []
+    if not problems and status_code == "success":
+        problems = ans.check_answer(answer, evidence) + ans.status_problems(answer, primary_status)
+    if problems:
+        rag_logger.info("Generated answer replaced by verified entry text: %s", "; ".join(problems)[:300])
+        answer, status_code = ans.extract_answer(primary), "grounded_extract"
+    answer = ans.status_caveat(answer, primary_status)
+    if verdict.decision == "live_data":
+        answer, status_code = f"{ans.live_data_notice(verdict)}\n\n{answer}", "live_data_unavailable"
+    elif verdict.decision == "partial":
+        topics = ans.related_topics(evidence)
+        answer = f"{ans.partial_notice(verdict)}\n\n{answer}" + (f"\n\nClosest documented topics: {'; '.join(topics)}" if topics else "")
+        status_code = "partial_evidence"
+    return build_chat_response(answer, True, status_code, sources)
+
 @app.post("/api/knowledge/reindex", response_model=ReindexResponse)
-def reindex_knowledge(  # sync: FastAPI runs it in a worker thread (indexing blocks for minutes)
+def reindex_knowledge(  # sync: FastAPI runs it in a worker thread
     x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key"),
-    force: bool = False
+    force: bool = False  # kept for API compatibility; no vectors are written, so there is nothing to force
 ):
-    """Administrative endpoint to trigger full or incremental reindexing of the dataset."""
-    if not ADMIN_API_KEY or not hmac.compare_digest(x_admin_key or "", ADMIN_API_KEY):
+    """Rebuild and validate the verified knowledge base (database/datasets/knowledge/verified/).
+
+    Writes no vectors. It used to re-embed the legacy cleaned_knowledge_chunks.json into the live collection;
+    vector indexing is now an explicit operator step (database/scripts/index_knowledge.py), so this endpoint can
+    never reindex legacy data or change the collection the chatbot reads."""
+    if not ADMIN_API_KEY or not hmac.compare_digest(str(x_admin_key or ""), ADMIN_API_KEY):
         raise HTTPException(status_code=403, detail="Unauthorized: Invalid admin key.")
 
     import sys
@@ -1937,35 +2933,26 @@ def reindex_knowledge(  # sync: FastAPI runs it in a worker thread (indexing blo
             return module
 
         ingest_mod = _load_script_module("ingest_dataset")
-        index_mod = _load_script_module("index_knowledge")
         DatasetIngester = getattr(ingest_mod, "DatasetIngester")
-        index_all_chunks = getattr(index_mod, "index_all_chunks")
     except Exception as e:
-        rag_logger.error(f"Failed to load reindexing scripts: {e}")
-        raise HTTPException(status_code=500, detail=f"Indexing scripts unavailable: {str(e)}")
+        rag_logger.error(f"Failed to load knowledge build scripts: {e}")
+        raise HTTPException(status_code=500, detail=f"Knowledge build scripts unavailable: {str(e)}")
 
-    print("\n[Admin Triggered Reindexing Initiated]")
-    # 1. Ingest dataset relative to the project workspace.
-    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     dataset_dir = os.environ.get(
         "INFERXE_DATASET_DIR",
         os.path.join(PROJECT_ROOT, "database", "datasets"),
     )
-    ingester = DatasetIngester(dataset_dir)
-    ingester.run_all()
-
-    # 2. Vector indexing
-    manifest = index_all_chunks(force=force)
-
-    # Invalidate cached collection
-    global _collection
-    _collection = None
+    try:
+        report = DatasetIngester(dataset_dir).run_all()  # verified pipeline only; never the legacy sources
+    except Exception as e:  # KnowledgeBuildError: missing allowlisted source or failed validation
+        rag_logger.error(f"Verified knowledge build failed: {e}")
+        raise HTTPException(status_code=422, detail=f"Verified knowledge build failed: {str(e)}")
 
     return ReindexResponse(
-        status="success",
-        message="Knowledge base successfully reindexed.",
-        indexed_chunks=manifest.get("indexed_chunks", 0),
-        manifest=manifest
+        status="verified_kb_built",
+        message="Verified knowledge base rebuilt and validated. No vectors were written; the chatbot's collection is unchanged.",
+        indexed_chunks=0,
+        manifest={k: report.get(k) for k in ("generated_at", "total_entries", "entries_by_source", "entries_by_status", "validation")},
     )
 
 
@@ -2078,7 +3065,7 @@ async def upload_document_endpoint(
 
     embeddings: List[List[float]] = []
     for chunk in chunks:
-        emb = get_query_embedding(chunk)
+        emb = get_query_embedding(DOCUMENT_PREFIX + chunk)  # stored text stays unprefixed
         if not emb:
             embeddings = []
             break

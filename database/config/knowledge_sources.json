@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "last_verified": "2026-12-08",
+  "description": "Allowlist for the verified RAG knowledge base. Only files listed under 'allowed' are read by database/scripts/verified_knowledge.py; paths are relative to database/datasets. A missing allowed file stops the build. 'exclude_rows' drops unverified rows from an allowed file (a rule that matches no row stops the build). 'excluded' documents why other knowledge files are not used.",
+  "allowed": [
+    {
+      "id": "product_facts",
+      "path": "knowledge/verified/inferxe_product_facts.json",
+      "loader": "product_facts",
+      "description": "Hand-written Inferxe product facts, each traced to code or /docs (source_of_truth)."
+    },
+    {
+      "id": "gpu_specs",
+      "path": "hardware/dataset_1_nvidia_gpu_hardware_specs.json",
+      "loader": "gpu_specs",
+      "description": "GPU hardware reference specs; same file backend/inference/catalog.py serves on /api/v1/gpus.",
+      "exclude_rows": [
+        {
+          "field": "gpu_model",
+          "equals": "NVIDIA RTX Pro 6000 Blackwell",
+          "reason": "Unverified: TDP (300 W) and FP8 throughput are not confirmed against NVIDIA's datasheet. Re-include once checked."
+        }
+      ]
+    },
+    {
+      "id": "gpu_pricing",
+      "path": "pricing/dataset_2_gpu_cloud_pricing.json",
+      "loader": "gpu_pricing",
+      "description": "Inferxe planning list rates and provider reference rates; same file the Pricing page shows. A provider rate is dated only when its row's source states a date."
+    },
+    {
+      "id": "model_sizing",
+      "path": "models/dataset_3_llm_model_gpu_compatibility.json",
+      "loader": "model_sizing",
+      "description": "Reference VRAM sizing per open-weight model."
+    },
+    {
+      "id": "benchmarks",
+      "path": "models/dataset_4_inference_benchmarks_and_token_economics.json",
+      "loader": "benchmarks",
+      "description": "Throughput and token-cost figures, published only as reference estimates.",
+      "exclude_rows": [
+        {
+          "field": "workload_profile",
+          "equals": "Qwen-2.5-32B on NVIDIA L40S (BF16, Concurrency C=8)",
+          "reason": "Unverified: assumes ₹104.38/hr, which is not a dataset_2 rate, and labels the run BF16 while the serving engine is AWQ 4-bit."
+        }
+      ]
+    },
+    {
+      "id": "model_registry",
+      "path": "models/model_registry.json",
+      "loader": "model_registry",
+      "description": "LLM catalog models (backend/inference/model_registry.py)."
+    }
+  ],
+  "short_answers": "knowledge/verified/inferxe_short_answers.json",
+  "excluded": [
+    {"path": "knowledge/inferxe_5000_customer_queries.json", "reason": "Synthetic: 50 answers x 100 template questions, with fabricated claims (data centres, UPI payments, startup grants, per-minute billing)."},
+    {"path": "knowledge/inferxe_5000_customer_queries.jsonl", "reason": "Same synthetic data as the .json file."},
+    {"path": "knowledge/inferxe_base_qa.json", "reason": "Aspirational features presented as live (autoscaling, SDK/CLI, OpenAI endpoints, GST invoices, DPDP compliance); provider rates relabelled as Inferxe prices."},
+    {"path": "knowledge/inferxe_website_complete_knowledge.json", "reason": "Fabricated site copy (Tier-IV data centres, OpenAI drop-in API, 24/7 support, sales email, sample burn rate)."},
+    {"path": "knowledge/inferxe_llm_platform_knowledge.json", "reason": "Mostly accurate; superseded by corrected entries in inferxe_product_facts.json (model selection is now honoured)."},
+    {"path": "knowledge/jarvislabs_chatbot_knowledge_base.jsonl", "reason": "Third-party provider FAQ with rates that differ from dataset_2."},
+    {"path": "knowledge/jarvislabs_ai_faqs_and_model_recommendations.json", "reason": "Third-party provider content, not Inferxe product knowledge."},
+    {"path": "knowledge/jarvislabs_products_and_features.json", "reason": "Third-party provider content, not Inferxe product knowledge."},
+    {"path": "knowledge/dataset_5_chatbot_grounding_qa_knowledge_base.jsonl", "reason": "Unreviewed Q&A overlapping dataset_1/2; superseded by generated entries."},
+    {"path": "knowledge/inferxe_filtered_curated_knowledge.json", "reason": "Mixes planning rates into specs without labels; superseded by dataset_1/2."},
+    {"path": "knowledge/inferxe_filtered_technical_concepts.csv", "reason": "Superseded by general-concept entries in inferxe_product_facts.json."},
+    {"path": "knowledge/cleaned_knowledge_chunks.json", "reason": "Legacy build output (v1 collection); never an input."},
+    {"path": "pricing/jarvislabs_gpu_instances_and_pricing.json", "reason": "Duplicates JarvisLabs rows in dataset_2 with different figures."},
+    {"path": "pricing/jarvislabs_competitor_comparison.json", "reason": "Third-party marketing comparison."},
+    {"path": "hardware/inferxe_filtered_gpu_hardware.csv", "reason": "Duplicate of dataset_1."},
+    {"path": "training/", "reason": "Fine-tuning data, not retrieval knowledge."},
+    {"path": "../config/chatbot_guardrail_config.json", "reason": "Assistant policy, not knowledge; belongs in the prompt, not the index."}
+  ]
+}

@@ -39,19 +39,19 @@ export const SCOPE_STORAGE_KEYS: Record<ChatScope, string> = {
 }
 
 export const GUEST_QUICK_PROMPTS = [
-  'Tell me about this website',
-  'how wallet works in this web site',
-  'What are the pricing options?',
+  'What is an LLM?',
+  'How does Inferxe Inference Gateway work?',
+  'Compare GPT vs Claude',
+  'How do I call the inference API?',
   'Which GPU for 14B model?',
-  'Is data kept in India?',
 ]
 
 export const CUSTOMER_QUICK_PROMPTS = [
-  'Show me the customer dashboard guide',
-  'How does the wallet work?',
-  'Can I deploy a model on a GPU?',
+  'Which models are supported on Inferxe?',
+  'How does the Inference Gateway work?',
+  'How does token pricing work?',
+  'Difference between LLM inference and GPU rental',
   'Which GPU for 14B model?',
-  'How do I call the inference API?',
 ]
 
 export const ADMIN_QUICK_PROMPTS = [
@@ -114,7 +114,7 @@ export function getInitialMessagesForScope(scope: ChatScope): ChatMessage[] {
         {
           id: `welcome-customer-${now}`,
           sender: 'bot',
-          text: "Welcome to your Customer Workspace! I can help you find your way around the console, size models for GPUs, and use the inference API with your API keys. Some features, such as deployments and wallet payments, are not available yet.",
+          text: "Welcome to Inferxe! I'm your AI assistant. I can help you explore LLM models, AI providers, inference APIs, model capabilities, pricing concepts, Playground, developer integration and GPU infrastructure (note: deployments and live wallet payments are not available yet).",
           time: timeStr,
           timestamp: now,
         },
@@ -125,7 +125,7 @@ export function getInitialMessagesForScope(scope: ChatScope): ChatMessage[] {
         {
           id: `welcome-guest-${now}`,
           sender: 'bot',
-          text: "Hello! I'm your Inferxe AI Assistant. Ask me about our website, platform features, GPU sizing, pricing, or deploying sovereign LLMs in India.",
+          text: "Welcome to Inferxe! I'm your AI assistant. I can help you explore LLM models, AI providers, inference APIs, model capabilities, pricing concepts, Playground, developer integration and GPU infrastructure.",
           time: timeStr,
           timestamp: now,
         },
@@ -236,7 +236,58 @@ export function clearScopeMessages(scope: ChatScope): ChatMessage[] {
   } catch {
     /* ignore */
   }
+  clearScopeSession(scope) // a restarted conversation is a new server session
   const fresh = getInitialMessagesForScope(scope)
   saveScopeMessages(scope, fresh)
   return fresh
+}
+
+// ── Server conversation session (signed token from /api/chat) ───────────────────────────────────────────────────
+// One per scope, next to that scope's messages. The server decides whether a token continues a session (it must
+// match the signed-in user and organization); the owner check here only avoids sending a token that cannot match.
+
+export const SCOPE_SESSION_KEYS: Record<ChatScope, string> = {
+  guest: 'inferxe_chat_session_guest_v1',
+  customer: 'inferxe_chat_session_customer_v1',
+  admin: 'inferxe_chat_session_admin_v1',
+}
+
+export interface ChatSession {
+  sessionId: string
+  token: string
+  /** Epoch ms; the server's absolute session expiry (one day). */
+  expiresAt: number
+  /** Signed-in user id, or 'guest': a session never carries over to another account. */
+  owner: string
+}
+
+export function loadScopeSession(scope: ChatScope, owner: string, now = Date.now()): ChatSession | null {
+  try {
+    const raw = localStorage.getItem(SCOPE_SESSION_KEYS[scope])
+    const s = raw ? (JSON.parse(raw) as Partial<ChatSession>) : null
+    if (s && typeof s.sessionId === 'string' && typeof s.token === 'string' && typeof s.expiresAt === 'number'
+      && s.owner === owner && s.expiresAt > now) {
+      return s as ChatSession
+    }
+    if (raw) localStorage.removeItem(SCOPE_SESSION_KEYS[scope]) // expired, malformed or someone else's
+  } catch {
+    /* storage unavailable: no session */
+  }
+  return null
+}
+
+export function saveScopeSession(scope: ChatScope, session: ChatSession): void {
+  try {
+    localStorage.setItem(SCOPE_SESSION_KEYS[scope], JSON.stringify(session))
+  } catch {
+    /* storage unavailable: the next message starts a new session */
+  }
+}
+
+export function clearScopeSession(scope: ChatScope): void {
+  try {
+    localStorage.removeItem(SCOPE_SESSION_KEYS[scope])
+  } catch {
+    /* ignore */
+  }
 }

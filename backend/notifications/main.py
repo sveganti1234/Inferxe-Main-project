@@ -115,6 +115,11 @@ def _get_cors_origins() -> list[str]:
     return origins
 
 
+# Chat request-body limit (64 KB), enforced before JSON parsing. Added before CORS so CORS stays outermost and a
+# 413 still carries CORS headers; behind the Render gateway / Vite proxy the status is passed through unchanged.
+from backend.rag.body_limit import BodySizeLimit  # noqa: E402  (stdlib only)
+app.add_middleware(BodySizeLimit)
+
 # CORS Middleware: explicit origins only (no *.vercel.app pattern: anyone can deploy there). On Render the
 # gateway replaces these headers with its own allowlist (backend/scripts/corsPolicy.mjs).
 app.add_middleware(
@@ -131,10 +136,12 @@ app.include_router(payments_router)  # /api/wallet/payments: Paytm top-ups (503 
 
 # Mount RAG AI Chatbot and Supabase PostgreSQL Endpoints with Cognito Identity & Org Validation
 try:
-    from fastapi import Depends, HTTPException, status, Request
+    from fastapi import Depends, Header, HTTPException, Query, status, Request
+    from backend.rag import session_token as chat_sessions
     from backend.notifications.auth import get_optional_user, AuthenticatedUser
     from backend.rag.server import (
         chat_endpoint,
+        chat_readiness,
         ChatRequest,
         get_chat_history_endpoint,
         get_chat_sessions_endpoint,
@@ -331,12 +338,19 @@ try:
         finally:
             _chat_slots.release()
 
+    @app.get("/api/chat/health", tags=["AI Chatbot"], summary="Chatbot readiness (store, embedding model, sessions)")
+    def chat_health_handler():
+        # No chat, no writes, no secrets: whether the vector store opens, Ollama answers and the embedding model is
+        # loaded (if not, the next question pays a cold load), and whether session continuity is configured.
+        return chat_readiness()
+
     @app.get("/api/chat/history", tags=["Supabase and RAG"], summary="Get Chat History by Session or User ID")
     def chat_history_handler(
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         organization_id: Optional[str] = None,
-        limit: int = 50,
+        limit: int = Query(50, ge=1, le=100),
+        session_token: Optional[str] = Header(None, alias="X-Chat-Session-Token"),
         auth_user: Optional[AuthenticatedUser] = Depends(get_optional_user)
     ):
         # Enforce multi-tenant user and organization isolation
@@ -370,6 +384,13 @@ try:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="session_id is required for unauthenticated chat history retrieval."
                 )
+            # A guest proves the session is theirs with its signed token (header, so it stays out of URLs and
+            # logs). Only guest tokens match here: a signed-in user's token never stands in for authentication.
+            if not chat_sessions.verify(session_token, session_id, None, None):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="A valid chat session token is required to read this conversation."
+                )
 
         history_resp = _call_rag(get_chat_history_endpoint,
             session_id=session_id,
@@ -395,7 +416,7 @@ try:
     def chat_sessions_handler(
         user_id: Optional[str] = None,
         organization_id: Optional[str] = None,
-        limit: int = 20,
+        limit: int = Query(20, ge=1, le=100),
         auth_user: Optional[AuthenticatedUser] = Depends(get_optional_user)
     ):
         if not auth_user:

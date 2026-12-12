@@ -1,0 +1,32 @@
+{"id": "gpu-01", "q": "What is the H100 availability?", "history": [], "expect": "live_no_variant", "gold": [], "columns": [], "must_contain": ["H100 SXM", "H100 NVL"], "must_not_contain": ["reference specifications"]}
+{"id": "gpu-02", "q": "How much does H100 cost?", "history": [], "expect": "answer", "gold": ["gpu-price-h100-sxm"], "columns": [], "must_contain": ["H100 SXM"], "must_not_contain": []}
+{"id": "gpu-03", "q": "Is H100 suitable for this model?", "history": [], "expect": "clarify", "gold": [], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-04", "q": "What are the H100 specs?", "history": [], "expect": "clarify", "gold": [], "columns": [], "must_contain": ["H100 SXM", "H100 NVL"], "must_not_contain": []}
+{"id": "gpu-05", "q": "Tell me about the H100", "history": [], "expect": "clarify", "gold": [], "columns": [], "must_contain": ["H100 SXM", "H100 NVL"], "must_not_contain": []}
+{"id": "gpu-06", "q": "H100 memory?", "history": [], "expect": "clarify", "gold": [], "columns": [], "must_contain": ["H100 SXM", "H100 NVL"], "must_not_contain": []}
+{"id": "gpu-07", "q": "How much does the H100 NVL cost?", "history": [], "expect": "refuse", "gold": [], "columns": [], "must_contain": [], "must_not_contain": ["₹275", "₹291"]}
+{"id": "gpu-08", "q": "H200 price?", "history": [], "expect": "answer", "gold": ["gpu-price-h200-sxm"], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-09", "q": "Compare H100 SXM and H100 NVL.", "history": [], "expect": "compare", "gold": [], "columns": ["H100 SXM", "H100 NVL"], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-10", "q": "Compare L4 and L40S", "history": [], "expect": "compare", "gold": [], "columns": ["L4", "L40S"], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-11", "q": "Which GPU has more memory?", "history": [], "expect": "clarify", "gold": [], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-12", "q": "Which has more memory, the L4 or the L40S?", "history": [], "expect": "compare", "gold": [], "columns": ["L4", "L40S"], "must_contain": ["L40S has the most memory"], "must_not_contain": []}
+{"id": "gpu-13", "q": "L40S vs A100 80GB", "history": [], "expect": "compare", "gold": [], "columns": ["L40S", "A100 80GB"], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-14", "q": "Compare H100 and L40S", "history": [], "expect": "compare", "gold": [], "columns": ["H100 SXM", "H100 NVL", "L40S"], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-15", "q": "Compare A30 and L4", "history": [], "expect": "compare", "gold": [], "columns": ["A30", "L4"], "must_contain": ["not documented"], "must_not_contain": []}
+{"id": "gpu-16", "q": "Compare RTX 4090 and L4", "history": [], "expect": "refuse", "gold": [], "columns": [], "must_contain": ["RTX 4090"], "must_not_contain": ["₹"]}
+{"id": "gpu-17", "q": "Which has more bandwidth?", "history": [["user", "Compare L4 and L40S"], ["assistant", "Here is the comparison."]], "expect": "compare", "gold": [], "columns": ["L4", "L40S"], "must_contain": ["L40S has the most memory bandwidth"], "must_not_contain": []}
+{"id": "gpu-18", "q": "Is H100 enough for Qwen 72B?", "history": [], "expect": "answer", "gold": ["model-sizing-qwen2-5-72b-instruct-awq"], "columns": [], "must_contain": ["H100 SXM", "80 GB", "H100 NVL", "94 GB"], "must_not_contain": []}
+{"id": "gpu-19", "q": "Which GPUs can run Llama 3.1 70B?", "history": [], "expect": "answer", "gold": ["model-sizing-llama-3-1-70b-instruct", "model-sizing-llama-3-1-70b-instruct-fp8"], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-20", "q": "How much GPU memory is required?", "history": [], "expect": "clarify", "gold": [], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-21", "q": "Which GPUs can run this model?", "history": [], "expect": "clarify", "gold": [], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-22", "q": "Can an L4 run Mistral 7B?", "history": [], "expect": "answer", "gold": ["model-sizing-mistral-7b-instruct-v0-3"], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-23", "q": "vram needed for llama 3.1 8b awq", "history": [], "expect": "answer", "gold": ["model-sizing-llama-3-1-8b-instruct-awq"], "columns": [], "must_contain": [], "must_not_contain": ["(8.03B parameters, BF16)"]}
+{"id": "gpu-24", "q": "Will Qwen2.5 32B fit on an L40S?", "history": [], "expect": "answer", "gold": ["model-sizing-qwen2-5-32b-instruct"], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-25", "q": "What about Qwen 14B?", "history": [["user", "How much VRAM does Llama 3.1 8B need?"], ["assistant", "About 16 GB of weights."]], "expect": "answer", "gold": ["model-sizing-qwen2-5-14b-instruct"], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-26", "q": "Is the RTX 5090 enough for Llama 3.1 8B?", "history": [], "expect": "partial", "gold": ["model-sizing-llama-3-1-8b-instruct"], "columns": [], "must_contain": ["RTX 5090", "not in Inferxe's verified GPU catalogue", "can't say whether it can run"], "must_not_contain": ["RTX 5090 (", "RTX 5090 is enough", "RTX 5090 can run"]}
+{"id": "gpu-27", "q": "B200 specs", "history": [], "expect": "refuse", "gold": [], "columns": [], "must_contain": ["B200"], "must_not_contain": []}
+{"id": "gpu-28", "q": "compare l40-s and l 4", "history": [], "expect": "compare", "gold": [], "columns": ["L4", "L40S"], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-29", "q": "h100nvl vs h100sxm", "history": [], "expect": "compare", "gold": [], "columns": ["H100 SXM", "H100 NVL"], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-30", "q": "price of the h-200", "history": [], "expect": "answer", "gold": ["gpu-price-h200-sxm"], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-31", "q": "And its memory?", "history": [["user", "How much does the L40S cost?"], ["assistant", "₹100/hr planning list rate."]], "expect": "answer", "gold": ["gpu-spec-l40s"], "columns": [], "must_contain": [], "must_not_contain": []}
+{"id": "gpu-32", "q": "How much does it cost?", "history": [["user", "What are the specs of the H100 NVL?"], ["assistant", "94 GB HBM3."]], "expect": "refuse", "gold": [], "columns": [], "must_contain": [], "must_not_contain": ["₹275", "₹291"]}
