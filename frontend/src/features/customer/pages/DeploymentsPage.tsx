@@ -65,7 +65,11 @@ const newIdempotencyKey = () =>
 function matchOffer(offers: GpuOffering[], hint: string): GpuOffering | undefined {
   const q = hint.trim().toLowerCase()
   if (!q) return undefined
-  return offers.find((o) => o.gpu_id === q) ?? offers.find((o) => o.name.toLowerCase().includes(q))
+  return (
+    offers.find((o) => o.gpu_id.toLowerCase() === q) ??
+    offers.find((o) => o.name.toLowerCase() === q) ??
+    offers.find((o) => o.name.toLowerCase().includes(q))
+  )
 }
 
 const ACTION_DONE: Record<GpuDeploymentAction, string> = {
@@ -73,6 +77,8 @@ const ACTION_DONE: Record<GpuDeploymentAction, string> = {
   resume: 'resumed',
   terminate: 'terminated',
 }
+
+const DEPLOYABLE_MODELS = MODELS.slice(0, 2)
 
 export default function DeploymentsPage() {
   const section = getSection('deployments')
@@ -104,19 +110,24 @@ export default function DeploymentsPage() {
     () => (offerings.state.data ?? []).filter((o) => o.is_available && o.available_quantity > 0),
     [offerings.state.data],
   )
-  const [formData, setFormData] = useState({ name: '', modelName: MODELS[1].name, offerKey: '', sshKeyIds: [] as string[] })
+  const [formData, setFormData] = useState({ name: '', modelName: DEPLOYABLE_MODELS[1].name, offerKey: '', sshKeyIds: [] as string[] })
   const [gpuHint, setGpuHint] = useState('')
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey)
   const [createSubmitting, setCreateSubmitting] = useState(false)
-  const selectedOffer =
-    offers.find((o) => offerKey(o) === formData.offerKey) ?? matchOffer(offers, gpuHint) ?? offers[0]
+  const isGpuLocked = Boolean(gpuHint.trim())
+  const matchedOffer = useMemo(() => matchOffer(offers, gpuHint), [offers, gpuHint])
+  const selectedOffer = isGpuLocked
+    ? matchedOffer
+    : offers.find((o) => offerKey(o) === formData.offerKey) ?? offers[0]
 
   // Pre-fill from URL query params (e.g. from GPU Marketplace "Select & Deploy →")
   useEffect(() => {
     const gpuParam = searchParams.get('gpu')
     const modelParam = searchParams.get('model')
     if (gpuParam || modelParam || searchParams.get('action') === 'new') {
-      const model = (modelParam && MODELS.find((m) => m.name.toLowerCase().includes(modelParam.toLowerCase()))) || MODELS[1]
+      const model =
+        (modelParam && DEPLOYABLE_MODELS.find((m) => m.name.toLowerCase().includes(modelParam.toLowerCase()))) ||
+        DEPLOYABLE_MODELS[1]
       setFormData((f) => ({
         ...f,
         name: f.name || `${model.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-endpoint`,
@@ -128,9 +139,16 @@ export default function DeploymentsPage() {
     }
   }, [searchParams])
 
+  const handleOpenCreate = () => {
+    setGpuHint('')
+    setFormData((f) => ({ ...f, offerKey: '' }))
+    setCreateOpen(true)
+  }
+
   // Clear query params when create dialog closes
   const handleCloseCreate = () => {
     setCreateOpen(false)
+    setGpuHint('')
     if (searchParams.get('model') || searchParams.get('gpu') || searchParams.get('action')) {
       const next = new URLSearchParams(searchParams)
       next.delete('model')
@@ -153,6 +171,18 @@ export default function DeploymentsPage() {
   const hourlySpendLabel = burn.perHour !== null && burn.perHour > 0
     ? `${formatCurrency(burn.perHour, 'INR').replace(/\.00$/, '')}/hr`
     : '₹0/hr'
+
+  // Poll deployments and notifications while any instance is still provisioning
+  const refreshDeployments = deployments.refresh
+  useEffect(() => {
+    if (provisioningCount === 0) return
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      refreshDeployments()
+      announceNotificationsChanged()
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [provisioningCount, refreshDeployments])
 
   // Filtered rows for the table
   const filteredRows = useMemo(
@@ -208,6 +238,7 @@ export default function DeploymentsPage() {
       if (created.status === 'failed') {
         // A retry with the kept key returns the earlier attempt's record; it failed, so the next try starts fresh.
         setActionError(`Deployment "${created.name}" could not be launched. Try again.`)
+        announceNotificationsChanged()
         return
       }
       setActionSuccess(`Deployment "${created.name}" launched (${humaniseCode(created.status)}).`)
@@ -219,6 +250,7 @@ export default function DeploymentsPage() {
       // a gateway timeout does not end the backend request, and a retry returns its record instead of a second GPU.
       if (err instanceof CustomerApiError && err.status !== null && err.status < 500) setIdempotencyKey(newIdempotencyKey())
       setActionError(err instanceof Error ? err.message : 'Failed to create deployment.')
+      announceNotificationsChanged()
     } finally {
       setCreateSubmitting(false)
       deployments.refresh()
@@ -374,7 +406,7 @@ export default function DeploymentsPage() {
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <Button
               variant="primary"
-              onClick={() => setCreateOpen(true)}
+              onClick={handleOpenCreate}
               aria-label="New deployment"
             >
               <Plus size={15} style={{ marginRight: 4 }} /> New Deployment
@@ -404,7 +436,7 @@ export default function DeploymentsPage() {
       ) : null}
 
       {/* 4 Summary Stat Cards */}
-      <div className="cx-stats-grid" role="list" aria-label="Deployments summary">
+      <div className="cx-grid cx-grid--4" role="list" aria-label="Deployments summary">
         <Card as="div">
           <div role="listitem">
             <Stat
@@ -448,7 +480,7 @@ export default function DeploymentsPage() {
       </div>
 
       {/* Main Table Card with Toolbar */}
-      <Card flush aria-labelledby="cx-deploy-title">
+      <Card flush className="cx-section" aria-labelledby="cx-deploy-title">
         <div className="cx-card__pad cx-deploy-toolbar-wrap">
           <div className="cx-deploy-toolbar-head">
             <div>
@@ -458,7 +490,7 @@ export default function DeploymentsPage() {
               </p>
             </div>
             <div className="cx-deploy-toolbar-actions">
-              <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+              <Button variant="primary" size="sm" onClick={handleOpenCreate}>
                 <Plus size={14} style={{ marginRight: 4 }} /> New Deployment
               </Button>
             </div>
@@ -554,7 +586,7 @@ export default function DeploymentsPage() {
                 actions={
                   rows.length === 0 ? (
                     <>
-                      <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                      <Button variant="primary" size="sm" onClick={handleOpenCreate}>
                         <Plus size={14} style={{ marginRight: 4 }} /> New Deployment
                       </Button>
                       <ButtonLink to={sectionHref(getSection('gpus'))} variant="secondary" size="sm">
@@ -637,7 +669,7 @@ export default function DeploymentsPage() {
               value={formData.modelName}
               onChange={(e) => setFormData({ ...formData, modelName: e.target.value })}
             >
-              {MODELS.map((m) => (
+              {DEPLOYABLE_MODELS.map((m) => (
                 <option key={m.id} value={m.name}>
                   {m.name} ({m.params}B · {m.family})
                 </option>
@@ -649,7 +681,28 @@ export default function DeploymentsPage() {
             <label className="cx-label" htmlFor="cx-deploy-gpu">
               GPU Hardware
             </label>
-            {offerings.state.status === 'error' ? (
+            {isGpuLocked ? (
+              <>
+                <input
+                  id="cx-deploy-gpu"
+                  type="text"
+                  className="cx-input"
+                  value={selectedOffer ? selectedOffer.name : gpuHint}
+                  readOnly
+                />
+                {offerings.state.status === 'error' ? (
+                  <span className="cx-hint" role="alert">
+                    Could not load available GPUs: {offerings.state.error.message}
+                  </span>
+                ) : !offerings.state.data ? (
+                  <span className="cx-hint">Checking GPU availability…</span>
+                ) : !selectedOffer ? (
+                  <span className="cx-hint" role="alert">
+                    {gpuHint} is not available right now.
+                  </span>
+                ) : null}
+              </>
+            ) : offerings.state.status === 'error' ? (
               <span className="cx-hint" role="alert">
                 Could not load available GPUs: {offerings.state.error.message}
               </span>

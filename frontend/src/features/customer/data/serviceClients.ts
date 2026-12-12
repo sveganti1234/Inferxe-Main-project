@@ -7,6 +7,7 @@
  * - GPU deployments:                8001 (`/api/v1/gpu/*`)
  */
 import { INFERENCE_API_BASE } from '../../../lib/apiConfig'
+import { convertToInr, type CurrencyCode } from '../../../lib/currency'
 import { CustomerApiError, customerRequest, defaultMessage, kindForStatus } from './http'
 import type {
   InferenceServiceHealth,
@@ -127,16 +128,83 @@ export async function fetchWalletBalance(signal?: AbortSignal): Promise<WalletBa
 /** Largest single demo top-up the wallet service accepts (MAX_DEMO_TOPUP in the notifications router). */
 export const MAX_DEMO_TOPUP = 100_000
 
-/**
- * Demo "Add money": credits the signed-in customer's own wallet. No payment is taken; the service only
- * accepts it while WALLET_SELF_RECHARGE_ENABLED is on. One idempotency key per attempt prevents double credits.
- */
-export async function addMoneyToWallet(amount: number, idempotencyKey: string): Promise<void> {
-  await customerRequest<unknown>('/api/wallet/transactions', {
+export interface PaytmPaymentConfigStatus {
+  configured: boolean
+  provider: string
+  env: string
+  missing: string[]
+  table_ready: boolean
+  max_amount: string
+}
+
+export interface PaymentOrderSummary {
+  order_id: string
+  amount: string
+  currency: string
+  status: string
+  gateway_txn_id?: string | null
+  result_code?: string | null
+  result_message?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+  credited_at?: string | null
+}
+
+export interface PaytmInitiatedOrder {
+  order_id: string
+  amount: string
+  currency: string
+  mid: string
+  txn_token: string
+  checkout_host: string
+}
+
+export async function fetchPaytmPaymentConfig(signal?: AbortSignal): Promise<PaytmPaymentConfigStatus> {
+  return customerRequest<PaytmPaymentConfigStatus>('/api/wallet/payments/config-status', { signal })
+}
+
+export async function fetchPaymentOrders(signal?: AbortSignal): Promise<{ orders: PaymentOrderSummary[]; table_ready: boolean }> {
+  const body = await customerRequest<{ orders?: PaymentOrderSummary[]; table_ready?: boolean }>('/api/wallet/payments/orders', { signal })
+  return {
+    orders: Array.isArray(body?.orders) ? body.orders : [],
+    table_ready: Boolean(body?.table_ready),
+  }
+}
+
+export async function createPaytmOrder(amount: number): Promise<PaytmInitiatedOrder> {
+  const initiated = await customerRequest<PaytmInitiatedOrder>('/api/wallet/payments/paytm/orders', {
     method: 'POST',
-    body: { amount, idempotency_key: idempotencyKey },
+    body: { amount },
   })
   announceNotificationsChanged()
+  return initiated
+}
+
+export async function fetchPaymentOrderStatus(orderId: string, signal?: AbortSignal): Promise<PaymentOrderSummary> {
+  const order = await customerRequest<PaymentOrderSummary>(`/api/wallet/payments/orders/${encodeURIComponent(orderId)}`, { signal })
+  announceNotificationsChanged()
+  return order
+}
+
+/**
+ * Demo "Add money": credits the signed-in customer's own wallet in INR, USD, EUR, GBP, or AED.
+ * No payment is taken; the service only accepts it while WALLET_SELF_RECHARGE_ENABLED is on.
+ */
+export async function addMoneyToWallet(
+  amount: number,
+  idempotencyKey: string,
+  currency: CurrencyCode = 'INR',
+): Promise<{ amountInr: number; originalAmount: number; currency: CurrencyCode }> {
+  const body = await customerRequest<{ amount?: unknown }>('/api/wallet/transactions', {
+    method: 'POST',
+    body: { amount, currency, idempotency_key: idempotencyKey },
+  })
+  announceNotificationsChanged()
+  return {
+    amountInr: toNumber(body?.amount) ?? convertToInr(amount, currency),
+    originalAmount: amount,
+    currency,
+  }
 }
 
 /* ── Monthly budget (8002) ── */

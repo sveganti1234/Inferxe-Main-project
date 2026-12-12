@@ -182,6 +182,44 @@ describe('Billing & wallet', () => {
     expect(text()).toContain('₹1,750.50')
   })
 
+  it('Add money offers INR, USD, EUR, GBP, and AED and converts non-INR top-ups cleanly', async () => {
+    let balance = 1000
+    const posted: Array<{ amount: number; currency?: string; idempotency_key: string }> = []
+    handlers['GET /api/wallet/balance'] = () => jsonResponse(200, { balance, currency: 'INR', updated_at: ago(DAY) })
+    handlers['POST /api/wallet/transactions'] = (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      posted.push(body)
+      const credited = body.currency === 'USD' ? body.amount * 85 : body.amount
+      balance += credited
+      return jsonResponse(200, { status: 'success', amount: credited, new_balance: balance })
+    }
+    await render('/dashboard/app/billing')
+
+    const displaySelect = document.querySelector<HTMLSelectElement>('select[aria-label="Display currency"]')!
+    expect([...displaySelect.options].map((o) => o.value)).toEqual(['INR', 'USD', 'EUR', 'GBP', 'AED'])
+
+    await click(byText('button', /^\s*Add money\s*$/))
+    const currencySelect = document.querySelector<HTMLSelectElement>('[role="dialog"] select[aria-label="Top-up currency"]')!
+    expect([...currencySelect.options].map((o) => o.value)).toEqual(['INR', 'USD', 'EUR', 'GBP', 'AED'])
+
+    await act(async () => {
+      currencySelect.value = 'USD'
+      currencySelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(text()).toContain('Amount ($)')
+
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!
+    await setValue(input, '10')
+    expect(text()).toContain('₹850.00')
+
+    await click(byText('[role="dialog"] button[type="submit"]', /Add money/))
+    await flush()
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ amount: 10, currency: 'USD' })
+    expect(text()).toContain('$10.00 (₹850.00) added to your wallet.')
+    expect(text()).toContain('₹1,850.00')
+  })
+
   it('shows the wallet service reason when Add money is refused', async () => {
     handlers['POST /api/wallet/transactions'] = () =>
       jsonResponse(403, { detail: 'Wallet top-ups are not self-service yet. Please contact Inferxe support to add funds.' })

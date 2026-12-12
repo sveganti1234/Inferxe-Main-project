@@ -2749,6 +2749,27 @@
 .mw-demo-note, .dh-demo { display: none !important; }
 /* ── INFERXE Notification Popup (Toast Card) ────────────────────────── */
 .mw-toast {
+  --mw-toast-bg: linear-gradient(145deg, #060b05 0%, #0d170a 55%, #060b05 100%);
+  --mw-toast-bg-color: #070e06;
+  --mw-toast-border: rgba(80, 227, 150, 0.42);
+  --mw-toast-shadow:
+    0 18px 48px -8px rgba(0, 0, 0, 0.8),
+    0 0 28px -2px rgba(80, 227, 150, 0.22),
+    inset 0 1px 0 rgba(80, 227, 150, 0.25);
+  --mw-toast-title: #ffffff;
+  --mw-toast-desc: #94a3b8;
+  --mw-toast-close: rgba(255, 255, 255, 0.45);
+  --mw-toast-close-hover: #ffffff;
+  --mw-toast-close-hover-bg: rgba(255, 255, 255, 0.12);
+  --mw-toast-icon-border: #50e396;
+  --mw-toast-icon-bg: rgba(80, 227, 150, 0.12);
+  --mw-toast-icon-color: #50e396;
+  --mw-toast-icon-shadow:
+    0 0 16px rgba(80, 227, 150, 0.35),
+    inset 0 0 10px rgba(80, 227, 150, 0.15);
+  --mw-toast-progress-track: rgba(80, 227, 150, 0.15);
+  --mw-toast-progress-bar: #50e396;
+  --mw-toast-progress-shadow: 0 0 10px #50e396, 0 0 4px #50e396;
   position: fixed;
   bottom: 28px;
   right: 28px;
@@ -2762,19 +2783,40 @@
   width: min(560px, calc(100vw - 48px));
   min-height: 94px;
   padding: 18px 46px 20px 20px;
-  background: linear-gradient(145deg, #060b05 0%, #0d170a 55%, #060b05 100%);
-  background-color: #070e06;
-  border: 1px solid rgba(80, 227, 150, 0.42);
+  background: var(--mw-toast-bg);
+  background-color: var(--mw-toast-bg-color);
+  border: 1px solid var(--mw-toast-border);
   border-radius: 14px;
-  box-shadow:
-    0 18px 48px -8px rgba(0, 0, 0, 0.8),
-    0 0 28px -2px rgba(80, 227, 150, 0.22),
-    inset 0 1px 0 rgba(80, 227, 150, 0.25);
+  box-shadow: var(--mw-toast-shadow);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   overflow: hidden;
   box-sizing: border-box;
   animation: mwToastSlideIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+:is([data-theme='light'], [data-cx-theme='light']) .mw-toast {
+  --mw-toast-bg: linear-gradient(145deg, #ffffff 0%, #f4fbf7 58%, #ecf7f1 100%);
+  --mw-toast-bg-color: #ffffff;
+  --mw-toast-border: rgba(19, 122, 80, 0.42);
+  --mw-toast-shadow:
+    0 14px 36px -12px rgba(15, 40, 28, 0.16),
+    0 4px 16px -4px rgba(19, 122, 80, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --mw-toast-title: #0f1d17;
+  --mw-toast-desc: #26362e;
+  --mw-toast-close: rgba(15, 29, 23, 0.58);
+  --mw-toast-close-hover: #0f1d17;
+  --mw-toast-close-hover-bg: rgba(19, 122, 80, 0.12);
+  --mw-toast-icon-border: #16a34a;
+  --mw-toast-icon-bg: rgba(22, 163, 74, 0.12);
+  --mw-toast-icon-color: #137a50;
+  --mw-toast-icon-shadow:
+    0 2px 10px rgba(19, 122, 80, 0.16),
+    inset 0 0 8px rgba(22, 163, 74, 0.1);
+  --mw-toast-progress-track: rgba(19, 122, 80, 0.14);
+  --mw-toast-progress-bar: #16a34a;
+  --mw-toast-progress-shadow: 0 0 6px rgba(22, 163, 74, 0.3);
 }
 
 .mw-toast:not(.cx-toast) {
@@ -2802,22 +2844,20 @@
   height: 46px;
   min-width: 46px;
   border-radius: 50%;
-  border: 2px solid #50e396;
-  background: rgba(80, 227, 150, 0.12);
-  color: #50e396;
+  border: 2px solid var(--mw-toast-icon-border);
+  background: var(--mw-toast-icon-bg);
+  color: var(--mw-toast-icon-color);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   margin-top: 2px;
-  box-shadow:
-    0 0 16px rgba(80, 227, 150, 0.35),
-    inset 0 0 10px rgba(80, 227, 150, 0.15);
+  box-shadow: var(--mw-toast-icon-shadow);
 }
 
 .mw-toast-icon-wrap svg {
-  color: #50e396 !important;
-  stroke: #50e396 !important;
+  color: var(--mw-toast-icon-color) !important;
+  stroke: var(--mw-toast-icon-color) !important;
 }
 
 /* 2. Center – Notification title and description */
@@ -2830,9 +2870,9 @@
   padding-right: 8px;
 }
 
-/* Clear, bold white notification heading */
+/* Clear, bold notification heading */
 .mw-toast-title {
-  color: #ffffff;
+  color: var(--mw-toast-title);
   font-family: var(--font-body, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
   font-size: 1.02rem;
   font-weight: 700;
@@ -2843,7 +2883,7 @@
 
 /* Complete notification description underneath the title */
 .mw-toast-desc {
-  color: #94a3b8;
+  color: var(--mw-toast-desc);
   font-family: var(--font-body, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
   font-size: 0.84rem;
   font-weight: 400;
@@ -2859,7 +2899,7 @@
   right: 12px;
   background: transparent;
   border: 0;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--mw-toast-close);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -2873,8 +2913,8 @@
 }
 
 .mw-toast-close:hover {
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.12);
+  color: var(--mw-toast-close-hover);
+  background: var(--mw-toast-close-hover-bg);
 }
 
 .mw-toast-close svg {
@@ -2889,7 +2929,7 @@
   left: 0;
   right: 0;
   height: 3px;
-  background: rgba(80, 227, 150, 0.15);
+  background: var(--mw-toast-progress-track);
   overflow: hidden;
   border-bottom-left-radius: 14px;
   border-bottom-right-radius: 14px;
@@ -2898,8 +2938,8 @@
 .mw-toast-progress-bar {
   height: 100%;
   width: 100%;
-  background: #50e396;
-  box-shadow: 0 0 10px #50e396, 0 0 4px #50e396;
+  background: var(--mw-toast-progress-bar);
+  box-shadow: var(--mw-toast-progress-shadow);
   transform-origin: left;
   animation: mwToastProgress 3800ms linear forwards;
 }

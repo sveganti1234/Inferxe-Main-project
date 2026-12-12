@@ -15,6 +15,13 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
+import {
+  CURRENCY_OPTIONS,
+  convertFromInr,
+  formatMoney,
+  usePreferredCurrency,
+  type CurrencyCode,
+} from '../../../lib/currency'
 import { usePageMeta } from '../../../lib/hooks'
 import {
   calculateCheckoutCost,
@@ -38,6 +45,16 @@ export default function CheckoutPage() {
   usePageMeta(section.label, section.description)
   const [searchParams] = useSearchParams()
   const { workspace, refresh } = useCustomerWorkspace()
+  const [displayCurrency, setDisplayCurrency] = usePreferredCurrency()
+
+  const formatPrice = (amountInr: number) => {
+    const converted = convertFromInr(amountInr, displayCurrency)
+    const isWhole = Math.abs(converted - Math.round(converted)) < 0.005
+    return formatMoney(converted, displayCurrency, {
+      minimumFractionDigits: displayCurrency === 'INR' && isWhole ? 0 : 2,
+      maximumFractionDigits: 2,
+    }).replace(/\.00$/, '')
+  }
 
   // Listings source: live workspace listings if present, else authentic reference sample listings
   const listings: ListingView[] = useMemo(() => {
@@ -246,7 +263,7 @@ export default function CheckoutPage() {
               >
                 {listings.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.name} ({l.vram}) · {l.region} · ₹{l.hourlyPrice}/hr
+                    {l.name} ({l.vram}) · {l.region} · {formatPrice(l.hourlyPrice ?? 100)}/hr
                   </option>
                 ))}
               </select>
@@ -299,7 +316,7 @@ export default function CheckoutPage() {
                 <div className="cx-coupon-applied-chip">
                   <Check size={14} />
                   <span>
-                    Coupon <strong>{appliedCoupon.code}</strong> applied ({appliedCoupon.percent ? `${appliedCoupon.percent}% off` : '₹500 flat off'})
+                    Coupon <strong>{appliedCoupon.code}</strong> applied ({appliedCoupon.percent ? `${appliedCoupon.percent}% off` : `${formatPrice(500)} flat off`})
                   </span>
                   <button
                     type="button"
@@ -339,7 +356,7 @@ export default function CheckoutPage() {
                       <Wallet size={16} /> Prepaid Wallet Balance
                     </div>
                     <span className="cx-pay-method-sub">
-                      Available Credits: ₹{walletBalance.toLocaleString('en-IN')}
+                      Available Credits: {formatPrice(walletBalance)}
                     </span>
                   </div>
                 </label>
@@ -377,7 +394,22 @@ export default function CheckoutPage() {
         <Card className="cx-checkout-card">
           <div className="cx-checkout-card-header">
             <h3>Order Cost Summary</h3>
-            <StatusPill tone="neutral">INR Breakdown</StatusPill>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <select
+                aria-label="Pricing currency"
+                className="cx-select"
+                value={displayCurrency}
+                onChange={(e) => setDisplayCurrency(e.target.value as CurrencyCode)}
+                style={{ width: 'auto', minWidth: 108, padding: '4px 8px', fontSize: '0.82rem' }}
+              >
+                {CURRENCY_OPTIONS.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code} ({c.symbol})
+                  </option>
+                ))}
+              </select>
+              <StatusPill tone="neutral">{displayCurrency} Breakdown</StatusPill>
+            </div>
           </div>
 
           <div className="cx-checkout-summary-body">
@@ -395,20 +427,20 @@ export default function CheckoutPage() {
             {/* Calculations Breakdown */}
             <div className="cx-checkout-calc-rows">
               <div className="cx-checkout-calc-row">
-                <span>Base Compute Rate (₹{hourlyRate} × {duration}h)</span>
-                <span>₹{breakdown.baseCost.toLocaleString('en-IN')}</span>
+                <span>Base Compute Rate ({formatPrice(hourlyRate)} × {duration}h)</span>
+                <span>{formatPrice(breakdown.baseCost)}</span>
               </div>
 
               {breakdown.discount > 0 ? (
                 <div className="cx-checkout-calc-row is-discount">
                   <span>Promotional Discount ({appliedCoupon?.code})</span>
-                  <span>−₹{breakdown.discount.toLocaleString('en-IN')}</span>
+                  <span>−{formatPrice(breakdown.discount)}</span>
                 </div>
               ) : null}
 
               <div className="cx-checkout-calc-row">
                 <span>CGST + SGST (18%)</span>
-                <span>+₹{breakdown.tax.toLocaleString('en-IN')}</span>
+                <span>+{formatPrice(breakdown.tax)}</span>
               </div>
             </div>
 
@@ -418,7 +450,7 @@ export default function CheckoutPage() {
             <div className="cx-checkout-total-row">
               <span className="cx-checkout-total-label">Total Amount Payable</span>
               <strong className="cx-checkout-total-val">
-                ₹{breakdown.total.toLocaleString('en-IN')}
+                {formatPrice(breakdown.total)}
               </strong>
             </div>
 
@@ -440,7 +472,7 @@ export default function CheckoutPage() {
               {isProcessing ? (
                 <>Processing Reservation…</>
               ) : (
-                <>Pay & Reserve (₹{breakdown.total.toLocaleString('en-IN')})</>
+                <>Pay & Reserve ({formatPrice(breakdown.total)})</>
               )}
             </Button>
 

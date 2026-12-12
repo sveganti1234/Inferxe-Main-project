@@ -170,7 +170,7 @@ export async function fetchRoutedModels(signal?: AbortSignal): Promise<RoutedMod
     .map((m) => ({ id: m.id as string, providers: Array.isArray(m.providers) ? m.providers.map(String) : [] }))
 }
 
-/** Every provider offer with its price and live stats, for the Routing page. */
+/** Every provider offer with its price and live stats, for the LLM catalog. */
 export async function fetchEndpoints(signal?: AbortSignal): Promise<Endpoint[]> {
   const data = await call('/models', { signal }, 'The model list is unavailable.')
   return records(data.data)

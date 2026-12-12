@@ -212,7 +212,7 @@ describe('GPU marketplace page', () => {
   it('shows an honest empty state when no listings exist and invents nothing', async () => {
     await render('/dashboard/app/gpus')
     expect(text()).toContain('No GPU capacity is listed yet')
-    expect(pageText()).not.toMatch(/₹|★|rating/i)
+    expect(pageText()).not.toMatch(/₹\s*\d|★|rating/i)
   })
 
   it('renders only real listings, verbatim, with provider names', async () => {

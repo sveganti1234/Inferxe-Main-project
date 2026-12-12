@@ -13,6 +13,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { formatDateTime, formatRelativeTime } from '../data/selectors'
 import { fetchNotifications } from '../data/serviceClients'
 import type { NotificationItem } from '../data/types'
 import { notificationVisual } from './notificationVisuals'
@@ -24,19 +25,22 @@ export interface CustomerToastItem {
   tone: 'success' | 'warning' | 'info' | 'neutral'
   icon: ReactNode
   createdAt: number
+  createdAtIso?: string
+  createdAtLabel: string
+  createdAtTitle: string
 }
 
 const TOAST_DURATION_MS = 5000
-const POLL_INTERVAL_MS = 12000
-const MAX_VISIBLE_TOASTS = 3
+const POLL_INTERVAL_MS = 6000
+const MAX_VISIBLE_TOASTS = 4
 
-function getSessionSeenKey(userId?: string | null): string {
-  const safeId = (userId || 'default_customer').replace(/[^a-zA-Z0-9_-]/g, '_')
+function getSessionSeenKey(userId: string): string {
+  const safeId = userId.replace(/[^a-zA-Z0-9_-]/g, '_')
   return `inferxe_seen_notifications_${safeId}`
 }
 
 function loadSeenIdsFromSession(userId?: string | null): Set<string> {
-  if (typeof window === 'undefined') return new Set()
+  if (typeof window === 'undefined' || !userId) return new Set()
   try {
     const raw = sessionStorage.getItem(getSessionSeenKey(userId))
     if (raw) {
@@ -50,7 +54,7 @@ function loadSeenIdsFromSession(userId?: string | null): Set<string> {
 }
 
 function saveSeenIdsToSession(userId: string | null | undefined, set: Set<string>): void {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || !userId) return
   try {
     const arr = Array.from(set).slice(-200) // keep last 200 IDs
     sessionStorage.setItem(getSessionSeenKey(userId), JSON.stringify(arr))
@@ -59,11 +63,36 @@ function saveSeenIdsToSession(userId: string | null | undefined, set: Set<string
   }
 }
 
+function resolveToastTone(
+  item: NotificationItem,
+  baseTone: 'success' | 'warning' | 'info' | 'neutral',
+): 'success' | 'warning' | 'info' | 'neutral' {
+  const nType = (item.notification_type ?? '').toUpperCase()
+  const titleLower = (item.title ?? '').toLowerCase()
+  if (nType.includes('DEPLOY') || nType.includes('GPU')) {
+    if (titleLower.includes('fail') || titleLower.includes('timed out') || titleLower.includes('timeout')) {
+      return 'warning'
+    }
+    if (titleLower.includes('running') || titleLower.includes('ready') || titleLower.includes('resumed')) {
+      return 'success'
+    }
+  }
+  if (nType === 'PAYMENT_SUCCESS' || nType === 'WALLET_ADMIN_CREDIT' || nType === 'WALLET_RECHARGE_SUCCESS' || nType === 'WALLET_REFUND') {
+    return 'success'
+  }
+  if (nType.includes('FAIL') || nType.includes('DECLIN') || nType.includes('EXHAUST') || nType === 'LOW_WALLET_BALANCE') {
+    return 'warning'
+  }
+  return baseTone
+}
+
 export function useCustomerNotificationToasts(userId?: string | null) {
   const [toasts, setToasts] = useState<CustomerToastItem[]>([])
   const seenIdsRef = useRef<Set<string>>(loadSeenIdsFromSession(userId))
   const initializedRef = useRef<boolean>(false)
   const isFetchingRef = useRef<boolean>(false)
+  const pendingRecheckRef = useRef<boolean>(false)
+  const lastUnreadCountRef = useRef<number | null>(null)
   const timersRef = useRef<Map<string, number>>(new Map())
 
   // Dismiss a toast by ID
@@ -87,14 +116,20 @@ export function useCustomerNotificationToasts(userId?: string | null) {
     const visual = notificationVisual(item.notification_type)
     const title = item.title?.trim() || visual.label || 'Notification'
     const message = (item.detail || item.message || '').trim()
+    const tone = resolveToastTone(item, visual.tone)
+    const createdAtLabel = item.created_at ? (formatRelativeTime(item.created_at) || 'Just now') : 'Just now'
+    const createdAtTitle = item.created_at ? formatDateTime(item.created_at) : ''
 
     const newToast: CustomerToastItem = {
       id,
       title,
       message,
-      tone: visual.tone,
+      tone,
       icon: visual.icon,
       createdAt: Date.now(),
+      createdAtIso: item.created_at ?? undefined,
+      createdAtLabel,
+      createdAtTitle,
     }
 
     setToasts((prev) => {
@@ -111,12 +146,17 @@ export function useCustomerNotificationToasts(userId?: string | null) {
 
   // Sync notifications from backend
   const checkNewNotifications = useCallback(async () => {
-    if (isFetchingRef.current) return
+    if (!userId) return
+    if (isFetchingRef.current) {
+      pendingRecheckRef.current = true
+      return
+    }
     isFetchingRef.current = true
 
     try {
       const page = await fetchNotifications({ limit: 15 })
       const items = page.items || []
+      let hasNew = false
 
       if (!initializedRef.current) {
         // Initial sync on mount/refresh: mark all existing notifications as seen
@@ -126,17 +166,32 @@ export function useCustomerNotificationToasts(userId?: string | null) {
         saveSeenIdsToSession(userId, seenIdsRef.current)
         initializedRef.current = true
       } else {
-        // Subsequent sync: only trigger toasts for genuinely new notifications
-        for (const item of items) {
-          if (item.id && !seenIdsRef.current.has(item.id)) {
+        // Subsequent sync: trigger toasts chronologically (oldest new first so newest ends up on top)
+        const newItems = items.filter((item) => item.id && !seenIdsRef.current.has(item.id))
+        if (newItems.length > 0) {
+          hasNew = true
+          for (const item of [...newItems].reverse()) {
             addToast(item)
           }
         }
+      }
+
+      if (hasNew || lastUnreadCountRef.current !== page.unread_count) {
+        lastUnreadCountRef.current = page.unread_count
+        window.dispatchEvent(
+          new CustomEvent('inferxe_notifications_synced', {
+            detail: { unreadCount: page.unread_count, hasNew },
+          }),
+        )
       }
     } catch {
       // Background check failed; fail silently without interrupting UX
     } finally {
       isFetchingRef.current = false
+      if (pendingRecheckRef.current) {
+        pendingRecheckRef.current = false
+        void checkNewNotifications()
+      }
     }
   }, [addToast, userId])
 
@@ -144,16 +199,20 @@ export function useCustomerNotificationToasts(userId?: string | null) {
   useEffect(() => {
     seenIdsRef.current = loadSeenIdsFromSession(userId)
     initializedRef.current = false
+    pendingRecheckRef.current = false
+    lastUnreadCountRef.current = null
     setToasts([])
     timersRef.current.forEach((t) => window.clearTimeout(t))
     timersRef.current.clear()
 
-    // Trigger initial sync
+    if (!userId) return
+    // Trigger initial sync once the customer's profile.user_id is known
     void checkNewNotifications()
   }, [userId, checkNewNotifications])
 
   // Listen to platform notifications change event and focus
   useEffect(() => {
+    if (!userId) return
     const handleEvent = () => {
       void checkNewNotifications()
     }

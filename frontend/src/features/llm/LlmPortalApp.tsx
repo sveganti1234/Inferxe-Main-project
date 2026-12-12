@@ -4,16 +4,16 @@
  * service (/api/llm), not the GPU inference API.
  */
 import { Navigate, Route, Routes } from 'react-router-dom'
-import { ChartColumn, KeyRound, LifeBuoy, Wallet } from 'lucide-react'
+import { ChartColumn, LifeBuoy, Wallet } from 'lucide-react'
 import './styles/llm.css'
 import './styles/chat.css'
 import { LlmShell } from './shell/LlmShell'
+import ApiKeysPage from './pages/ApiKeysPage'
 import ChatPage from './pages/ChatPage'
 import ModelsPage from './pages/ModelsPage'
 import OverviewPage from './pages/OverviewPage'
 import SettingsPage from './pages/SettingsPage'
 import PlannedPage from './pages/PlannedPage'
-import RoutingPage from './pages/RoutingPage'
 import { LLM_PATHS, LLM_PORTAL_PATH } from './paths'
 
 /** Route path relative to /llm. */
@@ -26,11 +26,7 @@ export default function LlmPortalApp() {
         <Route index element={<OverviewPage />} />
         <Route path={sub(LLM_PATHS.models)} element={<ModelsPage />} />
         <Route path={sub(LLM_PATHS.playground)} element={<ChatPage />} />
-        <Route path={sub(LLM_PATHS.routing)} element={<RoutingPage />} />
-        <Route
-          path={sub(LLM_PATHS.apiKeys)}
-          element={<PlannedPage title="API Keys" icon={KeyRound} sub="One key for every model and provider on Inferxe." empty="You have no API keys." />}
-        />
+        <Route path={sub(LLM_PATHS.apiKeys)} element={<ApiKeysPage />} />
         <Route
           path={sub(LLM_PATHS.usage)}
           element={<PlannedPage title="Usage & Analytics" icon={ChartColumn} sub="Token consumption, cost and performance by model and provider." empty="No usage recorded yet." />}

@@ -23,6 +23,7 @@ from inference.supabase_deployments import (
     DeploymentStoreError,
     SupabaseDeploymentRepository,
 )
+from inference.supabase_notifications import emit_deployment_lifecycle_notification
 from providers.base import BaseGpuProvider, ProviderError, ProviderInstanceNotFoundError, ProviderTimeoutError
 from providers.registry import ProviderRegistry, get_registry
 from providers.types import DEFAULT_SERVING_IMAGE, ContainerConfig, GpuOffering, InstanceStatusEnum, ProvisionRequest
@@ -338,6 +339,13 @@ class GpuDeploymentService:
                 return existing
             raise
 
+        emit_deployment_lifecycle_notification(
+            "initiated",
+            user_id=user_id,
+            deployment=row,
+            previous_status=None,
+        )
+
         request = ProvisionRequest(
             deployment_id=deployment_id,
             customer_id=user_id,
@@ -450,6 +458,29 @@ class GpuDeploymentService:
                 )
             self._handle_record_failure(user_id, deployment_id, row, provider, handle.provider_instance_id)
             raise DeploymentStoreError(f"Deployment {deployment_id} was not found when recording provider instance.")
+
+        new_status = updated.get("status")
+        if new_status == "running":
+            emit_deployment_lifecycle_notification(
+                "running",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+            )
+        elif new_status == "stopped":
+            emit_deployment_lifecycle_notification(
+                "stopped",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+            )
+        elif new_status == "terminated":
+            emit_deployment_lifecycle_notification(
+                "terminated",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+            )
         return updated
 
     def _reconcile_timeout(self, provider: BaseGpuProvider, deployment_id: str) -> Tuple[Optional[str], bool]:
@@ -515,6 +546,14 @@ class GpuDeploymentService:
         try:
             updated = self._update_if_status(user_id, deployment_id, ("provisioning",), fields)
             if updated is not None:
+                is_timeout = bool((metadata_updates or {}).get("provision_timed_out"))
+                emit_deployment_lifecycle_notification(
+                    "timed_out" if is_timeout else "failed",
+                    user_id=user_id,
+                    deployment=updated,
+                    previous_status="provisioning",
+                    error_message=message,
+                )
                 return updated
             existing = self.repo.get(user_id, deployment_id)
             if existing is None:
@@ -614,7 +653,15 @@ class GpuDeploymentService:
                 },
             }
         try:
-            self._update_if_status(user_id, deployment_id, ("provisioning",), cleanup_fields)
+            saved = self._update_if_status(user_id, deployment_id, ("provisioning",), cleanup_fields)
+            if saved is not None:
+                emit_deployment_lifecycle_notification(
+                    "terminated" if released else "failed",
+                    user_id=user_id,
+                    deployment=saved,
+                    previous_status="provisioning",
+                    error_message=cleanup_fields.get("error_message"),
+                )
         except DeploymentStoreError as db_err:
             logger.error(
                 "Failed to record cleanup outcome for deployment %s (%s); row may remain in '%s' "
@@ -663,8 +710,15 @@ class GpuDeploymentService:
             return self._sync(row)
         return row
 
-    def _sync(self, row: Dict[str, Any], fallback_status: Optional[str] = None) -> Dict[str, Any]:
+    def _sync(
+        self,
+        row: Dict[str, Any],
+        fallback_status: Optional[str] = None,
+        *,
+        emit_notification: bool = True,
+    ) -> Dict[str, Any]:
         """Refresh status and connection details from the provider. Provider errors keep the stored state."""
+        prev_status = row.get("status")
         try:
             provider = self.registry.get(row["provider_id"])  # inside try: an unregistered provider keeps the stored row
             status = self._run(provider.get_instance_status(row["provider_instance_id"]), row["provider_id"])
@@ -686,7 +740,43 @@ class GpuDeploymentService:
                 fields["metadata"] = {**(row.get("metadata") or {}), "port_mappings": mappings}
             if status.error_message:
                 fields["error_message"] = status.error_message[:ERROR_MESSAGE_MAX]
+
+        new_status = fields.get("status")
+        if new_status and new_status != prev_status and prev_status is not None:
+            updated = self._update_if_status(row["user_id"], row["id"], (prev_status,), fields)
+            if updated is None:
+                return self.repo.get(row["user_id"], row["id"]) or row
+            if emit_notification:
+                self._emit_transition_notification(updated, prev_status=prev_status)
+            return updated
+
         return self.repo.update(row["user_id"], row["id"], fields) or {**row, **fields}
+
+    @staticmethod
+    def _emit_transition_notification(deployment: Dict[str, Any], *, prev_status: Optional[str]) -> None:
+        new_status = deployment.get("status")
+        if not new_status or new_status == prev_status:
+            return
+        meta = deployment.get("metadata") if isinstance(deployment.get("metadata"), dict) else {}
+        if new_status == "running":
+            event = "running"
+        elif new_status == "stopped":
+            event = "stopped"
+        elif new_status == "terminated":
+            event = "terminated"
+        elif new_status == "failed":
+            event = "timed_out" if meta.get("provision_timed_out") else "failed"
+        elif new_status == "provisioning":
+            event = "initiated"
+        else:
+            return
+        emit_deployment_lifecycle_notification(
+            event,
+            user_id=str(deployment.get("user_id") or ""),
+            deployment=deployment,
+            previous_status=prev_status,
+            error_message=deployment.get("error_message"),
+        )
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────────────────────────────
     def stop(self, user_id: str, deployment_id: str) -> Dict[str, Any]:
@@ -703,15 +793,30 @@ class GpuDeploymentService:
             raise DeploymentStateError(f"Only stopped deployments can be resumed (current: {row['status']}).")
         provider = self.registry.get(row["provider_id"])
         # Stamped before the provider call: the reconciler times out 'provisioning' from this, not created_at,
-        # so a resumed instance is never released as stuck.
-        meta = {**(row.get("metadata") or {}), "provisioning_started_at": _now()}
+        # so a resumed instance is never released as stuck. Increment lifecycle_seq so post-resume transitions
+        # carry a distinct outbox idempotency key.
+        existing_meta = dict(row.get("metadata") or {})
+        next_seq = int(existing_meta.get("lifecycle_seq") or 0) + 1
+        meta = {**existing_meta, "provisioning_started_at": _now(), "lifecycle_seq": next_seq}
         row = self.repo.update(user_id, deployment_id, {"metadata": meta}) or {**row, "metadata": meta}
         self._run(provider.resume_instance(row["provider_instance_id"]), provider.provider_id)
-        return self._sync(row, fallback_status="provisioning")
+        updated = self._sync(row, fallback_status="provisioning", emit_notification=False)
+        resumed_status = updated.get("status")
+        if resumed_status in ("provisioning", "running"):
+            emit_deployment_lifecycle_notification(
+                "resumed",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="stopped",
+            )
+        elif resumed_status and resumed_status != "stopped":
+            self._emit_transition_notification(updated, prev_status="stopped")
+        return updated
 
     def terminate(self, user_id: str, deployment_id: str) -> Dict[str, Any]:
         row = self._get_row(user_id, deployment_id)
-        if row["status"] == "terminated":
+        prev_status = row["status"]
+        if prev_status == "terminated":
             return row  # idempotent
         if row.get("provider_instance_id"):
             provider = self.registry.get(row["provider_id"])
@@ -720,4 +825,13 @@ class GpuDeploymentService:
             except ProviderInstanceNotFoundError:
                 pass  # already gone at the provider: record it as terminated
         fields = _status_fields("terminated", row)
-        return self.repo.update(user_id, deployment_id, fields) or {**row, **fields}
+        updated = self._update_if_status(user_id, deployment_id, (prev_status,), fields)
+        if updated is None:
+            return self.repo.get(user_id, deployment_id) or {**row, **fields}
+        emit_deployment_lifecycle_notification(
+            "terminated",
+            user_id=user_id,
+            deployment=updated,
+            previous_status=prev_status,
+        )
+        return updated

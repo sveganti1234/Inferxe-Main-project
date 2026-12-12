@@ -12,13 +12,195 @@ Guarantees:
 - Never leaks raw secrets or private tokens in notification content or logs.
 """
 
+import hashlib
+import hmac
 import json
 import logging
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger("inferxe.notifications.helper")
+
+_ROOT_DIR = str(Path(__file__).resolve().parents[2])
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+
+_INTERNAL_HTTP_TIMEOUT_SECONDS = 3.0
+
+
+def _resolve_internal_service_secret() -> str:
+    return (
+        os.environ.get("NOTIFICATIONS_INTERNAL_SECRET", "").strip()
+        or os.environ.get("ADMIN_SESSION_SECRET", "").strip()
+    )
+
+
+def _notifications_internal_url() -> str:
+    port = (os.environ.get("NOTIFICATIONS_PORT") or "8002").strip() or "8002"
+    return f"http://127.0.0.1:{port}/api/notifications/internal"
+
+
+def _send_via_internal_http_8002(
+    *,
+    user_id: str,
+    title: str,
+    message: str,
+    notification_type: str,
+    related_entity_id: Optional[str],
+    metadata: Dict[str, Any],
+    idempotency_key: Optional[str],
+) -> tuple[Optional[Dict[str, Any]], bool]:
+    """
+    Send a notification event from port 8001 to the authoritative notification service on port 8002
+    via HMAC-SHA256 authenticated POST /api/notifications/internal.
+    Returns (result_or_none, allow_postgres_fallback).
+    """
+    secret = _resolve_internal_service_secret()
+    if not secret:
+        return None, True
+
+    ts = str(int(time.time()))
+    sig = hmac.new(
+        secret.encode("utf-8"),
+        f"{ts}:inferxe-internal-notifications".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    payload = {
+        "user_id": user_id,
+        "title": title,
+        "message": message,
+        "notification_type": notification_type,
+        "related_entity_id": related_entity_id,
+        "metadata": metadata,
+        "idempotency_key": idempotency_key,
+    }
+    req = urllib.request.Request(
+        _notifications_internal_url(),
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-Internal-Timestamp": ts,
+            "X-Internal-Signature": sig,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_INTERNAL_HTTP_TIMEOUT_SECONDS) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw else {}
+            if parsed.get("duplicate"):
+                return {"duplicate": True, "idempotency_key": idempotency_key}, False
+            notif = parsed.get("notification")
+            return (notif if isinstance(notif, dict) else parsed), False
+    except urllib.error.HTTPError as http_err:
+        err_body = ""
+        try:
+            err_body = http_err.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        if 400 <= http_err.code < 500:
+            logger.error(
+                "Notification service (8002) rejected notification for user '%s' (type=%s, status=%s): %s",
+                user_id,
+                notification_type,
+                http_err.code,
+                err_body or http_err.reason,
+            )
+            return None, False
+        logger.warning(
+            "Notification service (8002) returned server error %s for user '%s' (type=%s); falling back to PostgreSQL.",
+            http_err.code,
+            user_id,
+            notification_type,
+        )
+        return None, True
+    except Exception as exc:
+        logger.warning(
+            "Notification service (8002) unreachable for user '%s' (type=%s, %s); falling back to PostgreSQL.",
+            user_id,
+            notification_type,
+            type(exc).__name__,
+        )
+        return None, True
+
+
+def _insert_via_postgres(
+    *,
+    user_id: str,
+    title: str,
+    message: str,
+    notification_type: str,
+    related_entity_id: Optional[str],
+    metadata: Dict[str, Any],
+    idempotency_key: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    from backend.notifications import db as notif_db
+    from backend.notifications.service import NotificationService
+
+    dsn = notif_db._resolve_notifications_dsn()
+    if not dsn or not dsn.startswith(("postgresql://", "postgres://")):
+        return None
+
+    with notif_db.DBConnection(autocommit=False) as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
+        if cur.fetchone() is None:
+            conn.rollback()
+            logger.error(
+                "Notification persistence aborted for user '%s' (type=%s, related_entity_id=%s): "
+                "no matching profile row in PostgreSQL profiles table (notifications_user_id_fkey).",
+                user_id,
+                notification_type,
+                related_entity_id,
+            )
+            return None
+
+        if idempotency_key:
+            _, is_dup = NotificationService.record_outbox_event(
+                event_type=notification_type,
+                payload={
+                    "user_id": user_id,
+                    "title": title,
+                    "related_entity_id": related_entity_id,
+                    **metadata,
+                },
+                idempotency_key=idempotency_key,
+                user_id=user_id,
+                cur=cur,
+            )
+            if is_dup:
+                conn.rollback()
+                return {"duplicate": True, "idempotency_key": idempotency_key}
+
+        notif_id = NotificationService._create_notification_internal(
+            cur,
+            user_id=user_id,
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            metadata=metadata,
+            related_entity_id=related_entity_id,
+        )
+        conn.commit()
+        return {
+            "id": str(notif_id),
+            "user_id": user_id,
+            "title": title,
+            "detail": message,
+            "message": message,
+            "notification_type": notification_type,
+            "is_read": False,
+            "related_entity_id": related_entity_id,
+            "metadata": metadata,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
 
 
 def insert_customer_notification_safe(
@@ -29,29 +211,75 @@ def insert_customer_notification_safe(
     notification_type: str = "SECURITY_KEY",
     related_entity_id: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Safely inserts a notification for an authenticated customer into Supabase.
-    Follows schema-adaptive fallback patterns:
-      1. Full record (id, user_id, title, detail, message, notification_type, is_read, related_entity_id, metadata, created_at)
-      2. Adaptive fallback without optional columns if schema variation occurs
-    Catches and suppresses all errors so the caller's primary operation never fails.
+    Safely inserts a notification for an authenticated customer via port 8002 internal HMAC API
+    (with PostgreSQL direct fallback when 8002 is unreachable, or Supabase client fallback only
+    when no PostgreSQL DSN is configured such as offline unit tests).
+    Never raises exceptions so core business transactions are not interrupted,
+    while logging explicit errors on FK or persistence failures.
     """
     clean_user_id = str(user_id or "").strip()
     if not clean_user_id:
         logger.warning("Skipping notification insertion: missing user_id.")
         return None
 
+    clean_metadata = metadata if isinstance(metadata, dict) else {}
+    clean_related = str(related_entity_id) if related_entity_id else None
+    clean_idem = str(idempotency_key).strip() if idempotency_key else None
+
+    use_http = (
+        os.environ.get("INFERXE_TEST_MODE") != "1"
+        or os.environ.get("INFERXE_NOTIFICATIONS_HTTP_IN_TESTS") == "1"
+    )
+    if use_http and _resolve_internal_service_secret():
+        http_result, allow_pg_fallback = _send_via_internal_http_8002(
+            user_id=clean_user_id,
+            title=str(title),
+            message=str(message),
+            notification_type=str(notification_type),
+            related_entity_id=clean_related,
+            metadata=clean_metadata,
+            idempotency_key=clean_idem,
+        )
+        if not allow_pg_fallback:
+            return http_result
+
+    try:
+        from backend.notifications import db as notif_db
+
+        dsn = notif_db._resolve_notifications_dsn()
+        if dsn and dsn.startswith(("postgresql://", "postgres://")):
+            return _insert_via_postgres(
+                user_id=clean_user_id,
+                title=str(title),
+                message=str(message),
+                notification_type=str(notification_type),
+                related_entity_id=clean_related,
+                metadata=clean_metadata,
+                idempotency_key=clean_idem,
+            )
+    except Exception as pg_err:
+        logger.error(
+            "Failed to insert customer notification into PostgreSQL for user '%s' (type=%s, pgcode=%s, %s): %s",
+            clean_user_id,
+            notification_type,
+            getattr(pg_err, "pgcode", None),
+            type(pg_err).__name__,
+            pg_err,
+        )
+        return None
+
     try:
         from backend.database.supabase_client import get_supabase_client
         client = get_supabase_client()
         if not client:
-            logger.info("Supabase client unavailable; customer notification was not inserted.")
+            logger.error("Notification client unavailable; customer notification for '%s' (%s) was not inserted.", clean_user_id, notification_type)
             return None
 
         notif_id = str(uuid.uuid4())
         now_utc = datetime.now(timezone.utc).isoformat()
-        clean_metadata = metadata if isinstance(metadata, dict) else {}
 
         # Primary payload matching live Supabase notifications schema
         payload = {
@@ -98,9 +326,115 @@ def insert_customer_notification_safe(
                 return minimal_payload
 
     except Exception as err:
-        logger.warning(
-            "Failed to insert customer notification safe (%s): %s",
+        logger.error(
+            "Failed to insert customer notification for user '%s' (type=%s, %s): %s",
+            clean_user_id,
+            notification_type,
             type(err).__name__,
             str(err),
+        )
+        return None
+
+
+_LIFECYCLE_TEMPLATES = {
+    "initiated": ("GPU Deployment Initiated", "GPU_DEPLOYMENT"),
+    "running": ("GPU Deployment Running", "GPU_DEPLOYMENT"),
+    "failed": ("GPU Deployment Failed", "GPU_DEPLOYMENT_FAILED"),
+    "timed_out": ("GPU Deployment Timed Out", "GPU_DEPLOYMENT_FAILED"),
+    "stopped": ("GPU Deployment Stopped", "GPU_DEPLOYMENT"),
+    "resumed": ("GPU Deployment Resumed", "GPU_DEPLOYMENT"),
+    "terminated": ("GPU Deployment Terminated", "GPU_DEPLOYMENT"),
+}
+
+
+def emit_deployment_lifecycle_notification(
+    event: str,
+    *,
+    user_id: str,
+    deployment: Dict[str, Any],
+    previous_status: Optional[str] = None,
+    error_message: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Build and safely dispatch a customer GPU deployment lifecycle notification to port 8002 / PostgreSQL.
+    Never raises exceptions so GPU deployment operations cannot be interrupted by notification failures.
+    """
+    try:
+        dep_id = str(deployment.get("id") or "").strip()
+        clean_uid = str(user_id or deployment.get("user_id") or "").strip()
+        if not dep_id or not clean_uid:
+            logger.warning("Skipping GPU deployment notification (%s): missing deployment_id or user_id.", event)
+            return None
+
+        title, notif_type = _LIFECYCLE_TEMPLATES.get(
+            event,
+            (f"GPU Deployment {event.replace('_', ' ').title()}", "GPU_DEPLOYMENT"),
+        )
+        dep_name = str(deployment.get("name") or f"deployment-{dep_id[:8]}").strip()
+        gpu_model = str(deployment.get("gpu_model") or "GPU").strip()
+        region = str(deployment.get("region") or "").strip()
+        provider_id = str(deployment.get("provider_id") or "").strip()
+        status_val = str(deployment.get("status") or "").strip()
+        reason = str(error_message or deployment.get("error_message") or "").strip()
+        meta = deployment.get("metadata") if isinstance(deployment.get("metadata"), dict) else {}
+        cycle = int(meta.get("lifecycle_seq") or 0)
+
+        where = f" in {region}" if region else ""
+        if event == "initiated":
+            message = f'Deployment "{dep_name}" ({gpu_model}{where}) has been initiated and is provisioning.'
+        elif event == "running":
+            message = f'Deployment "{dep_name}" ({gpu_model}{where}) is now running and ready.'
+        elif event == "failed":
+            detail = f" Reason: {reason}" if reason else ""
+            message = f'Deployment "{dep_name}" ({gpu_model}{where}) failed.{detail}'
+        elif event == "timed_out":
+            detail = f" {reason}" if reason else " Provisioning exceeded the allowed timeout."
+            message = f'Deployment "{dep_name}" ({gpu_model}{where}) timed out.{detail}'
+        elif event == "stopped":
+            message = f'Deployment "{dep_name}" ({gpu_model}{where}) has been stopped.'
+        elif event == "resumed":
+            message = f'Deployment "{dep_name}" ({gpu_model}{where}) is resuming (status: {status_val or "provisioning"}).'
+        elif event == "terminated":
+            message = f'Deployment "{dep_name}" ({gpu_model}{where}) has been terminated and resources released.'
+        else:
+            message = f'Deployment "{dep_name}" ({gpu_model}{where}) transitioned to {status_val or event}.'
+
+        resolved_idem = idempotency_key or (
+            f"gpu_dep:{dep_id}:terminated"
+            if event == "terminated"
+            else f"gpu_dep:{dep_id}:{cycle}:{event}"
+        )
+
+        payload_meta: Dict[str, Any] = {
+            "deployment_id": dep_id,
+            "deployment_name": dep_name,
+            "customer_id": clean_uid,
+            "lifecycle_event": event,
+            "status": status_val,
+            "previous_status": previous_status,
+            "gpu_model": gpu_model,
+            "region": region or None,
+            "provider_id": provider_id or None,
+            "lifecycle_seq": cycle,
+        }
+        if reason:
+            payload_meta["error_message"] = reason[:500]
+
+        return insert_customer_notification_safe(
+            user_id=clean_uid,
+            title=title,
+            message=message,
+            notification_type=notif_type,
+            related_entity_id=dep_id,
+            metadata=payload_meta,
+            idempotency_key=resolved_idem,
+        )
+    except Exception as exc:  # noqa: BLE001 - never fail deployment operations
+        logger.error(
+            "Unexpected error preparing deployment lifecycle notification (%s) for deployment '%s': %s",
+            event,
+            deployment.get("id") if isinstance(deployment, dict) else None,
+            exc,
         )
         return None

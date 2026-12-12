@@ -219,7 +219,7 @@ export function CustomerShell() {
           </main>
         </div>
       </div>
-      <CustomerToastViewport userId={profile?.email ?? workspace?.profile?.user_id ?? null} />
+      <CustomerToastViewport userId={workspace?.profile?.user_id ?? null} />
     </div>
     </MotionConfig>
     </ConsoleSignalsContext.Provider>
