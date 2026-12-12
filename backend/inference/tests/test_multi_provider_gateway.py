@@ -209,6 +209,15 @@ def test_free_model_costs_zero():
     assert price_usage("openrouter/nvidia/nemotron-3.5-lightning:free", 10_000, 10_000)["customer_cost"] == 0.0
 
 
+def test_openrouter_free_pool_is_priced_at_zero():
+    free = [m for m in llm_router.model_prices() if m.startswith("openrouter/") and m.endswith(":free")]
+    assert len(free) >= 9, "expected the OpenRouter free pool in the built-in table"
+    for model_id in free:
+        assert llm_router.is_free_model(model_id)
+        bill = price_usage(model_id, 10_000, 10_000)
+        assert bill["priced"] is True and bill["customer_cost"] == 0.0 and bill["commission"] == 0.0
+
+
 # --- unified inference service --------------------------------------------------------------------------
 
 @pytest.fixture

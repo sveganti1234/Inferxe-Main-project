@@ -20,6 +20,10 @@ export interface GatewayModel {
   id: string
   provider: string
   enabled: boolean
+  /** What the model is built for (`llm_router.TAGS`): 'code', 'reasoning', 'vision', 'audio', 'fast'. */
+  tags: string[]
+  /** The provider serves it at no charge: shared, rate-limited capacity meant for development and testing. */
+  free: boolean
   /** Customer price including commission, per 1M tokens, in `currency`. */
   inputPer1m: number
   outputPer1m: number
@@ -132,6 +136,8 @@ export async function fetchChatAvailability(signal?: AbortSignal): Promise<ChatA
       id: m.id as string,
       provider: String(m.provider ?? ''),
       enabled: m.enabled === true,
+      tags: Array.isArray(m.tags) ? m.tags.filter((t): t is string => typeof t === 'string') : [],
+      free: m.free === true,
       inputPer1m: num(m.input_inr_per_1m),
       outputPer1m: num(m.output_inr_per_1m),
     }))
@@ -182,6 +188,8 @@ export async function fetchEndpoints(signal?: AbortSignal): Promise<Endpoint[]> 
         id: m.id as string,
         provider: String(m.owned_by ?? ''),
         enabled: m.enabled === true,
+        tags: Array.isArray(m.tags) ? m.tags.filter((t): t is string => typeof t === 'string') : [],
+        free: m.free === true,
         inputPer1m: num(m.input_inr_per_1m),
         outputPer1m: num(m.output_inr_per_1m),
         model: m.model as string,
@@ -278,4 +286,47 @@ export function formatPrice(amount: number, currency = 'INR'): string {
 /** "openai/gpt-oss-20b" from "groq/openai/gpt-oss-20b": the id without its provider prefix. */
 export function modelName(m: Pick<GatewayModel, 'id' | 'provider'>): string {
   return m.id.startsWith(`${m.provider}/`) ? m.id.slice(m.provider.length + 1) : m.id
+}
+
+/**
+ * The tasks the picker offers, in the order it shows them, each naming the capability tag the gateway serves it with.
+ * A task with no model is dropped, so this list may name a tag nothing carries yet (research has no model at all).
+ */
+export const SPECIALITIES: { tag: string; label: string; blurb: string }[] = [
+  { tag: 'code', label: 'Writing code', blurb: 'Built for coding and multi-step tool use' },
+  { tag: 'reasoning', label: 'Complex reasoning', blurb: 'Thinks step by step before answering' },
+  { tag: 'vision', label: 'Documents & images', blurb: 'Reads screenshots, scans and diagrams' },
+  { tag: 'audio', label: 'Audio & video', blurb: 'Takes sound and video as input' },
+  { tag: 'fast', label: 'Fast & cheap', blurb: 'Lowest latency, for high-volume work' },
+]
+
+export interface SpecialityGroup {
+  tag: string
+  label: string
+  blurb: string
+  /** Best first; the first entry is the one the picker marks "Recommended". */
+  models: GatewayModel[]
+}
+
+/**
+ * Models grouped by what they are built for, best first within each task.
+ *
+ * "Best" is price, paid before free -- we have no quality scores of our own, and a free endpoint is shared,
+ * rate-limited capacity, so it is offered but never recommended over a paid one. A model built for several tasks
+ * appears under each. Models with no tag are not a task of their own: they stay reachable by search and "Auto".
+ */
+export function groupBySpeciality(models: GatewayModel[]): SpecialityGroup[] {
+  const rank = (m: GatewayModel) => [m.free ? 1 : 0, m.inputPer1m + m.outputPer1m, m.id] as const
+  return SPECIALITIES.map(({ tag, label, blurb }) => ({
+    tag,
+    label,
+    blurb,
+    models: models
+      .filter((m) => m.enabled && m.tags.includes(tag))
+      .sort((a, b) => {
+        const [af, ap, ai] = rank(a)
+        const [bf, bp, bi] = rank(b)
+        return af - bf || ap - bp || ai.localeCompare(bi)
+      }),
+  })).filter((g) => g.models.length > 0)
 }

@@ -170,6 +170,73 @@ describe('LLM portal Playground', () => {
     }
   })
 
+  it('groups the picker by speciality, recommends paid over free, and flattens while searching', async () => {
+    mockFetch.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/models')) return jsonResponse(200, ROUTED)
+      return jsonResponse(200, {
+        default_model: 'nvidia/nemotron',
+        currency: 'INR',
+        models: [
+          // Only a free model is built for code; reasoning has a free and two paid ones.
+          { id: 'openrouter/recursive/flint-v1.1:free', provider: 'openrouter', enabled: true, tags: ['code', 'reasoning'], free: true, input_inr_per_1m: 0, output_inr_per_1m: 0 },
+          { id: 'groq/openai/gpt-oss-120b', provider: 'groq', enabled: true, tags: ['reasoning'], free: false, input_inr_per_1m: 33, output_inr_per_1m: 71 },
+          { id: 'openrouter/openai/gpt-oss-20b', provider: 'openrouter', enabled: true, tags: ['reasoning'], free: false, input_inr_per_1m: 3, output_inr_per_1m: 13 },
+          { id: 'openrouter/openai/gpt-oss-120b', provider: 'openrouter', enabled: true, tags: ['reasoning'], free: false, input_inr_per_1m: 40, output_inr_per_1m: 80 },
+          { id: 'nvidia/nemotron', provider: 'nvidia', enabled: true, tags: [], free: false, input_inr_per_1m: 0, output_inr_per_1m: 0 },
+          { id: 'cerebras/off', provider: 'cerebras', enabled: false, tags: ['reasoning'], free: false, input_inr_per_1m: 1, output_inr_per_1m: 1 },
+        ],
+      })
+    })
+    await render()
+    await openPicker()
+    const picker = document.body.querySelector('.model-picker')!
+
+    const titles = [...picker.querySelectorAll('.model-picker__group-title')].map((el) => el.textContent ?? '')
+    expect(titles[0]).toContain('Writing code')
+    expect(titles[1]).toContain('Complex reasoning')
+    expect(titles.at(-1)).toContain('Other models')
+    expect(titles.some((t) => t.includes('Documents'))).toBe(false) // no vision model -> no empty group
+
+    const group = (name: string) =>
+      [...picker.querySelectorAll('.model-picker__group')].find((s) => s.querySelector('.model-picker__group-title')?.textContent?.includes(name))!
+    const rowText = (name: string) => [...group(name).querySelectorAll('.model-picker__row')].map((b) => b.textContent ?? '')
+
+    // Cheapest paid is recommended; the free model is offered but marked, never recommended.
+    const reasoning = rowText('Complex reasoning')
+    expect(reasoning[0]).toContain('openai/gpt-oss-20b')
+    expect(reasoning[0]).toContain('Recommended')
+    // Two providers serve gpt-oss-120b here, so those rows name the provider; the unique one does not.
+    expect(reasoning.filter((r) => r.includes('gpt-oss-120b'))).toEqual([
+      expect.stringContaining('· groq'),
+      expect.stringContaining('· openrouter'),
+    ])
+    expect(reasoning[0]).not.toContain('·')
+    expect(reasoning.at(-1)).toContain('flint-v1.1')
+    expect(reasoning.at(-1)).toContain('Free')
+    expect(reasoning.some((r) => r.includes('off'))).toBe(false) // disabled models stay out
+
+    // The only code model is free, so it is still the recommendation: the task is not left empty.
+    expect(rowText('Writing code')).toEqual([expect.stringContaining('Recommended')])
+    expect(rowText('Writing code')[0]).toContain('flint-v1.1')
+
+    // A model built for two tasks appears under both, and an untagged one only under "Other models".
+    expect(rowText('Other models')).toEqual([expect.stringContaining('nemotron')])
+
+    const search = picker.querySelector<HTMLInputElement>('.model-picker__search input')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(search, 'gpt-oss')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(picker.querySelectorAll('.model-picker__group-title')).toHaveLength(0)
+    expect([...picker.querySelectorAll('.model-picker__name')].map((el) => el.textContent)).toEqual([
+      'openai/gpt-oss-120b · groq',
+      'openai/gpt-oss-20b',
+      'openai/gpt-oss-120b · openrouter',
+    ])
+  })
+
   it('sends the pinned model when launched from catalog and clears error on retry', async () => {
     let fail = true
     const bodies = gateway(() =>

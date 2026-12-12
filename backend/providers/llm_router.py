@@ -336,6 +336,16 @@ DEFAULT_MODEL_PRICES_USD: Dict[str, Tuple[float, float]] = {
     "openrouter/meta-llama/llama-3.1-8b-instruct": (0.05, 0.08),
     "openrouter/meta-llama/llama-3.1-70b-instruct": (0.72, 0.72),
     "openrouter/mistralai/mistral-small-24b-instruct-2501": (0.05, 0.08),
+    # OpenRouter free pool, smoke-tested 2026-12-11 (usage.cost == 0). Development and testing only: shared capacity
+    # that answers 429 when saturated, so they are excluded from "auto" (see route_candidates) and earn no commission.
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": (0.0, 0.0),
+    "openrouter/nvidia/nemotron-3.5-super-vl:free": (0.0, 0.0),
+    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": (0.0, 0.0),
+    "openrouter/meta/muse-ember-1.1:free": (0.0, 0.0),
+    "openrouter/recursive/flint-v1.1:free": (0.0, 0.0),
+    "openrouter/google/gemma-4-31b-it:free": (0.0, 0.0),
+    "openrouter/google/gemma-4-26b-a4b-it:free": (0.0, 0.0),
+    "openrouter/liquid/lfm-3-1.7b:free": (0.0, 0.0),
 }
 DEFAULT_USD_INR_RATE = 92.55  # mid-market 2026-12-08; providers bill USD, so a stale low rate eats the margin
 DEFAULT_COMMISSION_PCT = 15.0  # agreed range is 5-15% per model; per-model rates go in LLM_MODEL_PRICES_JSON
@@ -359,6 +369,34 @@ def _non_negative_float(name: str, default: float) -> float:
 DEFAULT_MODEL_ALIASES: Dict[str, str] = {
     "cerebras/gpt-oss-120b": "openai/gpt-oss-120b",
     "cerebras/llama3.1-8b": "meta-llama/llama-3.1-8b-instruct",
+}
+
+# What an endpoint is built for, so a caller can ask for a capability ("code") instead of naming a model. A tag is
+# routable like a canonical model name: route_candidates("code") returns every enabled endpoint tagged `code`.
+# shortcut: tags come from vendor model cards and provider capability flags, not from our own evals, so they say
+# "built for this", not "best at this"; re-tag from backend/ml/run_evaluation.py once we score these ourselves.
+# Keep the vocabulary small -- an untagged endpoint is simply a general one, reached by name or by "auto".
+TAGS = ("code", "reasoning", "vision", "audio", "fast")
+DEFAULT_MODEL_TAGS: Dict[str, Tuple[str, ...]] = {
+    # Free pool (development and testing; see DEFAULT_MODEL_PRICES_USD).
+    "openrouter/recursive/flint-v1.1:free": ("code", "reasoning"),
+    "openrouter/meta/muse-ember-1.1:free": ("code", "vision", "audio"),
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": ("reasoning",),
+    "openrouter/nvidia/nemotron-3.5-super-vl:free": ("vision", "reasoning"),
+    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": ("audio", "vision", "reasoning"),
+    "openrouter/nvidia/nemotron-3.5-lightning:free": ("fast", "reasoning"),
+    "openrouter/google/gemma-4-31b-it:free": ("vision",),
+    "openrouter/google/gemma-4-26b-a4b-it:free": ("vision", "fast"),
+    "openrouter/liquid/lfm-3-1.7b:free": ("fast",),
+    # Paid endpoints. Without these a capability request would only ever reach free, uncommissioned capacity.
+    "groq/openai/gpt-oss-120b": ("reasoning", "fast"),
+    "groq/openai/gpt-oss-20b": ("reasoning", "fast"),
+    "openrouter/openai/gpt-oss-20b": ("reasoning",),
+    "gemini/gemini-3.5-flash": ("vision", "reasoning"),
+    "gemini/gemini-3.5-flash-lite": ("vision", "fast"),
+    "cerebras/gpt-oss-120b": ("reasoning", "fast"),
+    "cerebras/llama3.1-8b": ("fast",),
+    "openrouter/meta-llama/llama-3.1-8b-instruct": ("fast",),
 }
 
 # The catalogue table (llm_model_endpoints, migration 020) is read through a loader the inference service installs;
@@ -388,10 +426,11 @@ def _catalog_rows() -> List[Dict[str, Any]]:
     return _catalog_cache["rows"]
 
 
-def _db_catalog() -> Tuple[Dict[str, Optional[Tuple[float, ...]]], Dict[str, str]]:
-    """(id -> price tuple, or None for a disabled row; id -> canonical model) from the catalogue table."""
+def _db_catalog() -> Tuple[Dict[str, Optional[Tuple[float, ...]]], Dict[str, str], Dict[str, Tuple[str, ...]]]:
+    """(id -> price tuple, or None for a disabled row; id -> canonical model; id -> tags) from the catalogue table."""
     prices: Dict[str, Optional[Tuple[float, ...]]] = {}
     aliases: Dict[str, str] = {}
+    tags: Dict[str, Tuple[str, ...]] = {}
     for row in _catalog_rows():
         try:
             model_id = str(row["id"]).strip()
@@ -406,9 +445,16 @@ def _db_catalog() -> Tuple[Dict[str, Optional[Tuple[float, ...]]], Dict[str, str
             prices[model_id] = tuple(values)
             if row.get("model"):
                 aliases[model_id] = str(row["model"]).strip()
+            if row.get("tags") is not None:  # an empty array clears the built-in tags for this endpoint
+                tags[model_id] = tuple(str(t).strip() for t in row["tags"] if str(t).strip())
         except (KeyError, TypeError, ValueError):
             logger.error("Skipping an invalid llm_model_endpoints row.")
-    return prices, aliases
+    return prices, aliases, tags
+
+
+def model_tags() -> Dict[str, Tuple[str, ...]]:
+    """Endpoint id -> capability tags: the built-in table, then the catalogue table's `tags` column."""
+    return {**DEFAULT_MODEL_TAGS, **_db_catalog()[2]}
 
 
 def canonical_model(model_id: str) -> str:
@@ -454,9 +500,11 @@ def resolve_gateway_model(model_id: Optional[str]) -> Optional[Tuple[BaseLlmChat
 
 
 def gateway_catalog() -> List[Dict[str, Any]]:
-    """Every priced gateway model with its provider and whether that provider's key is configured."""
+    """Every priced gateway model with its provider, capability tags, and whether that provider's key is configured."""
+    tags = model_tags()
     return [
-        {"id": model_id, "provider": model_id.partition("/")[0], "enabled": _DEFAULT_ADAPTERS[model_id.partition("/")[0]].is_available()}
+        {"id": model_id, "provider": model_id.partition("/")[0], "enabled": _DEFAULT_ADAPTERS[model_id.partition("/")[0]].is_available(),
+         "tags": list(tags.get(model_id, ())), "free": is_free_model(model_id)}
         for model_id in sorted(model_prices())
         if model_id.partition("/")[0] in GATEWAY_PROVIDERS
     ]
@@ -483,21 +531,36 @@ ROUTES = ("cheapest", "fastest")
 AUTO_MODEL = "auto"
 
 
+def is_free_model(model_id: str) -> bool:
+    """True for an endpoint the provider serves at no charge (development and testing only)."""
+    entry = model_prices().get((model_id or "").strip())
+    return entry is not None and entry[0] == 0 and entry[1] == 0
+
+
 def route_candidates(model: str, route: str = "cheapest", latency_ms: Optional[Dict[str, float]] = None) -> List[str]:
     """Gateway ids that may answer `model`, best first.
 
     "<provider>/<model>" pins that provider. A canonical model ("openai/gpt-oss-20b") may go to any enabled provider
-    serving it, and "auto" to any enabled model; these are ordered by customer price ("cheapest") or by recent median
-    latency ("fastest", unmeasured endpoints last), and the rest are the fallbacks.
+    serving it, a tag ("code", see TAGS) to any enabled endpoint built for that, and "auto" to any enabled *paid*
+    model; these are ordered by customer price ("cheapest") or by recent median latency ("fastest", unmeasured
+    endpoints last), and the rest are the fallbacks.
+
+    Free endpoints always sort first on price and earn no commission, so "auto" and tags skip them: reach one by its
+    id or by its canonical name. Drop the `not is_free_model(m)` below to put them back in the routed pools.
+
+    A model name always wins over a tag, so naming an endpoint `code` could never hijack a request for a model.
     """
     model = (model or "").strip()
     prices = model_prices()
     if resolve_gateway_model(model) is not None:
         return [model]
+    tags = model_tags()
+    by_name = [m for m in prices if canonical_model(m) == model]
     ids = [
         m for m in prices
         if m.partition("/")[0] in GATEWAY_PROVIDERS
-        and (model == AUTO_MODEL or canonical_model(m) == model)
+        and (canonical_model(m) == model
+             or (not by_name and not is_free_model(m) and (model == AUTO_MODEL or model in tags.get(m, ()))))
         and _DEFAULT_ADAPTERS[m.partition("/")[0]].is_available()
     ]
 
