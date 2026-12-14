@@ -11,7 +11,7 @@
  */
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { ArrowRight, Calculator, CircleDollarSign, Cpu, KeyRound, Plus, RefreshCw, Rocket, Server, ShoppingBag, Sparkles, Wallet, X, Zap } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, BrainCircuit, CircleDollarSign, Cpu, KeyRound, Plus, RefreshCw, Rocket, Server, ShoppingBag, Sparkles, Wallet, X, Zap } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { announceNotificationsChanged, fetchWalletBalance, markNotificationRead } from '../data/serviceClients'
@@ -51,7 +51,8 @@ const isLowWallet = (level: string | null) => !!level && level.toUpperCase() !==
 
 const QUICK_ACTIONS = [
   { to: '/dashboard/app/gpus', icon: <Cpu size={18} />, label: 'GPU marketplace', hint: 'Browse listed capacity' },
-  { to: '/llm/models', icon: <Calculator size={18} />, label: 'LLM catalog', hint: 'Weights, KV cache and fit' },
+  // another portal on the same account: no second sign-in, but the card says it leaves the GPU console
+  { to: '/llm/models', icon: <BrainCircuit size={18} />, label: 'LLM portal', hint: 'Models, prices and Playground', portal: true },
   { to: '/dashboard/app/api-keys', icon: <KeyRound size={18} />, label: 'API keys', hint: 'Authenticate your requests' },
   { to: '/dashboard/app/billing', icon: <Wallet size={18} />, label: 'Billing & wallet', hint: 'Balance and transactions' },
 ] as const
@@ -334,13 +335,18 @@ export default function OverviewPage() {
       {/* ── Quick actions ── */}
       <div className="cx-grid cx-grid--4 cx-section">
         {QUICK_ACTIONS.map((a) => (
-          <Link key={a.to} className="cx-plan" to={a.to}>
+          <Link
+            key={a.to}
+            className="cx-plan"
+            to={a.to}
+            title={'portal' in a ? 'Opens the LLM portal, signed in with this account' : undefined}
+          >
             <span className="cx-plan__icon" aria-hidden="true">{a.icon}</span>
             <span className="cx-plan__text">
               <strong>{a.label}</strong>
               <small>{a.hint}</small>
             </span>
-            <ArrowRight size={16} aria-hidden="true" />
+            {'portal' in a ? <ArrowUpRight size={16} aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}
           </Link>
         ))}
       </div>

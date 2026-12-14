@@ -304,7 +304,7 @@ describe('Notifications', () => {
     handlers['DELETE /api/notifications/b'] = () => jsonResponse(200, { deleted: true, id: 'b' })
     await render('/dashboard/app/notifications')
     await click(byText('button', /Mark all as read/))
-    expect(calls()).toContain('PATCH /api/notifications/read-all')
+    expect(calls().some((c) => c.startsWith('PATCH /api/notifications/read-all'))).toBe(true)
     expect(text()).toContain('1 notification marked as read.')
     await click(document.querySelector('[aria-label="Delete “Title b”"]'))
     expect(text()).toContain('Delete this notification?')
@@ -343,21 +343,40 @@ describe('Notifications', () => {
 
 /* ───────────────────────── Settings ───────────────────────── */
 describe('Settings', () => {
-  it('shows the real organization details and never renders internal identifiers', async () => {
+  it('opens Account Settings by default and switches cleanly to Workspace Settings', async () => {
     await render('/dashboard/app/settings')
+    expect(document.querySelector('#cx-settings-tab-account')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector<HTMLInputElement>('input[autocomplete="name"]')?.value).toBe('Ada Lovelace')
+    expect(document.querySelector('#cx-monthly-limit')).toBeNull()
+
+    await click(document.querySelector('#cx-settings-tab-workspace')!)
+    expect(document.querySelector('#cx-settings-tab-workspace')?.getAttribute('aria-selected')).toBe('true')
     expect(text()).toContain('Acme Research')
     expect(text()).toContain('Active')
     expect(text()).toContain('Default limits')
+    expect(document.querySelector('input[autocomplete="name"]')).toBeNull()
+    expect(document.querySelector('input[type="password"]')).toBeNull()
+
     const html = document.body.innerHTML
     for (const secret of ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', 'org-internal-id-123', 'acme-slug-internal', 'billing-secret@acme.test']) {
       expect(html).not.toContain(secret)
     }
   })
 
-  it('does not repeat the personal profile or password forms (they live on the Profile page)', async () => {
-    await render('/dashboard/app/settings')
-    expect(document.querySelector('input[autocomplete="name"]')).toBeNull()
-    expect(document.querySelector('input[type="password"]')).toBeNull()
+  it('redirects old profile, workspace and quotas routes into the unified Settings tabs', async () => {
+    await render('/dashboard/app/profile')
+    expect(document.querySelector('#cx-settings-tab-account')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector<HTMLInputElement>('input[autocomplete="name"]')?.value).toBe('Ada Lovelace')
+
+    act(() => root!.unmount()); root = null; document.body.replaceChildren()
+    await render('/dashboard/app/workspace')
+    expect(document.querySelector('#cx-settings-tab-workspace')?.getAttribute('aria-selected')).toBe('true')
+    expect(text()).toContain('Acme Research')
+
+    act(() => root!.unmount()); root = null; document.body.replaceChildren()
+    await render('/dashboard/app/quotas')
+    expect(document.querySelector('#cx-settings-tab-workspace')?.getAttribute('aria-selected')).toBe('true')
+    expect(text()).toContain('Workspace Preferences')
   })
 })
 
@@ -375,7 +394,7 @@ describe('Profile', () => {
   it('updates the display name through PATCH /api/customer/profile', async () => {
     const bodies: unknown[] = []
     handlers['PATCH /api/customer/profile'] = (_u, init) => { bodies.push(JSON.parse(String(init.body))); return jsonResponse(200, { ok: true, profile: { full_name: 'Ada King' } }) }
-    await render('/dashboard/app/profile')
+    await render('/dashboard/app/settings?section=account')
     const workspaceLoadsBefore = calls().filter((c) => c === 'GET /api/customer/workspace').length
     await type(document.querySelector<HTMLInputElement>('input[autocomplete="name"]')!, '  Ada King ')
     await click(byText('button', /Save Profile Changes/))
@@ -387,14 +406,14 @@ describe('Profile', () => {
 
   it('surfaces profile update errors', async () => {
     handlers['PATCH /api/customer/profile'] = () => jsonResponse(400, { ok: false, error: 'Full name must be between 1 and 150 characters.' })
-    await render('/dashboard/app/profile')
+    await render('/dashboard/app/settings?section=account')
     await type(document.querySelector<HTMLInputElement>('input[autocomplete="name"]')!, 'New Name')
     await click(byText('button', /Save Profile Changes/))
     expect(text()).toContain('Full name must be between 1 and 150 characters.')
   })
 
   it('changes the password through the existing Cognito utility', async () => {
-    await render('/dashboard/app/profile')
+    await render('/dashboard/app/settings?section=account')
     const [current, next, confirm] = [...document.querySelectorAll<HTMLInputElement>('input[type="password"]')]
     await type(current, 'OldPass#123')
     await type(next, 'NewPass#4567')
@@ -426,14 +445,14 @@ describe('session isolation', () => {
     const wsA = populatedWorkspace()
     wsA.profile.full_name = 'Alice Alpha'
     handlers['GET /api/customer/workspace'] = () => jsonResponse(200, workspaceEnvelope(wsA))
-    await render('/dashboard/app/settings')
+    await render('/dashboard/app/settings?section=workspace')
     expect(text()).toContain('Acme Research')
     act(() => root!.unmount()); root = null; document.body.replaceChildren()
 
     const wsB = emptyWorkspace()
     wsB.profile.full_name = 'Bob Bravo'
     handlers['GET /api/customer/workspace'] = () => jsonResponse(200, workspaceEnvelope(wsB))
-    await render('/dashboard/app/settings')
+    await render('/dashboard/app/settings?section=workspace')
     expect(text()).toContain('Bob Bravo')
     expect(document.body.innerHTML).not.toMatch(/Alice Alpha|Acme Research/)
     const stored = [localStorage, sessionStorage].flatMap((s) => Array.from({ length: s.length }, (_, i) => `${s.key(i)}=${s.getItem(s.key(i)!)}`)).join('\n')

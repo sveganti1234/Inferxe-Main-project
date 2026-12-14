@@ -4,8 +4,9 @@
  * - inference service availability (8001 public health endpoint)
  * Failures leave the signal unknown (null) — the shell never shows a guessed value.
  */
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { fetchInferenceHealth, fetchUnreadNotificationCount } from '../data/serviceClients'
+import type { NotificationPortal } from '../data/types'
 import { useAsyncResource } from '../data/useAsyncResource'
 
 export interface ConsoleSignals {
@@ -15,12 +16,16 @@ export interface ConsoleSignals {
   inferenceChecked: boolean
 }
 
-export function useConsoleSignals(): ConsoleSignals {
-  const unread = useAsyncResource(fetchUnreadNotificationCount)
+export function useConsoleSignals(portal?: NotificationPortal): ConsoleSignals {
+  const loadUnread = useCallback((signal: AbortSignal) => fetchUnreadNotificationCount(signal, portal), [portal])
+  const unread = useAsyncResource(loadUnread)
   const health = useAsyncResource(fetchInferenceHealth)
   const [syncedUnread, setSyncedUnread] = useState<number | null>(null)
 
   const refreshUnread = unread.refresh
+  useEffect(() => {
+    refreshUnread()
+  }, [portal, refreshUnread])
   useEffect(() => {
     if (unread.state.status === 'ready') {
       setSyncedUnread(null)
@@ -30,7 +35,8 @@ export function useConsoleSignals(): ConsoleSignals {
   useEffect(() => {
     const onFocus = () => refreshUnread()
     const onSynced = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ unreadCount?: unknown; hasNew?: boolean }>).detail
+      const detail = (evt as CustomEvent<{ unreadCount?: unknown; hasNew?: boolean; portal?: NotificationPortal }>).detail
+      if (detail?.portal && portal && detail.portal !== portal) return
       if (typeof detail?.unreadCount === 'number' && Number.isFinite(detail.unreadCount)) {
         setSyncedUnread(detail.unreadCount)
       }

@@ -61,3 +61,8 @@ export function useCustomerWorkspace(): WorkspaceContextValue {
   if (!ctx) throw new Error('useCustomerWorkspace must be used inside <WorkspaceProvider>.')
   return ctx
 }
+
+/** Optional workspace accessor for portals (e.g. LLM portal) reusing customer views without WorkspaceProvider. */
+export function useOptionalCustomerWorkspace(): WorkspaceContextValue | null {
+  return useContext(WorkspaceContext)
+}

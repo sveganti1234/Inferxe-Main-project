@@ -218,15 +218,42 @@ describe('Shell controls', () => {
       { label: 'General', items: ['Overview'] },
       { label: 'Compute & AI', items: ['GPU Marketplace', 'Deployments', 'Wishlist', 'Workspace storage'] },
       { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
-      { label: 'Developer & Support', items: ['API Keys', 'SSH Keys & Notebooks', 'Notifications', 'Chatbot & Help'] },
-      { label: 'Settings', items: ['Profile & Settings', 'Workspace Settings'] },
+      { label: 'Development', items: ['API Keys', 'SSH Keys & Notebooks'] },
+      { label: 'Settings & Support', items: ['Settings', 'Chatbot & Help'] },
     ])
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/profile"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/notifications"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/settings"]')).not.toBeNull()
+    expect(document.querySelector('a.cx-iconbtn[href="/dashboard/app/notifications"]')).not.toBeNull()
+    expect([...document.querySelectorAll('.cx-nav__text')].filter((n) => n.textContent === 'Chatbot & Help')).toHaveLength(1)
   })
 
-  it('SSH Keys & Notebooks lives under Developer & Support, with one SSH entry in the sidebar', async () => {
+  it('Chatbot & Help opens under Settings & Support with active highlight and breadcrumbs', async () => {
+    await render('/dashboard/app/help')
+    const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
+    expect(crumbs).toEqual(['Settings & Support', 'Chatbot & Help'])
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/help"]')?.getAttribute('aria-current')).toBe('page')
+  })
+
+  it('Settings route shows Settings & Support breadcrumb and active link', async () => {
+    await render('/dashboard/app/settings')
+    const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
+    expect(crumbs).toEqual(['Settings & Support', 'Settings'])
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/settings"]')?.getAttribute('aria-current')).toBe('page')
+  })
+
+  it('Notifications remain accessible from the topbar bell while hidden from the sidebar', async () => {
+    await render('/dashboard/app/notifications')
+    const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
+    expect(crumbs).toEqual(['Development', 'Notifications'])
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/notifications"]')).toBeNull()
+    expect(document.querySelector('a.cx-iconbtn[href="/dashboard/app/notifications"]')).not.toBeNull()
+  })
+
+  it('SSH Keys & Notebooks lives under Development, with one SSH entry in the sidebar', async () => {
     await render('/dashboard/app/developer')
     const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
-    expect(crumbs).toEqual(['Developer & Support', 'SSH Keys & Notebooks'])
+    expect(crumbs).toEqual(['Development', 'SSH Keys & Notebooks'])
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/developer"]')?.getAttribute('aria-current')).toBe('page')
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/playground"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/ssh-keys"]')).toBeNull()

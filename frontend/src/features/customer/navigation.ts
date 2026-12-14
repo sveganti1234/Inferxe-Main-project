@@ -62,7 +62,7 @@ export interface ConsoleSection {
   path: string
   icon: LucideIcon
   /** Sidebar group (also the first breadcrumb). Five compact groups; see NAV_GROUPS for their order. */
-  group: 'General' | 'Compute & AI' | 'Orders & Billing' | 'Developer & Support' | 'Settings'
+  group: 'General' | 'Compute & AI' | 'Orders & Billing' | 'Development' | 'Settings & Support'
   availability: Availability
   /** Short description used in headers and the workspace hub. */
   description: string
@@ -160,7 +160,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'API Keys',
     path: 'api-keys',
     icon: KeyRound,
-    group: 'Developer & Support',
+    group: 'Development',
     availability: 'live',
     description: 'Create and revoke keys for the Inferxe inference API.',
     availabilityNote: 'Manages your real API keys.',
@@ -171,7 +171,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'SSH Keys',
     path: 'ssh-keys',
     icon: ShieldCheck,
-    group: 'Developer & Support',
+    group: 'Development',
     // The sidebar's single SSH entry is "SSH Keys & Notebooks" (developer); this page stays routable
     // because Deployments links to it and the legacy /dashboard/ssh-keys redirect lands here.
     hideInNav: true,
@@ -189,7 +189,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'SSH Keys & Notebooks',
     path: 'developer',
     icon: SquareTerminal,
-    group: 'Developer & Support',
+    group: 'Development',
     availability: 'simulated',
     description: 'SSH public keys and notebook sessions for GPU workspaces.',
     availabilityNote: 'SSH keys are real; the notebook runtime is simulated.',
@@ -225,7 +225,9 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'Notifications',
     path: 'notifications',
     icon: BellRing,
-    group: 'Developer & Support',
+    group: 'Development',
+    // Accessible via the top-right notification bell icon rather than the sidebar menu.
+    hideInNav: true,
     availability: 'live',
     description: 'Account, wallet and platform notifications.',
     availabilityNote: 'Your real notification feed.',
@@ -279,7 +281,8 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'Profile & Settings',
     path: 'profile',
     icon: UserRound,
-    group: 'Settings',
+    group: 'Settings & Support',
+    hideInNav: true,
     availability: 'live',
     description: 'Manage your personal account details, avatar, and role.',
     availabilityNote: 'Real customer profile, organization details, and session security.',
@@ -292,18 +295,18 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'settings',
-    label: 'Workspace Settings',
+    label: 'Settings',
     path: 'settings',
     icon: Settings2,
-    group: 'Settings',
+    group: 'Settings & Support',
     availability: 'live',
-    description: 'Configure demo preferences, quotas and workspace details.',
-    availabilityNote: 'Workspace preferences, quota limits and organization details.',
+    description: 'Manage your personal profile, account security, workspace preferences and quotas.',
+    availabilityNote: 'Account settings, security credentials, workspace preferences and organization details.',
     capabilities: [
-      'Monthly spending limits and quota configurations',
-      'API CORS origins and security settings',
-      'Spending over-quota notifications and telemetry reports',
-      'Organization details, account status and limits',
+      'Personal profile details, SSO-managed email and dynamic avatar',
+      'Account password management and JWT session inspection',
+      'Monthly spending limits, API CORS origins and telemetry alerts',
+      'Workspace organization details, account status and limits',
     ],
   },
   {
@@ -311,7 +314,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'Chatbot & Help',
     path: 'help',
     icon: HelpCircle,
-    group: 'Developer & Support',
+    group: 'Settings & Support',
     availability: 'reference',
     description: 'Frequently asked questions, architecture guidelines, and support.',
     availabilityNote: 'Technical architecture, pricing guarantees, hardware specifications, and API documentation.',
@@ -324,7 +327,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
 ]
 
-export const NAV_GROUPS: ConsoleSection['group'][] = ['General', 'Compute & AI', 'Orders & Billing', 'Developer & Support', 'Settings']
+export const NAV_GROUPS: ConsoleSection['group'][] = ['General', 'Compute & AI', 'Orders & Billing', 'Development', 'Settings & Support']
 
 export function sectionHref(section: Pick<ConsoleSection, 'path'>): string {
   return section.path ? `${CONSOLE_BASE}/${section.path}` : CONSOLE_BASE

@@ -1115,6 +1115,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {
+          portal: 'gpu',
+          credential_type: 'ssh_key',
           ssh_key_id: result.data.id,
           name,
           fingerprint,
@@ -1149,6 +1151,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: keyId,
         metadata: {
+          portal: 'gpu',
+          credential_type: 'ssh_key',
           ssh_key_id: keyId,
           name: existingKey?.data?.name,
           action: 'deleted',
@@ -1181,13 +1185,14 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       await insertCustomerNotificationSafe(supabase, {
         userId: claims.sub,
         title: 'API Key Created',
-        message: `A new API key "${name}" (${secret.slice(0, 15)}…) was successfully generated.`,
+        message: 'Your new API key was successfully created.',
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {
+          portal: 'llm',
+          credential_type: 'llm_api_key',
           key_id: result.data.id,
           name,
-          key_prefix: secret.slice(0, 15),
           action: 'created',
         },
       })
@@ -1214,6 +1219,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: keyId,
         metadata: {
+          portal: 'llm',
+          credential_type: 'llm_api_key',
           key_id: keyId,
           name: result.data.name,
           action: 'revoked',

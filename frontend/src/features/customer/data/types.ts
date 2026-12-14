@@ -306,6 +306,8 @@ export const WORKSPACE_COLLECTIONS = [
 export type WorkspaceCollection = (typeof WORKSPACE_COLLECTIONS)[number]
 
 /* ── 8002 notifications service ── */
+export type NotificationPortal = 'all' | 'gpu' | 'llm'
+
 export interface NotificationItem {
   id: string
   title: Nullable<string>
@@ -313,6 +315,7 @@ export interface NotificationItem {
   message?: Nullable<string>
   notification_type: Nullable<string>
   is_read: boolean
+  metadata?: Record<string, unknown> | null
   created_at: Nullable<string>
   read_at?: Nullable<string>
   related_entity_id?: Nullable<string>

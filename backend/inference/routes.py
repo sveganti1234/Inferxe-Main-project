@@ -15,7 +15,7 @@ import threading
 import uuid
 import asyncio
 import httpx2
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
@@ -24,7 +24,17 @@ from inference import chat_gateway
 
 from inference.database import check_database_connection, engine
 from inference.supabase_config import SupabaseConfigurationError, get_supabase_settings
-from inference.supabase_notifications import insert_customer_notification_safe
+from inference.supabase_notifications import (
+    emit_llm_high_latency_notification,
+    emit_llm_inference_completed_notification,
+    emit_llm_inference_failed_notification,
+    emit_llm_inference_timeout_notification,
+    emit_llm_model_unavailable_notification,
+    emit_llm_provider_fallback_notification,
+    emit_llm_provider_unavailable_notification,
+    emit_llm_rate_limit_notification,
+    insert_customer_notification_safe,
+)
 from inference.supabase_api_keys import (
     APIKeyForbiddenError,
     APIKeyNotFoundError,
@@ -142,6 +152,7 @@ from inference.routing_engine import (
     REFERENCE_HARDWARE,
 )
 from inference.auth import (
+    SessionCaller,
     test_mode_enabled,
     verify_customer_api_key,
     verify_inference_caller,
@@ -190,6 +201,124 @@ async def _acquire_inference_slot(http_request: Request) -> asyncio.Semaphore:
     return semaphore
 
 
+def _is_playground_caller(api_key: Any, http_request: Request) -> bool:
+    """Trustworthy interactive Playground identification: verified Cognito session caller only (never API keys)."""
+    if not isinstance(api_key, SessionCaller):
+        return False
+    surface = (http_request.headers.get("x-inferxe-surface") or "").strip().lower()
+    return surface in ("", "llm-playground")
+
+
+async def _acquire_inference_slot_for_caller(
+    http_request: Request,
+    *,
+    user_id: str,
+    model: Optional[str] = None,
+) -> asyncio.Semaphore:
+    try:
+        return await _acquire_inference_slot(http_request)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            emit_llm_rate_limit_notification(
+                user_id=user_id,
+                model=model,
+                source="queue_saturation",
+            )
+        raise
+
+
+def _emit_gateway_success_notifications(
+    *,
+    user_id: str,
+    request_id: str,
+    is_playground: bool,
+    info: Dict[str, Any],
+) -> None:
+    model_id = str(info.get("model") or "")
+    provider = str(info.get("provider") or "")
+    latency_ms = int(info.get("latency_ms") or 0)
+    usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
+    attempts = info.get("attempts") if isinstance(info.get("attempts"), list) else []
+    failed_providers = [
+        str(a.get("provider") or "")
+        for a in attempts
+        if isinstance(a, dict) and a.get("status") == "failed"
+    ]
+    if failed_providers:
+        emit_llm_provider_fallback_notification(
+            user_id=user_id,
+            model=model_id,
+            selected_provider=provider,
+            failed_providers=failed_providers,
+        )
+    emit_llm_high_latency_notification(
+        user_id=user_id,
+        model=model_id,
+        provider=provider,
+        latency_ms=latency_ms,
+    )
+    if is_playground:
+        emit_llm_inference_completed_notification(
+            user_id=user_id,
+            request_id=request_id,
+            model=model_id,
+            provider=provider,
+            latency_ms=latency_ms,
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+            source="playground",
+        )
+
+
+def _emit_gateway_error_notification(
+    *,
+    user_id: str,
+    requested_model: str,
+    request_id: str,
+    err: chat_gateway.ChatGatewayError,
+) -> None:
+    reason = getattr(err, "reason", None)
+    provider = getattr(err, "provider", None)
+    if reason == "timeout" or err.status_code == status.HTTP_504_GATEWAY_TIMEOUT:
+        emit_llm_inference_timeout_notification(
+            user_id=user_id,
+            request_id=request_id,
+            model=requested_model,
+            provider=provider,
+        )
+    elif reason == "rate_limit" or err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+        emit_llm_rate_limit_notification(
+            user_id=user_id,
+            model=requested_model,
+            source="upstream_provider",
+            provider=provider,
+        )
+    elif reason in ("model_unknown", "model_unconfigured") or err.status_code == status.HTTP_404_NOT_FOUND:
+        emit_llm_model_unavailable_notification(
+            user_id=user_id,
+            model=requested_model,
+            reason=reason or "model_unavailable",
+        )
+    elif reason in ("provider_unconfigured", "upstream_failed") or err.status_code in (
+        status.HTTP_502_BAD_GATEWAY,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    ):
+        emit_llm_provider_unavailable_notification(
+            user_id=user_id,
+            provider=provider,
+            model=requested_model,
+            reason=reason or "provider_unavailable",
+        )
+    else:
+        emit_llm_inference_failed_notification(
+            user_id=user_id,
+            request_id=request_id,
+            model=requested_model,
+            provider=provider,
+            error_reason=reason or f"http_{err.status_code}",
+        )
+
+
 @router.post(
     "/inference",
     response_model=InferenceResponse,
@@ -212,7 +341,13 @@ async def run_inference(
     Authentication (the dependencies above) runs before a slot is requested, so rejected keys never
     occupy one; waiting happens on the event loop and holds no worker thread.
     """
-    semaphore = await _acquire_inference_slot(http_request)
+    user_id = str(getattr(api_key, "user_id", "") or "").strip()
+    is_playground = _is_playground_caller(api_key, http_request)
+    semaphore = await _acquire_inference_slot_for_caller(
+        http_request,
+        user_id=user_id,
+        model=getattr(request, "model", None),
+    )
     try:
         # Execute the synchronous inference service in a threadpool
         # so the event loop is not blocked during provider calls.
@@ -221,6 +356,7 @@ async def run_inference(
             request=request,
             api_key=api_key,
             telemetry_repo=telemetry_repo,
+            is_playground=is_playground,
         )
     finally:
         semaphore.release()
@@ -273,26 +409,99 @@ async def chat_completions(
     api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
+    requested_model = request.model.strip()
+    user_id = str(getattr(api_key, "user_id", "") or "").strip()
+    is_playground = _is_playground_caller(api_key, http_request)
+    request_id = str(uuid.uuid4())
     kwargs = dict(
-        model=request.model.strip(), messages=[m.model_dump() for m in request.messages],
+        model=requested_model, messages=[m.model_dump() for m in request.messages],
         max_tokens=request.output_tokens(), temperature=request.temperature, route=request.route,
         record=_telemetry_recorder(api_key, telemetry_repo),
     )
-    semaphore = await _acquire_inference_slot(http_request)
+    semaphore = await _acquire_inference_slot_for_caller(
+        http_request,
+        user_id=user_id,
+        model=requested_model,
+    )
     if not request.stream:
         try:
-            return await run_in_threadpool(chat_gateway.complete, **kwargs)
+            result = await run_in_threadpool(chat_gateway.complete, **kwargs)
         except chat_gateway.ChatGatewayError as err:
+            _emit_gateway_error_notification(
+                user_id=user_id,
+                requested_model=requested_model,
+                request_id=request_id,
+                err=err,
+            )
             raise _gateway_http_error(err)
+        except Exception as exc:
+            emit_llm_inference_failed_notification(
+                user_id=user_id,
+                request_id=request_id,
+                model=requested_model,
+                error_reason=type(exc).__name__,
+            )
+            raise
         finally:
             semaphore.release()
+        _emit_gateway_success_notifications(
+            user_id=user_id,
+            request_id=request_id,
+            is_playground=is_playground,
+            info=result,
+        )
+        return result
+
+    def _on_stream_complete(info: dict) -> None:
+        _emit_gateway_success_notifications(
+            user_id=user_id,
+            request_id=request_id,
+            is_playground=is_playground,
+            info=info,
+        )
+
+    def _on_stream_error(exc: BaseException, model_id: str, provider: str, latency_ms: int) -> None:
+        if isinstance(exc, (TimeoutError, httpx2.TimeoutException)) or type(exc).__name__ == "APITimeoutError":
+            emit_llm_inference_timeout_notification(
+                user_id=user_id,
+                request_id=request_id,
+                model=model_id,
+                provider=provider,
+                latency_ms=latency_ms,
+            )
+        else:
+            emit_llm_inference_failed_notification(
+                user_id=user_id,
+                request_id=request_id,
+                model=model_id,
+                provider=provider,
+                error_reason=f"stream_{type(exc).__name__}",
+            )
 
     try:
-        events = await run_in_threadpool(chat_gateway.stream, **kwargs)  # raises before the first byte if nothing can answer
+        events = await run_in_threadpool(
+            chat_gateway.stream,
+            **kwargs,
+            on_complete=_on_stream_complete,
+            on_stream_error=_on_stream_error,
+        )  # raises before the first byte if nothing can answer
     except BaseException as err:
         semaphore.release()
         if isinstance(err, chat_gateway.ChatGatewayError):
+            _emit_gateway_error_notification(
+                user_id=user_id,
+                requested_model=requested_model,
+                request_id=request_id,
+                err=err,
+            )
             raise _gateway_http_error(err)
+        if isinstance(err, Exception):
+            emit_llm_inference_failed_notification(
+                user_id=user_id,
+                request_id=request_id,
+                model=requested_model,
+                error_reason=type(err).__name__,
+            )
         raise
 
     async def body():
@@ -457,16 +666,18 @@ def create_api_key(
     insert_customer_notification_safe(
         user_id=user_id,
         title="API Key Created",
-        message=f'A new API key "{new_key.name}" ({new_key.key_prefix}…) was successfully generated.',
+        message="Your new API key was successfully created.",
         notification_type="SECURITY_KEY",
         related_entity_id=str(new_key.id),
         metadata={
+            "portal": "llm",
+            "credential_type": "llm_api_key",
             "key_id": str(new_key.id),
             "name": new_key.name,
-            "key_prefix": new_key.key_prefix,
             "environment": new_key.environment,
             "action": "created",
         },
+        idempotency_key=f"llm_key:{new_key.id}:created",
     )
 
     return APIKeyCreateResponse(
@@ -590,10 +801,13 @@ def revoke_api_key(
         notification_type="SECURITY_KEY",
         related_entity_id=str(key.id),
         metadata={
+            "portal": "llm",
+            "credential_type": "llm_api_key",
             "key_id": str(key.id),
             "name": key.name,
             "action": "revoked",
         },
+        idempotency_key=f"llm_key:{key.id}:revoked",
     )
 
     return APIKeyRevokeResponse(
@@ -662,7 +876,10 @@ def register_ssh_key(
         notification_type="SECURITY_KEY",
         related_entity_id=str(new_key.id),
         metadata={
+            "portal": "gpu",
+            "credential_type": "ssh_key",
             "key_id": str(new_key.id),
+            "ssh_key_id": str(new_key.id),
             "name": new_key.name,
             "fingerprint": new_key.fingerprint,
             "action": "created",
@@ -797,7 +1014,10 @@ def remove_ssh_key(
         notification_type="SECURITY_KEY",
         related_entity_id=str(key_uuid),
         metadata={
+            "portal": "gpu",
+            "credential_type": "ssh_key",
             "key_id": str(key_uuid),
+            "ssh_key_id": str(key_uuid),
             "action": "deleted",
         },
     )
@@ -1736,7 +1956,7 @@ def create_gpu_deployment(
     try:
         row = service.create(user_id=user_id, name=req.name, model_name=req.model_name, gpu_id=req.gpu_id,
                              provider_id=req.provider_id, region=req.region, ssh_key_ids=req.ssh_key_ids,
-                             idempotency_key=req.idempotency_key)
+                             idempotency_key=req.idempotency_key, source_portal=req.source_portal)
     except DeploymentProvisioningError as err:
         http = _gpu_http_error(err.cause)
         # The failed deployment is kept so the customer can see it; return it with the error.

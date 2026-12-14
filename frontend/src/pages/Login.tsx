@@ -14,7 +14,9 @@ import {
 } from 'aws-amplify/auth'
 import { Hub } from 'aws-amplify/utils'
 
-import { saveSession, loginAdminBackend, syncCustomerProfile, ensureFreshSession, getPortalRole } from '../lib/authStore'
+import { saveSession, loginAdminBackend, syncCustomerProfile, ensureFreshSession, getPortalRole, getSession } from '../lib/authStore'
+import { LLM_PORTAL_PATH } from '../features/llm/paths'
+import { confirmLlmPortal } from '../features/llm/portalConfirm'
 import { CUSTOMER_HOME_PATH } from '../features/customer/home'
 import { safeNextPath } from '../lib/signInNext'
 import {
@@ -167,6 +169,12 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
   const navigate = useNavigate()
   // A customer lands on the page they asked for (e.g. the LLM portal from the home page), else the console home.
   const customerDestination = safeNextPath(new URLSearchParams(location.search).get('next')) ?? CUSTOMER_HOME_PATH
+  // signing in here for the LLM portal is the confirmation its guard asks for (see features/llm/portalConfirm)
+  const goAfterSignIn = () => {
+    const signedIn = getSession()
+    if (customerDestination.startsWith(LLM_PORTAL_PATH) && signedIn) confirmLlmPortal(signedIn.user.id)
+    navigate(customerDestination, { replace: true })
+  }
 
 
   // Determine mode from the current route
@@ -311,7 +319,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
           },
           expiresAt: (authSession.tokens?.idToken?.payload.exp as number) * 1000,
         })
-        navigate(customerDestination, { replace: true })
+        goAfterSignIn()
       } catch (err) {
         if (active) {
           setError(err instanceof Error ? err.message : 'Federated sign-in could not be verified.')
@@ -399,7 +407,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
           },
           expiresAt: (authSession.tokens?.idToken?.payload.exp as number) * 1000,
         })
-        navigate(customerDestination, { replace: true })
+        goAfterSignIn()
         return
       }
 
@@ -578,7 +586,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
           setPasswordChallengePending(false)
           setNewPassword('')
           setConfirmNewPassword('')
-          navigate(customerDestination, { replace: true })
+          goAfterSignIn()
           return
         }
         if (!username || !password) {
