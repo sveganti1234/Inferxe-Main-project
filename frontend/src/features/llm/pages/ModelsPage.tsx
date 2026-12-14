@@ -5,7 +5,7 @@
  * serves (SERVED_MODELS); the rest say they are not served.
  */
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate, useOutletContext } from 'react-router-dom'
 import { BrainCircuit, Check, GitCompareArrows, Info, Search, X } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { fmtGB } from '../../../lib/calc'
@@ -13,7 +13,7 @@ import { Segmented, TextInput } from '../../customer/ui/controls'
 import { Button, ButtonLink, Card, CardHeader, Notice, PageHeader, StatusPill } from '../../customer/ui/primitives'
 import { EmptyState } from '../../customer/ui/states'
 import { useTilt } from '../../customer/ui/useTilt'
-import { useConsoleTheme } from '../../customer/shell/useConsoleTheme'
+import type { ConsoleTheme } from '../../customer/shell/useConsoleTheme'
 import '../../customer/styles/customer.css'
 import {
   DEFAULT_SCENARIO,
@@ -62,9 +62,18 @@ function ModelCard({
   onToggleCompare: () => void
 }) {
   const tilt = useTilt()
+  const navigate = useNavigate()
+  const detailsPath = `${LLM_PATHS.models}/${model.id}`
 
   return (
-    <div className="cx-tilt" {...tilt}>
+    <div
+      className="cx-tilt llm-model-card--clickable"
+      {...tilt}
+      // the whole card opens the details page; its own buttons and links keep their actions
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest('button, a')) navigate(detailsPath)
+      }}
+    >
       {/* Same building blocks (cx-listing__*) as the GPU marketplace cards, so both share one look */}
       <Card as="article" className="cx-listing cx-model" aria-label={model.name}>
         <div className="cx-listing__top-row">
@@ -78,7 +87,11 @@ function ModelCard({
         </div>
 
         <div className="cx-listing__titles">
-          <h3 className="cx-listing__model">{model.name}</h3>
+          <h3 className="cx-listing__model">
+            <Link to={detailsPath} className="llm-model-card__title">
+              {model.name}
+            </Link>
+          </h3>
           <p className="cx-listing__subtitle">{model.architecture}</p>
         </div>
 
@@ -223,7 +236,8 @@ function ComparePanel({
 
 export default function ModelsPage() {
   usePageMeta('LLM Catalog · LLM Portal', 'Browse open-weight models and compare their specifications.')
-  const { theme } = useConsoleTheme()
+  // the shell's theme, so the page follows the topbar toggle
+  const theme = useOutletContext<ConsoleTheme | undefined>() ?? 'forest'
   const rows = useMemo(selectModelRows, [])
   const [query, setQuery] = useState('')
   const [family, setFamily] = useState<ModelFamily | 'all'>('all')

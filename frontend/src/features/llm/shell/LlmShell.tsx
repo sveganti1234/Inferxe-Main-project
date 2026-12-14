@@ -99,7 +99,7 @@ export function LlmShell() {
           />
           <div className="llm-scroll">
             <main className="llm-main" id="llm-main">
-              <Outlet />
+              <Outlet context={theme} />
             </main>
           </div>
         </div>

@@ -4474,6 +4474,11 @@
   box-shadow: var(--cx-shadow-lg);
 }
 .cx-app[data-cx-theme='light'] .cx-table th { background: rgba(242, 246, 243, 0.96); }
+/* code panels: the forest panel is a fixed dark tint, which turned grey with unreadable labels on light glass */
+.cx-app[data-cx-theme='light'] .cx-code { background: rgba(255, 255, 255, 0.78); border-color: var(--cx-border-2); }
+.cx-app[data-cx-theme='light'] .cx-code__bar { background: var(--cx-accent-soft); }
+.cx-app[data-cx-theme='light'] .cx-code__lang { color: var(--cx-accent); }
+.cx-app[data-cx-theme='light'] .cx-code__pre { color: #0f1d17; }
 .cx-app[data-cx-theme='light'] .cx-input { background: rgba(255, 255, 255, 0.72); }
 .cx-app[data-cx-theme='light'] .cx-input[readonly] { background: rgba(16, 44, 30, 0.04); }
 .cx-app[data-cx-theme='light'] .cx-dialog__scrim { background: rgba(24, 44, 34, 0.32); }

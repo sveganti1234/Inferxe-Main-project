@@ -24,11 +24,13 @@ import {
   fetchChatAvailability,
   fetchRoutedModels,
   formatPrice,
+  groupBySpeciality,
   modelName,
   sendChat,
   type ChatAvailability,
   type ChatMessage,
   type ChatReply,
+  type GatewayModel,
   type RoutedModel,
 } from '../data/chatClient'
 import { LLM_PATHS } from '../paths'
@@ -157,6 +159,41 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
     const q = modelQuery.trim().toLowerCase()
     return !q || m.id.toLowerCase().includes(q) || modelName(m).toLowerCase().includes(q) || m.provider.toLowerCase().includes(q)
   })
+  // Searching is a direct hunt for a model, so it shows one flat list; browsing shows the tasks instead. Models with
+  // no tag (and every model, when none is tagged) stay reachable under "All models".
+  const searching = modelQuery.trim().length > 0
+  const groups = searching ? [] : groupBySpeciality(modelChoices)
+  const grouped = new Set(groups.flatMap((g) => g.models.map((m) => m.id)))
+  const untagged = searching ? modelChoices : modelChoices.filter((m) => !grouped.has(m.id))
+  // modelName() drops the provider, so two providers serving one model render the same. Name the provider on those.
+  const nameCount = new Map<string, number>()
+  for (const m of modelChoices) nameCount.set(modelName(m), (nameCount.get(modelName(m)) ?? 0) + 1)
+  const modelRow = (m: GatewayModel, recommended: boolean) => {
+    const selected = chosen === m.id
+    const ambiguous = (nameCount.get(modelName(m)) ?? 0) > 1
+    return (
+      <li key={m.id}>
+        <button
+          type="button"
+          className={`model-picker__row ${selected ? 'is-selected' : ''}`}
+          onClick={() => {
+            setChosen(m.id)
+            setPickerOpen(false)
+          }}
+        >
+          <span className="model-picker__name" title={m.id}>
+            {modelName(m)}
+            {ambiguous && <span className="model-picker__provider"> · {m.provider}</span>}
+          </span>
+          {recommended && <span className="model-picker__badge">Recommended</span>}
+          {/* Shared capacity that can rate-limit: say so, since the customer is choosing it deliberately. */}
+          {m.free && <span className="model-picker__badge model-picker__badge--free">Free</span>}
+          {m.id === availability?.defaultModel && <span className="model-picker__badge">Default</span>}
+          {selected && <Check aria-hidden size={16} strokeWidth={2.5} />}
+        </button>
+      </li>
+    )
+  }
   const canSend = !sending && !unavailable && !!targetModel && draft.trim().length > 0
   const placeholder = unavailable
     ? 'Chat is unavailable'
@@ -410,8 +447,8 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                   <span>Auto</span>
                   <span className={`model-picker__switch ${chosen ? '' : 'is-on'}`} aria-hidden />
                 </button>
-                <ul className="model-picker__list">
-                  {modelChoices.length === 0 ? (
+                {modelChoices.length === 0 ? (
+                  <ul className="model-picker__list">
                     <li className="model-picker__empty">
                       {availability
                         ? 'No models match your search.'
@@ -419,30 +456,30 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                           ? 'The model list is unavailable.'
                           : 'Models are still loading.'}
                     </li>
-                  ) : (
-                    modelChoices.map((m) => {
-                      const selected = chosen === m.id
-                      return (
-                        <li key={m.id}>
-                          <button
-                            type="button"
-                            className={`model-picker__row ${selected ? 'is-selected' : ''}`}
-                            onClick={() => {
-                              setChosen(m.id)
-                              setPickerOpen(false)
-                            }}
-                          >
-                            <span className="model-picker__name" title={m.id}>
-                              {modelName(m)}
-                            </span>
-                            {m.id === availability?.defaultModel && <span className="model-picker__badge">Default</span>}
-                            {selected && <Check aria-hidden size={16} strokeWidth={2.5} />}
-                          </button>
-                        </li>
-                      )
-                    })
-                  )}
-                </ul>
+                  </ul>
+                ) : (
+                  <div className="model-picker__groups">
+                    {groups.map((g) => (
+                      <section key={g.tag} className="model-picker__group">
+                        <h3 className="model-picker__group-title">
+                          {g.label}
+                          <span className="model-picker__group-blurb">{g.blurb}</span>
+                        </h3>
+                        <ul className="model-picker__list">{g.models.map((m, i) => modelRow(m, i === 0))}</ul>
+                      </section>
+                    ))}
+                    {untagged.length > 0 && (
+                      <section className="model-picker__group">
+                        {!searching && (
+                          <h3 className="model-picker__group-title">
+                            {groups.length > 0 ? 'Other models' : 'All models'}
+                          </h3>
+                        )}
+                        <ul className="model-picker__list">{untagged.map((m) => modelRow(m, false))}</ul>
+                      </section>
+                    )}
+                  </div>
+                )}
                 <Link to={LLM_PATHS.models} className="model-picker__more" onClick={() => setPickerOpen(false)}>
                   More Models
                 </Link>

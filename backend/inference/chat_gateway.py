@@ -1,10 +1,12 @@
 """
 OpenAI-compatible chat gateway: POST /api/v1/chat/completions and GET /api/v1/models (routes.py).
 
-One request names a model three ways:
+One request names a model four ways:
   "groq/openai/gpt-oss-20b"   that provider only (pinned)
   "openai/gpt-oss-20b"        any enabled provider serving the model, ordered by `route`, the rest as fallbacks
+  "code"                      any enabled endpoint built for that capability (llm_router.TAGS), ordered by `route`
   "auto"                      any enabled model, ordered by `route`
+A model name always wins over a tag. Free endpoints answer only when named, never through a tag or "auto".
 NVIDIA's configured models (NVIDIA_MODEL / NVIDIA_ALLOWED_MODELS) are answered by NVIDIA alone.
 
 Every attempt is recorded in inference_requests (a failed attempt as a failed row), so the provider stats below and the
@@ -71,7 +73,8 @@ def _endpoints(model: str, route: str) -> List[Tuple[str, OpenAICompatibleChatAd
         return [(model, _NVIDIA, model)]
     ids = route_candidates(model, route, latency_ms={k: v["p50_latency_ms"] for k, v in _cached_stats().items() if v["p50_latency_ms"] is not None})
     if not ids:
-        known = model == AUTO_MODEL or any(canonical_model(m["id"]) == model or m["id"] == model for m in gateway_catalog())
+        known = model == AUTO_MODEL or any(
+            canonical_model(m["id"]) == model or m["id"] == model or model in m["tags"] for m in gateway_catalog())
         if known:
             raise ChatGatewayError(503, f"No provider serving '{model[:100]}' is enabled on this server.")
         raise ChatGatewayError(404, f"Unknown model '{model[:100]}'. List models with GET /api/v1/models.")
@@ -213,15 +216,23 @@ def _estimated_usage(messages: List[Dict[str, str]], out_chars: int, model_id: s
 
 
 def list_models() -> Dict[str, Any]:
-    """OpenAI `list` of models: every gateway endpoint (pinned), every canonical model and "auto" (routed), NVIDIA's."""
+    """OpenAI `list` of models: every gateway endpoint (pinned), every canonical model, tag and "auto" (routed), NVIDIA's."""
     endpoints = gateway_catalog()
     stats = _cached_stats()
     data: List[Dict[str, Any]] = []
     for m in endpoints:
         data.append({
             "id": m["id"], "object": "model", "created": 0, "owned_by": m["provider"], "enabled": m["enabled"],
-            "model": canonical_model(m["id"]), **customer_price_per_1m(m["id"]), "stats": stats.get(m["id"]),
+            "model": canonical_model(m["id"]), "tags": m["tags"], "free": m["free"],
+            **customer_price_per_1m(m["id"]), "stats": stats.get(m["id"]),
         })
+    by_tag: Dict[str, List[str]] = {}
+    for m in endpoints:
+        if m["enabled"] and not m["free"]:  # a tag never routes to free capacity, so don't advertise it as doing so
+            for tag in m["tags"]:
+                by_tag.setdefault(tag, []).append(m["id"])
+    for tag, ids in sorted(by_tag.items()):
+        data.append({"id": tag, "object": "model", "created": 0, "owned_by": "inferxe-router", "enabled": True, "providers": sorted(ids)})
     by_model: Dict[str, List[str]] = {}
     for m in endpoints:
         if m["enabled"]:

@@ -961,13 +961,7 @@ export function GlobalBotCompanion() {
       let replySources: ChatMessage['sources']
       let replyIsError = false
 
-      if (isWalletQuery(qLower)) {
-        if (!isAuthenticated && qLower === 'how wallet works in this web site') {
-          replyText = PUBLIC_WALLET_REPLY
-        } else {
-          replyText = getDashboardWalletReply()
-        }
-      } else if (isProviderAnalysisQuery(qLower) || isAdminFeaturesQuery(qLower)) {
+      if (isProviderAnalysisQuery(qLower) || isAdminFeaturesQuery(qLower)) {
         if (!isAuthenticated) {
           replyText = PUBLIC_ADMIN_REPLY
         } else if (!isAdmin) {

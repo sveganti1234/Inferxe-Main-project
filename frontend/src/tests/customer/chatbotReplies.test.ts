@@ -10,6 +10,7 @@ import {
   checkDomainGatekeeper,
   queryFineTunedModel,
 } from '../../lib/llmService'
+import { normalizeQueryTypos } from '../../lib/typoNormalizer'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -344,6 +345,97 @@ describe('Chatbot query responses and intent handling', () => {
 
     expect(container.textContent).toContain(AI_SERVICE_UNAVAILABLE_MESSAGE)
     expect(container.querySelector('.bot-chat-msg--error')).not.toBeNull()
+
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  })
+
+  it('normalizes customer portal typos and allows customer operation queries through the frontend gatekeeper', () => {
+    expect(normalizeQueryTypos('show my gpu oder')).toBe('show my gpu order')
+    expect(normalizeQueryTypos('wat is my paymnt status')).toBe('what is my payment status')
+    expect(normalizeQueryTypos('show my rewads')).toBe('show my rewards')
+    expect(normalizeQueryTypos('help me check my cpn discnt')).toBe('help me check my coupon discount')
+
+    expect(checkDomainGatekeeper('show my gpu oder')).toBe('allowed')
+    expect(checkDomainGatekeeper('What is the purchase history?')).toBe('allowed')
+    expect(checkDomainGatekeeper('What is my purchase history?')).toBe('allowed')
+    expect(checkDomainGatekeeper('Show my GPU orders.')).toBe('allowed')
+    expect(checkDomainGatekeeper('Show my GPU oder.')).toBe('allowed')
+    expect(checkDomainGatekeeper('How much GPU have I used?')).toBe('allowed')
+    expect(checkDomainGatekeeper('What is my payment status?')).toBe('allowed')
+    expect(checkDomainGatekeeper('Show my wallet balance.')).toBe('allowed')
+    expect(checkDomainGatekeeper('Show my rewards.')).toBe('allowed')
+    expect(checkDomainGatekeeper('Are there any available discounts?')).toBe('allowed')
+    expect(checkDomainGatekeeper('What is my order history, usage history, payment history, and reward history?')).toBe('allowed')
+    expect(checkDomainGatekeeper('wat is my paymnt status')).toBe('allowed')
+    expect(checkDomainGatekeeper('how much gpu i used')).toBe('allowed')
+    expect(checkDomainGatekeeper('show my rewads')).toBe('allowed')
+    expect(checkDomainGatekeeper('help me check my gpu order')).toBe('allowed')
+    expect(checkDomainGatekeeper('any refnd pendng on my txn')).toBe('allowed')
+    expect(checkDomainGatekeeper('tell me about world history')).toBe('out_of_scope')
+    expect(checkDomainGatekeeper('how to bake a chocolate cake')).toBe('out_of_scope')
+  })
+
+  it('routes customer payment and order queries from GlobalBotCompanion UI to /api/chat rather than static local intercept', async () => {
+    localStorage.clear()
+    sessionStorage.clear()
+    Element.prototype.scrollIntoView = vi.fn()
+    vi.spyOn(authStore, 'ensureFreshSession').mockResolvedValue({
+      token: 'cognito-tok-alice',
+      email: 'alice@example.test',
+      name: 'Alice',
+      role: 'customer',
+      userId: 'sub-alice',
+      expiresAt: Date.now() + 60_000,
+    })
+    vi.spyOn(authStore, 'getSession').mockReturnValue({
+      token: 'cognito-tok-alice',
+      email: 'alice@example.test',
+      name: 'Alice',
+      role: 'customer',
+      userId: 'sub-alice',
+      expiresAt: Date.now() + 60_000,
+    })
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: 'success',
+        grounded: true,
+        response: 'Your wallet balance is INR 4,640.00.',
+        sources: [],
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(React.createElement(MemoryRouter, { initialEntries: ['/dashboard/app/billing'] }, React.createElement(GlobalBotCompanion)))
+    })
+
+    const launcher = container.querySelector('.bot-chat-launcher') as HTMLElement
+    await act(async () => {
+      launcher.click()
+    })
+
+    const input = container.querySelector('.bot-chat-input') as HTMLInputElement
+    const sendBtn = container.querySelector('.bot-chat-send-btn') as HTMLButtonElement
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(input, 'wat is my paymnt status')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      sendBtn.click()
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('Your wallet balance is INR 4,640.00.')
 
     await act(async () => {
       root.unmount()

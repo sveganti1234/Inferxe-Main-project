@@ -173,11 +173,51 @@ describe('Models page', () => {
     expect(text()).not.toMatch(/roadmap|coming soon/i)
   })
 
+  it("opens a served model's details page from its card, with endpoint, prices and verified details", async () => {
+    await renderLlm('/llm/models')
+    await click(byText('a', /^Llama 3\.1 8B Instruct$/))
+    const page = document.querySelector('.llm-main')?.textContent ?? ''
+    expect(page).toContain('meta-llama/Llama-3.1-8B-Instruct') // Hugging Face source
+    expect(page).toContain('Llama 3.1 Community License Agreement')
+    expect(page).toContain('128K tokens')
+    expect(page).toContain(`model="${LLAMA_8B}"`)
+    expect(page).toContain('₹5.32') // both enabled providers, cheapest first
+    expect(page).toContain('₹10.64')
+    const tryIt = byText('a', /Try it out/)
+    expect(tryIt?.getAttribute('href')).toBe(`/llm/playground?model=${encodeURIComponent(`openrouter/${LLAMA_8B}`)}`)
+  })
+
+  it("shows an unserved model's details without an endpoint, price or guessed facts", async () => {
+    await renderLlm('/llm/models/mistral-7b')
+    const page = document.querySelector('.llm-main')?.textContent ?? ''
+    expect(page).toContain('Mistral 7B Instruct v0.3')
+    expect(page).toContain('does not serve this model yet')
+    expect(page).toContain('Not verified') // legacy registry entry: no licence or context
+    expect(page).not.toMatch(/₹|Try it out/)
+    // not served, but can still be deployed on a dedicated GPU
+    expect(byText('a', /Deploy/)?.getAttribute('href')).toBe('/dashboard/app/deployments?model=Mistral%207B%20Instruct%20v0.3')
+    expect(calls()).toEqual([])
+  })
+
+  it('follows the topbar theme toggle without a reload', async () => {
+    await renderLlm('/llm/models/mistral-7b')
+    const host = () => document.querySelector('.llm-models-host')?.getAttribute('data-cx-theme')
+    const before = host()
+    await click(document.querySelector('button[aria-label^="Switch to the"]'))
+    expect(host()).not.toBe(before)
+    expect(host()).toBe(document.querySelector('.llm-app')?.getAttribute('data-llm-theme'))
+  })
+
+  it('sends an unknown model id back to the catalogue', async () => {
+    await renderLlm('/llm/models/no-such-model')
+    expect(text()).toContain('LLM catalog')
+  })
+
   it('says the price is unavailable, not "not served", when the price list fails', async () => {
     handlers['GET /api/v1/models'] = () => jsonResponse(503, { detail: 'down' })
     await renderLlm('/llm/models')
     expect(card('Llama 3.1 8B Instruct')!.textContent).toContain('Price unavailable')
-    expect(card('Llama 3.1 8B Instruct')!.querySelector('a')).toBeNull()
+    expect(card('Llama 3.1 8B Instruct')!.textContent).not.toContain('Try in Playground')
     expect(document.querySelector('.llm-main')?.textContent ?? '').not.toMatch(/₹/)
   })
 

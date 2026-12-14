@@ -11,6 +11,7 @@ import { LlmShell } from './shell/LlmShell'
 import ApiKeysPage from './pages/ApiKeysPage'
 import ChatPage from './pages/ChatPage'
 import ModelsPage from './pages/ModelsPage'
+import ModelDetailPage from './pages/ModelDetailPage'
 import OverviewPage from './pages/OverviewPage'
 import SettingsPage from './pages/SettingsPage'
 import PlannedPage from './pages/PlannedPage'
@@ -25,6 +26,7 @@ export default function LlmPortalApp() {
       <Route element={<LlmShell />}>
         <Route index element={<OverviewPage />} />
         <Route path={sub(LLM_PATHS.models)} element={<ModelsPage />} />
+        <Route path={`${sub(LLM_PATHS.models)}/:modelId`} element={<ModelDetailPage />} />
         <Route path={sub(LLM_PATHS.playground)} element={<ChatPage />} />
         <Route path={sub(LLM_PATHS.apiKeys)} element={<ApiKeysPage />} />
         <Route
