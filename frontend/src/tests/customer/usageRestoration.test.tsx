@@ -3,8 +3,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import UsagePage from '../../features/customer/pages/UsagePage'
+import OverviewPage from '../../features/customer/pages/OverviewPage'
 import { WorkspaceProvider } from '../../features/customer/data/WorkspaceContext'
 import type { CustomerWorkspace } from '../../features/customer/data/types'
+import { emptyWorkspace } from './fixtures'
 
 const mockWorkspace: CustomerWorkspace = {
   customer: {
@@ -248,5 +250,39 @@ describe('Usage & Analytics Data & Telemetry Restoration', () => {
     expect(host.textContent).toContain('24h ago')
     expect(host.textContent).toContain('12h')
     expect(host.textContent).toContain('now')
+  })
+
+  it('embeds full Usage & Analytics information inside OverviewPage', async () => {
+    const overviewWorkspace: CustomerWorkspace = emptyWorkspace({
+      ...mockWorkspace,
+      wallet_transactions: [],
+      notifications: [],
+      orders: [],
+      customer_plans: [],
+    })
+    await act(async () => {
+      root?.render(
+        <MemoryRouter initialEntries={['/dashboard/app']}>
+          <WorkspaceProvider loader={async () => overviewWorkspace}>
+            <Routes>
+              <Route path="/dashboard/app" element={<OverviewPage />} />
+            </Routes>
+          </WorkspaceProvider>
+        </MemoryRouter>
+      )
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+
+    const section = host.querySelector('#usage-analytics')
+    expect(section).not.toBeNull()
+    expect(section?.textContent).toContain('Usage & Analytics')
+    expect(section?.textContent).toContain('Total Requests')
+    expect(section?.textContent).toContain('128.4k')
+    expect(section?.textContent).toContain('Request Throughput Profile')
+    expect(section?.textContent).toContain('Workload Breakdown')
+    expect(section?.textContent).toContain('Existing models & GPU temperature')
+    expect(section?.textContent).toContain('GPU usage - last 24h')
   })
 })

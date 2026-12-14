@@ -64,6 +64,7 @@ test('account view returns only recorded data and derives spend, budget and tria
     workspace_settings: [{ monthly_budget: 10000, budget_configured: false }],
     customer_plans: [{ tier: 'Pro', trial_started_at: '2026-11-18T00:00:00Z', trial_ends_at: '2026-11-19T00:00:00Z' }],
     audit_logs: [{ id: 'a1', action: 'admin.wallet.credited', details: { administrator_email: 'admin@x.test', amount: 500 }, created_at: '2026-11-18T08:00:00Z' }],
+    payment_orders: [{ id: 'IXW12345678', gateway: 'paytm', amount: '500.00', currency: 'INR', status: 'failed', result_code: '227', result_message: 'Bank declined', created_at: '2026-11-18T07:00:00Z' }],
   })
   const r = res()
   await handleAdminCustomerApi(req('GET', '/api/admin/customers/cust_1/account'), r, '/api/admin/customers/cust_1/account', { supabase, admin: { email: 'admin@x.test' }, now: NOW })
@@ -77,6 +78,8 @@ test('account view returns only recorded data and derives spend, budget and tria
   assert.equal(account.deployments[0].hourly_rate, 100)
   assert.equal(account.profile.login_count, 4)
   assert.equal(account.history[0].administrator_email, 'admin@x.test')
+  assert.equal(account.payment_orders[0].status, 'failed')
+  assert.equal(account.payment_orders[0].result_code, '227')
 })
 
 test('account view: no wallet → null (never a zero balance), unknown customer → 404', async () => {

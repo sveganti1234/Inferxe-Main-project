@@ -1,6 +1,8 @@
 /**
  * Saved Hardware Wishlist — Bookmarked GPU instances saved for instant comparison and deployment.
- * Restored in accordance with customer portal reference design (image12.png).
+ *
+ * Uses the exact same GpuListingCard, 3-column grid, health diagnostics, share, and comparison
+ * modals as the GPU Marketplace so saved cards keep the exact same size, shape, and controls.
  *
  * Data source: the same customer workspace the GPU Marketplace uses. A real listing is in the wishlist
  * exactly when the customer API has a `saved_gpu_listings` row for it, so saving on the Marketplace and
@@ -9,7 +11,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, Cpu, Heart } from 'lucide-react'
+import { ArrowLeft, Heart } from 'lucide-react'
+import { CURRENCY_OPTIONS, usePreferredCurrency, type CurrencyCode } from '../../../lib/currency'
 import { usePageMeta } from '../../../lib/hooks'
 import { CustomerApiError } from '../data/http'
 import { unsaveGpuListing } from '../data/serviceClients'
@@ -21,19 +24,20 @@ import {
   toggleLocalWishlistId,
   type ListingView,
 } from '../data/marketplace'
-import { formatCurrency, formatDate } from '../data/selectors'
+import { formatDate } from '../data/selectors'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
-import { Button, ButtonLink, Card, StatusPill, type PillTone } from '../ui/primitives'
+import { Select } from '../ui/controls'
+import {
+  GpuCompareDialog,
+  GpuHealthDialog,
+  GpuListingCard,
+  shareGpuListingLink,
+  useGpuHealthDiagnostics,
+} from '../ui/GpuListingCard'
+import { Button, ButtonLink, Card } from '../ui/primitives'
 import { ErrorState, LoadingBlock } from '../ui/states'
-
-function availabilityTone(status: string | null | undefined): PillTone {
-  const s = (status ?? '').toLowerCase()
-  if (s === 'available') return 'success'
-  if (s === 'maintenance') return 'warning'
-  return 'neutral'
-}
 
 export default function WishlistPage() {
   const section = getSection('wishlist')
@@ -41,12 +45,17 @@ export default function WishlistPage() {
   const navigate = useNavigate()
   const { state, workspace, refresh } = useCustomerWorkspace()
 
+  const [displayCurrency, setDisplayCurrency] = usePreferredCurrency()
   const [localWishlist, setLocalWishlist] = useState<string[]>(() => getLocalWishlistIds())
   // Listings removed in this view, hidden until the refreshed workspace confirms the removal.
   const [removed, setRemoved] = useState<Set<string>>(() => new Set())
   const [busyId, setBusyId] = useState<string | null>(null)
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const [comparedGpuIds, setComparedGpuIds] = useState<string[]>([])
+  const [showCompareModal, setShowCompareModal] = useState(false)
   const inFlight = useRef(new Set<string>())
+
+  const health = useGpuHealthDiagnostics()
 
   useEffect(() => {
     const onWishlistChange = () => setLocalWishlist(getLocalWishlistIds())
@@ -83,6 +92,7 @@ export default function WishlistPage() {
         setRemoved((prev) => new Set(prev).add(id))
         refresh()
       }
+      setComparedGpuIds((prev) => prev.filter((x) => x !== id))
       setMessage({ tone: 'success', text: `Removed ${name} from your wishlist.` })
     } catch (err) {
       setMessage({
@@ -101,6 +111,15 @@ export default function WishlistPage() {
     navigate(`/dashboard/app/deployments?gpu=${encodeURIComponent(listing.gpuModel)}`)
   }
 
+  const handleShare = async (listing: ListingView) => {
+    setMessage(await shareGpuListingLink(listing))
+  }
+
+  const toggleCompare = (id: string) => {
+    setComparedGpuIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  const comparedListings = wishlistListings.filter((l) => comparedGpuIds.includes(l.id))
   const isEmpty = wishlistListings.length === 0 && unavailable.length === 0
 
   return (
@@ -131,9 +150,23 @@ export default function WishlistPage() {
           <h2>Saved Hardware Wishlist</h2>
           <p>Bookmarked GPU instances saved for instant comparison and deployment.</p>
         </div>
-        <ButtonLink to="/dashboard/app/gpus" variant="primary" size="sm" className="cx-browse-mkt-btn">
-          Browse Marketplace
-        </ButtonLink>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Select
+            aria-label="Currency"
+            value={displayCurrency}
+            onChange={(e) => setDisplayCurrency(e.target.value as CurrencyCode)}
+            style={{ width: 'auto', minWidth: 112 }}
+          >
+            {CURRENCY_OPTIONS.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.code} ({c.symbol})
+              </option>
+            ))}
+          </Select>
+          <ButtonLink to="/dashboard/app/gpus" variant="primary" size="sm" className="cx-browse-mkt-btn">
+            Browse Marketplace
+          </ButtonLink>
+        </div>
       </div>
 
       {message && (
@@ -141,6 +174,22 @@ export default function WishlistPage() {
           <span>{message.text}</span>
         </div>
       )}
+
+      {comparedGpuIds.length > 0 ? (
+        <div className="cx-compare-banner">
+          <span className="cx-compare-banner__text">
+            Selected <strong>{comparedGpuIds.length}</strong> GPU models for side-by-side comparison.
+          </span>
+          <div className="cx-compare-banner__actions">
+            <Button variant="secondary" size="sm" onClick={() => setComparedGpuIds([])}>
+              Clear
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => setShowCompareModal(true)}>
+              View Comparison
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {/* ── Wishlist Content ── */}
       {state.status === 'error' && !workspace ? (
@@ -165,80 +214,22 @@ export default function WishlistPage() {
       ) : (
         <>
           {wishlistListings.length > 0 ? (
-            <div className="cx-wishlist-grid" role="list" aria-label="Bookmarked GPU instances">
+            <div className="cx-grid cx-grid--3 cx-listings" role="list" aria-label="Bookmarked GPU instances">
               {wishlistListings.map((item) => (
-                <div role="listitem" key={item.id} className="cx-wishlist-grid__item">
-                <Card as="article" className="cx-wishlist-card" aria-label={item.name}>
-                  {/* Card Top Row */}
-                  <div className="cx-wishlist-card__top">
-                    <span className="cx-wishlist-icon-box" aria-hidden="true">
-                      <Cpu size={20} />
-                    </span>
-                    <div className="cx-wishlist-card__top-actions">
-                      <StatusPill tone={availabilityTone(item.status)}>{item.status}</StatusPill>
-                      <button
-                        type="button"
-                        className="cx-wishlist-heart-btn"
-                        onClick={() => void handleRemove(item)}
-                        disabled={busyId === item.id}
-                        aria-busy={busyId === item.id || undefined}
-                        title="Remove from Wishlist"
-                        aria-label={`Remove ${item.name} from Wishlist`}
-                      >
-                        <Heart size={14} fill="#ef4444" color="#ef4444" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Title & Hardware Info */}
-                  <div className="cx-wishlist-card__body">
-                    <h3 className="cx-wishlist-card__title">{item.name}</h3>
-                    <p className="cx-wishlist-card__sub">
-                      {[item.vram ? `${item.vram} VRAM` : null, item.region].filter(Boolean).join(' · ') || 'Specifications not listed'}
-                    </p>
-                    {item.providerName ? <p className="cx-wishlist-card__provider">{item.providerName}</p> : null}
-
-                    {/* Specs Grid */}
-                    <div className="cx-wishlist-specs">
-                      <div className="cx-wishlist-spec-col">
-                        <span className="cx-wishlist-spec-label">Inventory</span>
-                        <strong className="cx-wishlist-spec-val">
-                          {item.quantity !== null ? `${item.quantity} GPUs` : 'Allocated on demand'}
-                        </strong>
-                      </div>
-                      <div className="cx-wishlist-spec-col">
-                        <span className="cx-wishlist-spec-label">Hourly Rate</span>
-                        <strong className="cx-wishlist-spec-val cx-wishlist-spec-val--price">
-                          {item.hourlyPrice !== null && item.currency
-                            ? `${formatCurrency(item.hourlyPrice, item.currency).replace(/\.00$/, '')}/hr`
-                            : item.hourlyPrice !== null
-                            ? `₹${item.hourlyPrice}/hr`
-                            : '—'}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Action Buttons */}
-                  <div className="cx-wishlist-card__actions">
-                    <Button
-                      variant="primary"
-                      className="cx-wishlist-btn-deploy"
-                      onClick={() => handleDeploy(item)}
-                      aria-label={`Select and deploy ${item.name}`}
-                    >
-                      Select & Deploy →
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      className="cx-wishlist-btn-remove"
-                      onClick={() => void handleRemove(item)}
-                      disabled={busyId === item.id}
-                    >
-                      {busyId === item.id ? 'Removing…' : 'Remove'}
-                    </Button>
-                  </div>
-                </Card>
+                <div role="listitem" key={item.id} className="cx-grid__item">
+                  <GpuListingCard
+                    listing={item}
+                    displayCurrency={displayCurrency}
+                    healthItem={health.resolveHealthItem(item)}
+                    saved={true}
+                    busy={busyId === item.id}
+                    isCompared={comparedGpuIds.includes(item.id)}
+                    onToggleSaved={() => void handleRemove(item)}
+                    onToggleCompare={() => toggleCompare(item.id)}
+                    onDeploy={() => handleDeploy(item)}
+                    onShare={() => void handleShare(item)}
+                    onCheckHealth={() => void health.handleOpenHealth(item)}
+                  />
                 </div>
               ))}
             </div>
@@ -273,6 +264,32 @@ export default function WishlistPage() {
           ) : null}
         </>
       )}
+
+      <GpuCompareDialog
+        open={showCompareModal}
+        comparedListings={comparedListings}
+        displayCurrency={displayCurrency}
+        onClose={() => setShowCompareModal(false)}
+        onClearAll={() => {
+          setComparedGpuIds([])
+          setShowCompareModal(false)
+        }}
+        onRemove={toggleCompare}
+        onDeploy={handleDeploy}
+      />
+
+      <GpuHealthDialog
+        open={health.showHealthModal}
+        selectedHealthGpu={health.selectedHealthGpu}
+        healthReport={health.healthReport}
+        healthLoading={health.healthLoading}
+        selectedModelPreset={health.selectedModelPreset}
+        readinessResult={health.readinessResult}
+        readinessLoading={health.readinessLoading}
+        onClose={() => health.setShowHealthModal(false)}
+        onSelectModelPreset={(preset) => void health.handleModelPresetChange(preset)}
+        onDeploy={handleDeploy}
+      />
     </div>
   )
 }

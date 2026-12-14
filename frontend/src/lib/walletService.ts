@@ -10,6 +10,7 @@
 import { getSession, ensureFreshSession } from './authStore'
 import { sessionAuthHeaders } from './sessionAuth'
 import { apiErrorDetail } from './apiConfig'
+import type { CurrencyCode } from './currency'
 
 const NOTIFICATIONS_API_BASE =
   (import.meta.env.VITE_NOTIFICATIONS_API_ENDPOINT as string | undefined)?.replace(/\/$/, '') ||
@@ -159,7 +160,8 @@ export async function fetchWalletBalance(): Promise<{
 export async function topUpWallet(
   amount: number,
   idempotencyKey?: string,
-  description?: string
+  description?: string,
+  currency: CurrencyCode = 'INR',
 ): Promise<{
   ok: boolean
   result?: WalletTransactionResult
@@ -190,6 +192,7 @@ export async function topUpWallet(
       headers: getAuthHeaders(),
       body: JSON.stringify({
         amount,
+        currency,
         idempotency_key: idemKey,
         description: description || 'Wallet top-up (Demo)',
       }),

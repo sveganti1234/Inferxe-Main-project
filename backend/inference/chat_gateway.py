@@ -1,10 +1,12 @@
 """
 OpenAI-compatible chat gateway: POST /api/v1/chat/completions and GET /api/v1/models (routes.py).
 
-One request names a model three ways:
+One request names a model four ways:
   "groq/openai/gpt-oss-20b"   that provider only (pinned)
   "openai/gpt-oss-20b"        any enabled provider serving the model, ordered by `route`, the rest as fallbacks
+  "code"                      any enabled endpoint built for that capability (llm_router.TAGS), ordered by `route`
   "auto"                      any enabled model, ordered by `route`
+A model name always wins over a tag. Free endpoints answer only when named, never through a tag or "auto".
 NVIDIA's configured models (NVIDIA_MODEL / NVIDIA_ALLOWED_MODELS) are answered by NVIDIA alone.
 
 Every attempt is recorded in inference_requests (a failed attempt as a failed row), so the provider stats below and the
@@ -56,41 +58,54 @@ Recorder = Callable[[str, str, str, int, int, int, Optional[str]], None]
 
 
 class ChatGatewayError(Exception):
-    def __init__(self, status_code: int, message: str, attempts: Optional[List[Dict[str, Any]]] = None):
+    def __init__(
+        self,
+        status_code: int,
+        message: str,
+        attempts: Optional[List[Dict[str, Any]]] = None,
+        *,
+        reason: Optional[str] = None,
+        provider: Optional[str] = None,
+    ):
         super().__init__(message)
         self.status_code = status_code
         self.message = message
         self.attempts = attempts or []
+        self.reason = reason
+        self.provider = provider
 
 
 def _endpoints(model: str, route: str) -> List[Tuple[str, OpenAICompatibleChatAdapter, str]]:
     """(gateway id, adapter, upstream model) to try, best first."""
     if model in configured_models()[1]:
         if not nvidia_key_configured():
-            raise ChatGatewayError(503, "NVIDIA is not enabled on this server.")
+            raise ChatGatewayError(503, "NVIDIA is not enabled on this server.", reason="provider_unconfigured", provider="nvidia")
         return [(model, _NVIDIA, model)]
     ids = route_candidates(model, route, latency_ms={k: v["p50_latency_ms"] for k, v in _cached_stats().items() if v["p50_latency_ms"] is not None})
     if not ids:
-        known = model == AUTO_MODEL or any(canonical_model(m["id"]) == model or m["id"] == model for m in gateway_catalog())
+        known = model == AUTO_MODEL or any(
+            canonical_model(m["id"]) == model or m["id"] == model or model in m["tags"] for m in gateway_catalog())
         if known:
-            raise ChatGatewayError(503, f"No provider serving '{model[:100]}' is enabled on this server.")
-        raise ChatGatewayError(404, f"Unknown model '{model[:100]}'. List models with GET /api/v1/models.")
+            raise ChatGatewayError(503, f"No provider serving '{model[:100]}' is enabled on this server.", reason="model_unconfigured")
+        raise ChatGatewayError(404, f"Unknown model '{model[:100]}'. List models with GET /api/v1/models.", reason="model_unknown")
     result = []
     for model_id in ids[:MAX_ATTEMPTS]:
         adapter, upstream = resolve_gateway_model(model_id)
         if adapter.is_available():
             result.append((model_id, adapter, upstream))
     if not result:
-        raise ChatGatewayError(503, f"Provider '{ids[0].partition('/')[0]}' is not enabled on this server.")
+        missing_provider = ids[0].partition('/')[0]
+        raise ChatGatewayError(503, f"Provider '{missing_provider}' is not enabled on this server.", reason="provider_unconfigured", provider=missing_provider)
     return result
 
 
 def _final_error(attempts: List[Dict[str, Any]], last: Optional[BaseException]) -> ChatGatewayError:
+    last_provider = attempts[-1].get("provider") if attempts else None
     if isinstance(last, RateLimitError):
-        return ChatGatewayError(429, "Upstream rate limit reached on every provider tried. Retry shortly.", attempts)
+        return ChatGatewayError(429, "Upstream rate limit reached on every provider tried. Retry shortly.", attempts, reason="rate_limit", provider=last_provider)
     if isinstance(last, (APITimeoutError, httpx.TimeoutException, TimeoutError)):
-        return ChatGatewayError(504, "Upstream model request timed out.", attempts)
-    return ChatGatewayError(502, "Every provider tried failed to answer. Retry shortly.", attempts)
+        return ChatGatewayError(504, "Upstream model request timed out.", attempts, reason="timeout", provider=last_provider)
+    return ChatGatewayError(502, "Every provider tried failed to answer. Retry shortly.", attempts, reason="upstream_failed", provider=last_provider)
 
 
 def _ms(start: float) -> int:
@@ -138,7 +153,17 @@ def _sse(payload: Dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, separators=(',', ':'))}\n\n"
 
 
-def stream(*, model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float, route: str, record: Recorder) -> Iterator[str]:
+def stream(
+    *,
+    model: str,
+    messages: List[Dict[str, str]],
+    max_tokens: int,
+    temperature: float,
+    route: str,
+    record: Recorder,
+    on_complete: Optional[Callable[[Dict[str, Any]], None]] = None,
+    on_stream_error: Optional[Callable[[BaseException, str, str, int], None]] = None,
+) -> Iterator[str]:
     """Server-sent events in OpenAI's chat.completion.chunk format, ending with a usage chunk and `data: [DONE]`.
 
     Falls back to the next endpoint only while no text has been sent; after that an upstream failure ends the stream
@@ -160,11 +185,34 @@ def stream(*, model: str, messages: List[Dict[str, str]], max_tokens: int, tempe
             record(adapter.provider_id, model_id, "failed", 0, 0, _ms(start), f"Upstream error: {type(exc).__name__}")
             continue
         attempts.append({"model": model_id, "provider": adapter.provider_id, "status": "success"})
-        return _relay(first, events, model_id, adapter.provider_id, messages, start, attempts, record)
+        return _relay(
+            first,
+            events,
+            model_id,
+            adapter.provider_id,
+            messages,
+            start,
+            attempts,
+            record,
+            on_complete=on_complete,
+            on_stream_error=on_stream_error,
+        )
     raise _final_error(attempts, last)
 
 
-def _relay(first, events, model_id: str, provider: str, messages, start: float, attempts, record: Recorder) -> Iterator[str]:
+def _relay(
+    first,
+    events,
+    model_id: str,
+    provider: str,
+    messages,
+    start: float,
+    attempts,
+    record: Recorder,
+    *,
+    on_complete: Optional[Callable[[Dict[str, Any]], None]] = None,
+    on_stream_error: Optional[Callable[[BaseException, str, str, int], None]] = None,
+) -> Iterator[str]:
     chunk_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
     base = {"id": chunk_id, "object": "chat.completion.chunk", "created": created, "model": model_id, "provider": provider}
@@ -190,11 +238,27 @@ def _relay(first, events, model_id: str, provider: str, messages, start: float, 
         latency = _ms(start)
         recorded = True
         record(provider, model_id, "success", usage["prompt_tokens"], usage["completion_tokens"], latency, None)
+        if on_complete is not None:
+            try:
+                on_complete({
+                    "model": model_id,
+                    "provider": provider,
+                    "usage": usage,
+                    "latency_ms": latency,
+                    "attempts": attempts,
+                })
+            except Exception as cb_err:  # noqa: BLE001 - never interrupt stream output
+                logger.warning("Stream notification callback failed (%s).", type(cb_err).__name__)
         yield _sse({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
         yield _sse({**base, "choices": [], "usage": usage, "latency_ms": latency, **_billing(model_id, usage), "attempts": attempts})
         yield "data: [DONE]\n\n"
     except _ENDPOINT_ERRORS as exc:
         logger.warning("chat stream %s broke mid-reply (%s): %s", model_id, type(exc).__name__, sanitize_diagnostic_text(exc))
+        if on_stream_error is not None:
+            try:
+                on_stream_error(exc, model_id, provider, _ms(start))
+            except Exception as cb_err:  # noqa: BLE001
+                logger.warning("Stream error notification callback failed (%s).", type(cb_err).__name__)
         yield _sse({"error": {"message": "The provider stopped answering mid-reply. Retry the request.", "type": "upstream_error"}})
         yield "data: [DONE]\n\n"
     finally:
@@ -213,15 +277,23 @@ def _estimated_usage(messages: List[Dict[str, str]], out_chars: int, model_id: s
 
 
 def list_models() -> Dict[str, Any]:
-    """OpenAI `list` of models: every gateway endpoint (pinned), every canonical model and "auto" (routed), NVIDIA's."""
+    """OpenAI `list` of models: every gateway endpoint (pinned), every canonical model, tag and "auto" (routed), NVIDIA's."""
     endpoints = gateway_catalog()
     stats = _cached_stats()
     data: List[Dict[str, Any]] = []
     for m in endpoints:
         data.append({
             "id": m["id"], "object": "model", "created": 0, "owned_by": m["provider"], "enabled": m["enabled"],
-            "model": canonical_model(m["id"]), **customer_price_per_1m(m["id"]), "stats": stats.get(m["id"]),
+            "model": canonical_model(m["id"]), "tags": m["tags"], "free": m["free"],
+            **customer_price_per_1m(m["id"]), "stats": stats.get(m["id"]),
         })
+    by_tag: Dict[str, List[str]] = {}
+    for m in endpoints:
+        if m["enabled"] and not m["free"]:  # a tag never routes to free capacity, so don't advertise it as doing so
+            for tag in m["tags"]:
+                by_tag.setdefault(tag, []).append(m["id"])
+    for tag, ids in sorted(by_tag.items()):
+        data.append({"id": tag, "object": "model", "created": 0, "owned_by": "inferxe-router", "enabled": True, "providers": sorted(ids)})
     by_model: Dict[str, List[str]] = {}
     for m in endpoints:
         if m["enabled"]:

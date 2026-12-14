@@ -14,8 +14,8 @@ import {
   markNotificationRead,
 } from '../data/serviceClients'
 import { formatDateTime, formatRelativeTime } from '../data/selectors'
-import type { NotificationItem } from '../data/types'
-import { useCustomerWorkspace } from '../data/WorkspaceContext'
+import type { NotificationItem, NotificationPortal } from '../data/types'
+import { useOptionalCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
 import { InlineStatus, Segmented } from '../ui/controls'
@@ -31,10 +31,10 @@ function toApiError(err: unknown): CustomerApiError {
   return err instanceof CustomerApiError ? err : new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
 }
 
-export default function NotificationsPage() {
+export default function NotificationsPage({ portal }: { portal?: NotificationPortal } = {}) {
   const section = getSection('notifications')
   usePageMeta(section.label, section.description)
-  const { refresh: refreshWorkspace } = useCustomerWorkspace()
+  const workspaceCtx = useOptionalCustomerWorkspace()
 
   const [filter, setFilter] = useState<Filter>('all')
   const [items, setItems] = useState<NotificationItem[]>([])
@@ -56,7 +56,7 @@ export default function NotificationsPage() {
     setStatus('loading')
     setError(null)
     try {
-      const page = await fetchNotifications({ limit: PAGE_SIZE, offset: 0, unreadOnly: nextFilter === 'unread' })
+      const page = await fetchNotifications({ limit: PAGE_SIZE, offset: 0, unreadOnly: nextFilter === 'unread', portal })
       if (requestId !== requestRef.current) return
       setItems(page.items)
       setTotal(page.total)
@@ -67,21 +67,34 @@ export default function NotificationsPage() {
       setError(toApiError(err))
       setStatus('error')
     }
-  }, [])
+    },
+    [portal],
+  )
 
   useEffect(() => {
     void load(filter)
   }, [filter, load])
 
+  useEffect(() => {
+    const onSynced = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ hasNew?: boolean }>).detail
+      if (detail?.hasNew) {
+        void load(filter)
+      }
+    }
+    window.addEventListener('inferxe_notifications_synced', onSynced)
+    return () => window.removeEventListener('inferxe_notifications_synced', onSynced)
+  }, [filter, load])
+
   const afterChange = () => {
     announceNotificationsChanged()
-    refreshWorkspace()
+    workspaceCtx?.refresh()
   }
 
   const loadMore = async () => {
     setLoadingMore(true)
     try {
-      const page = await fetchNotifications({ limit: PAGE_SIZE, offset: items.length, unreadOnly: filter === 'unread' })
+      const page = await fetchNotifications({ limit: PAGE_SIZE, offset: items.length, unreadOnly: filter === 'unread', portal })
       setItems((prev) => [...prev, ...page.items.filter((n) => !prev.some((p) => p.id === n.id))])
       setTotal(page.total)
       setUnread(page.unread_count)
@@ -114,7 +127,7 @@ export default function NotificationsPage() {
     setMarkingAll(true)
     setActionMessage(null)
     try {
-      const updated = await markAllNotificationsRead()
+      const updated = await markAllNotificationsRead(portal)
       setUnread(0)
       if (filter === 'unread') {
         setItems([])

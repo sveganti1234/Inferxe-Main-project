@@ -8,6 +8,7 @@ import { LinkButton } from '../components/ui/Button'
 import { Glass } from '../components/ui/Glass'
 import { Reveal, Stagger, StaggerItem } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
+import { CurrencySelector } from '../components/widgets/CurrencySelector'
 import { GpuStudio } from '../components/widgets/GpuStudio'
 import { BENCH_METRICS } from '../data/content'
 import { GPUS } from '../data/gpus'
@@ -49,15 +50,18 @@ export default function Gpus() {
 
       <section className="section">
         <div className="container">
-          <SectionHead
-            eyebrow="Catalogue"
-            title={
-              <>
-                Six GPU classes, <span className="grad-text">one role each.</span>
-              </>
-            }
-            lead="What each class is best used for, and where it sits in the Inferxe plan. Search by name, architecture or use."
-          />
+          <div className="row row--between row--wrap" style={{ gap: 16, marginBottom: 18 }}>
+            <SectionHead
+              eyebrow="Catalogue"
+              title={
+                <>
+                  Six GPU classes, <span className="grad-text">one role each.</span>
+                </>
+              }
+              lead="What each class is best used for, and where it sits in the Inferxe plan. Search by name, architecture or use."
+            />
+            <CurrencySelector compact label="Catalogue currency" />
+          </div>
           <Catalogue />
         </div>
       </section>

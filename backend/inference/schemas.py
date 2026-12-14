@@ -332,6 +332,10 @@ class GpuDeploymentCreateRequest(BaseModel):
     ssh_key_ids: List[uuid.UUID] = Field(default_factory=list, max_length=10, description="IDs of the customer's registered SSH keys")
     idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=128,
                                            description="Retries with the same key return the same deployment")
+    source_portal: Optional[Literal["gpu", "llm"]] = Field(
+        default=None,
+        description="Optional origin portal ('llm' tags dedicated model deployments for LLM notifications).",
+    )
 
     @field_validator("name", "model_name", "gpu_id")
     @classmethod

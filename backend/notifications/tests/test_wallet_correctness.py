@@ -229,3 +229,60 @@ def test_wallet_endpoint_rejects_nan_and_infinity_with_400(wallet):
         assert wallet.transactions == []
     finally:
         main.app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "currency, entered, expected_inr",
+    [
+        ("INR", 500, "500.00"),
+        ("USD", 10, "850.00"),
+        ("EUR", 10, "920.00"),
+        ("GBP", 10, "1080.00"),
+        ("AED", 10, "231.50"),
+    ],
+)
+def test_wallet_recharge_supports_all_five_currencies(wallet, currency, entered, expected_inr):
+    res = NotificationService.process_wallet_recharge(
+        "u1", entered, idempotency_key=f"cur_{currency}", currency=currency
+    )
+    assert res["status"] == "success"
+    assert res["amount"] == float(Decimal(expected_inr))
+    assert wallet.balance == Decimal(expected_inr)
+
+
+def test_wallet_recharge_rejects_unsupported_currency(wallet):
+    with pytest.raises(ValueError, match="Unsupported currency"):
+        NotificationService.process_wallet_recharge("u1", 10, currency="JPY")
+
+
+def test_wallet_router_accepts_five_currencies_and_enforces_inr_ceiling(wallet, monkeypatch):
+    from fastapi import HTTPException
+    from backend.notifications import router as wallet_router
+    from backend.notifications.auth import AuthenticatedUser
+
+    monkeypatch.setenv("WALLET_SELF_RECHARGE_ENABLED", "true")
+    user = AuthenticatedUser(user_id="u1", email="u1@example.test", roles=["customer"], claims={})
+
+    for cur, amt, expected_inr in [("INR", 100, 100.0), ("USD", 10, 850.0), ("EUR", 10, 920.0), ("GBP", 10, 1080.0), ("AED", 10, 231.5)]:
+        res = wallet_router.process_wallet_transaction(
+            wallet_router.WalletTransactionRequest(amount=amt, currency=cur),
+            user=user,
+        )
+        assert res["status"] == "success"
+        assert res["amount"] == expected_inr
+        if cur != "INR":
+            assert res["original_currency"] == cur
+
+    with pytest.raises(HTTPException) as too_high:
+        wallet_router.process_wallet_transaction(
+            wallet_router.WalletTransactionRequest(amount=2000, currency="USD"),
+            user=user,
+        )
+    assert too_high.value.status_code == 400
+
+    with pytest.raises(HTTPException) as bad_cur:
+        wallet_router.process_wallet_transaction(
+            wallet_router.WalletTransactionRequest(amount=10, currency="CAD"),
+            user=user,
+        )
+    assert bad_cur.value.status_code == 400

@@ -8,6 +8,7 @@
 import { memo } from 'react'
 import { X } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import type { NotificationPortal } from '../data/types'
 import { useCustomerNotificationToasts, type CustomerToastItem } from './useCustomerNotificationToasts'
 
 interface CustomerToastProps {
@@ -36,7 +37,17 @@ export const CustomerToastCard = memo(function CustomerToastCard({ toast, onDism
       </div>
 
       <div className="cx-toast__content mw-toast-content">
-        <div className="cx-toast__title mw-toast-title">{toast.title}</div>
+        <div className="cx-toast__head">
+          <div className="cx-toast__title mw-toast-title">{toast.title}</div>
+          <time
+            className="cx-toast__time"
+            dateTime={toast.createdAtIso}
+            title={toast.createdAtTitle || undefined}
+            data-testid="customer-toast-time"
+          >
+            {toast.createdAtLabel}
+          </time>
+        </div>
         {toast.message ? (
           <div className="cx-toast__message mw-toast-desc">{toast.message}</div>
         ) : null}
@@ -61,10 +72,11 @@ export const CustomerToastCard = memo(function CustomerToastCard({ toast, onDism
 
 interface CustomerToastViewportProps {
   userId?: string | null
+  portal?: NotificationPortal
 }
 
-export function CustomerToastViewport({ userId }: CustomerToastViewportProps) {
-  const { toasts, dismissToast } = useCustomerNotificationToasts(userId)
+export function CustomerToastViewport({ userId, portal }: CustomerToastViewportProps) {
+  const { toasts, dismissToast } = useCustomerNotificationToasts(userId, portal)
 
   if (toasts.length === 0) return null
 

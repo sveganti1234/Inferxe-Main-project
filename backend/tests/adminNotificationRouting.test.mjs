@@ -7,6 +7,7 @@ import {
   isAdminNotificationRequest,
 } from '../api/supabaseApi.js'
 import { createAdminToken } from '../auth/adminAuth.js'
+import { createMockSupabaseMiddleware } from '../dev/mockSupabaseRest.js'
 
 const TEST_ADMIN_SECRET = '0814ce1e2d4fff285f2d31e3a5ca010bda3a77a290cfc83c53d93826a9b0d8fbde08437360eb55ed706d53ad9b811a11'
 process.env.ADMIN_SESSION_SECRET = TEST_ADMIN_SECRET
@@ -153,53 +154,33 @@ test('1. Admin Token Routing: Valid Admin HS256 tokens to /api/notifications pas
   }
 })
 
-test('2. Customer Token Routing: Valid customer tokens are handled by customer Supabase handler (next is NOT called)', async () => {
-  const fakeStore = {
-    profiles: [
-      { user_id: 'cust_abc_123', full_name: 'Test Customer', status: 'active', role: 'customer' },
-    ],
-    organization_members: [],
-    notifications: [
-      { id: 'notif_cust_1', user_id: 'cust_abc_123', title: 'Customer Notice', is_read: false },
-    ],
-  }
-  const fakeSupabase = createFakeSupabase(fakeStore)
-
-  const middleware = createSupabaseApiMiddleware({
-    authenticate: async () => ({ sub: 'cust_abc_123', token_use: 'id' }),
-    supabase: fakeSupabase,
-  })
-
-  const { req, res, getStatus, getBody } = makeMockReqRes('/api/notifications', 'GET', 'Bearer cognito-customer-token')
-  let nextCalled = false
-
-  await middleware(req, res, () => {
-    nextCalled = true
-  })
-
-  assert.equal(nextCalled, false, 'Expected customer request NOT to call next() (handled by Node customer API)')
-  assert.equal(getStatus(), 200)
-  assert.equal(getBody().total, 1)
-  assert.equal(getBody().items[0].title, 'Customer Notice')
-})
-
-test('3. Unauthenticated requests to /api/notifications are rejected with 401 (next is NOT called)', async () => {
+test('2. Customer Token Routing: Customer tokens to /api/notifications pass through to FastAPI 8002 (next is called)', async () => {
   const middleware = createSupabaseApiMiddleware()
-  const { req, res, getStatus, getBody } = makeMockReqRes('/api/notifications', 'GET', '')
-  let nextCalled = false
 
-  await middleware(req, res, () => {
-    nextCalled = true
-  })
+  const paths = [
+    '/api/notifications',
+    '/api/notifications?unread_only=true&limit=10&offset=0',
+    '/api/notifications/unread-count',
+    '/api/notifications/notif-123/read',
+    '/api/notifications/read-all',
+  ]
 
-  assert.equal(nextCalled, false, 'Unauthenticated request must not call next()')
-  assert.equal(getStatus(), 401, 'Unauthenticated request must be rejected with 401')
-  assert.equal(getBody().ok, false)
-  assert.match(getBody().error, /authentication/i)
+  for (const p of paths) {
+    const method = p.includes('/read') || p.includes('/read-all') ? 'PATCH' : 'GET'
+    const { req, res } = makeMockReqRes(p, method, 'Bearer cognito-customer-token')
+    let nextCalled = false
+
+    await middleware(req, res, () => {
+      nextCalled = true
+    })
+
+    assert.equal(nextCalled, true, `Expected customer request to ${p} to pass through to port 8002`)
+    assert.equal(res.statusCode, 200)
+  }
 })
 
-test('4. Tampered / invalid Admin HS256 tokens are rejected with 401 (next is NOT called)', async () => {
-  // Signed with a different, wrong secret
+test('3. Unauthenticated and invalid /api/notifications requests pass through to FastAPI 8002 and fail isAdminNotificationRequest check', async () => {
+  const middleware = createSupabaseApiMiddleware()
   const forgedToken = createAdminToken(
     {
       sub: 'hacker_admin',
@@ -210,68 +191,40 @@ test('4. Tampered / invalid Admin HS256 tokens are rejected with 401 (next is NO
       iat: Math.floor(Date.now() / 1000),
       exp: Math.floor(Date.now() / 1000) + 3600,
     },
-    '1111111111111111111111111111111111111111111111111111111111111111' // wrong secret
+    '1111111111111111111111111111111111111111111111111111111111111111'
   )
-
-  const middleware = createSupabaseApiMiddleware()
-  const { req, res, getStatus } = makeMockReqRes('/api/notifications', 'GET', `Bearer ${forgedToken}`)
-  let nextCalled = false
-
-  await middleware(req, res, () => {
-    nextCalled = true
-  })
-
-  assert.equal(nextCalled, false, 'Tampered admin token must not call next()')
-  assert.equal(getStatus(), 401, 'Tampered admin token must be rejected with 401')
-})
-
-test('5. Expired Admin tokens are rejected with 401 (next is NOT called)', async () => {
   const expiredToken = makeAdminToken({
-    exp: Math.floor(Date.now() / 1000) - 100, // expired 100 seconds ago
+    exp: Math.floor(Date.now() / 1000) - 100,
   })
 
-  const middleware = createSupabaseApiMiddleware()
-  const { req, res, getStatus } = makeMockReqRes('/api/notifications', 'GET', `Bearer ${expiredToken}`)
-  let nextCalled = false
-
-  await middleware(req, res, () => {
-    nextCalled = true
-  })
-
-  assert.equal(nextCalled, false, 'Expired admin token must not call next()')
-  assert.equal(getStatus(), 401, 'Expired admin token must be rejected with 401')
+  for (const authHeader of ['', `Bearer ${forgedToken}`, `Bearer ${expiredToken}`]) {
+    const { req, res } = makeMockReqRes('/api/notifications', 'GET', authHeader)
+    assert.equal(isAdminNotificationRequest(req), false)
+    let nextCalled = false
+    await middleware(req, res, () => {
+      nextCalled = true
+    })
+    assert.equal(nextCalled, true, 'All /api/notifications requests must pass through to port 8002')
+  }
 })
 
-test('6. User Isolation: Customer A can NEVER view Customer B notifications', async () => {
-  const fakeStore = {
-    profiles: [
-      { user_id: 'customer_A', full_name: 'Customer Alice', status: 'active', role: 'customer' },
-      { user_id: 'customer_B', full_name: 'Customer Bob', status: 'active', role: 'customer' },
-    ],
-    organization_members: [],
-    notifications: [
-      { id: 'notif_cust_A', user_id: 'customer_A', title: 'Confidential Notice A', is_read: false },
-      { id: 'notif_cust_B', user_id: 'customer_B', title: 'Confidential Notice B', is_read: false },
-    ],
-  }
-  const fakeSupabase = createFakeSupabase(fakeStore)
-
-  // Request as Customer A
-  const middlewareA = createSupabaseApiMiddleware({
-    authenticate: async () => ({ sub: 'customer_A', token_use: 'id' }),
-    supabase: fakeSupabase,
+test('4. Mock Supabase REST rejects /rest/v1/notifications so 5173/5174 never maintain a separate store', async (t) => {
+  const saved = process.env.INFERXE_LOCAL_MOCK_SUPABASE
+  process.env.INFERXE_LOCAL_MOCK_SUPABASE = '1'
+  t.after(() => {
+    if (saved === undefined) delete process.env.INFERXE_LOCAL_MOCK_SUPABASE
+    else process.env.INFERXE_LOCAL_MOCK_SUPABASE = saved
   })
 
-  const { req, res, getStatus, getBody } = makeMockReqRes('/api/notifications', 'GET', 'Bearer cust-A-token')
+  const mock = createMockSupabaseMiddleware()
+  const { req, res, getStatus, getBody } = makeMockReqRes('/rest/v1/notifications?user_id=eq.cust_1', 'GET')
   let nextCalled = false
-  await middlewareA(req, res, () => {
+
+  await mock(req, res, () => {
     nextCalled = true
   })
 
   assert.equal(nextCalled, false)
-  assert.equal(getStatus(), 200)
-  const itemsA = getBody().items
-  assert.equal(itemsA.length, 1)
-  assert.equal(itemsA[0].id, 'notif_cust_A')
-  assert.equal(itemsA.some((item) => item.user_id === 'customer_B'), false)
+  assert.equal(getStatus(), 410)
+  assert.equal(getBody().code, 'MOCK_NOTIFICATIONS_DISABLED')
 })

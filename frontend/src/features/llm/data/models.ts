@@ -50,6 +50,32 @@ export const SERVED_MODELS: Partial<Record<string, string>> = {
   'mistral-small-24b': 'mistralai/mistral-small-24b-instruct-2501',
 }
 
+export const FAMILY_DEVELOPER: Record<ModelFamily, string> = { Qwen: 'Alibaba Cloud (Qwen team)', Llama: 'Meta', Mistral: 'Mistral AI' }
+
+export interface ModelSource {
+  hfRepo: string
+  /** Hugging Face requires accepting the licence before download; null: not verified. */
+  gated: boolean | null
+  license: { name: string; url: string } | null
+  /** Tokens; null: not verified. */
+  nativeContext: number | null
+  maxContext: number | null
+}
+
+/**
+ * Copied from database/datasets/models/model_registry.json (updated 2026-11-25), which cites the model cards.
+ * Mistral 7B and Llama 3.1 70B are legacy entries there with no verified licence or context, so they stay null.
+ */
+export const MODEL_SOURCES: Record<string, ModelSource> = {
+  'qwen2.5-7b': { hfRepo: 'Qwen/Qwen2.5-7B-Instruct', gated: false, license: { name: 'Apache License 2.0', url: 'https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/blob/main/LICENSE' }, nativeContext: 32768, maxContext: 131072 },
+  'llama-3.1-8b': { hfRepo: 'meta-llama/Llama-3.1-8B-Instruct', gated: true, license: { name: 'Llama 3.1 Community License Agreement', url: 'https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct/blob/main/LICENSE' }, nativeContext: 131072, maxContext: 131072 },
+  'mistral-7b': { hfRepo: 'mistralai/Mistral-7B-Instruct-v0.3', gated: null, license: null, nativeContext: null, maxContext: null },
+  'qwen2.5-14b': { hfRepo: 'Qwen/Qwen2.5-14B-Instruct', gated: false, license: { name: 'Apache License 2.0', url: 'https://huggingface.co/Qwen/Qwen2.5-14B-Instruct/blob/main/LICENSE' }, nativeContext: 32768, maxContext: 131072 },
+  'mistral-small-24b': { hfRepo: 'mistralai/Mistral-Small-24B-Instruct-2501', gated: false, license: { name: 'Apache License 2.0', url: 'https://huggingface.co/mistralai/Mistral-Small-24B-Instruct-2501' }, nativeContext: 32768, maxContext: 32768 },
+  'qwen2.5-32b': { hfRepo: 'Qwen/Qwen2.5-32B-Instruct', gated: false, license: { name: 'Apache License 2.0', url: 'https://huggingface.co/Qwen/Qwen2.5-32B-Instruct/blob/main/LICENSE' }, nativeContext: 32768, maxContext: 131072 },
+  'llama-3.1-70b': { hfRepo: 'meta-llama/Llama-3.1-70B-Instruct', gated: null, license: null, nativeContext: null, maxContext: null },
+}
+
 export function selectModelRows(): ModelRow[] {
   return [...MODELS]
     .sort((a, b) => a.params - b.params || a.name.localeCompare(b.name))

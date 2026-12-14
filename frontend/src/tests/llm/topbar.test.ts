@@ -7,5 +7,6 @@ describe('LLM portal topbar crumbs', () => {
     expect(crumbForPath('/llm/models')).toEqual({ group: 'Browse', label: 'LLM Catalog' })
     expect(crumbForPath('/llm/playground')).toEqual({ group: 'Browse', label: 'Playground' })
     expect(crumbForPath('/llm/settings')).toEqual({ group: 'Account', label: 'Settings & Account' })
+    expect(crumbForPath('/llm/notifications')).toEqual({ group: 'Account', label: 'Notifications' })
   })
 })

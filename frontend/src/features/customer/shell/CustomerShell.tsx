@@ -43,7 +43,7 @@ export function CustomerShell() {
   const { state, workspace, refresh: refreshWorkspace, lastUpdated } = useCustomerWorkspace()
   const outlet = useOutlet()
   const refreshing = useResourceRefreshing()
-  const signals = useConsoleSignals()
+  const signals = useConsoleSignals('gpu')
   const [rail, setRail] = useState(readRail)
   const { theme, toggleTheme } = useConsoleTheme()
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -219,7 +219,7 @@ export function CustomerShell() {
           </main>
         </div>
       </div>
-      <CustomerToastViewport userId={profile?.email ?? workspace?.profile?.user_id ?? null} />
+      <CustomerToastViewport userId={workspace?.profile?.user_id ?? null} portal="gpu" />
     </div>
     </MotionConfig>
     </ConsoleSignalsContext.Provider>

@@ -5,7 +5,7 @@
  * serves (SERVED_MODELS); the rest say they are not served.
  */
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate, useOutletContext } from 'react-router-dom'
 import { BrainCircuit, Check, GitCompareArrows, Info, Search, X } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { fmtGB } from '../../../lib/calc'
@@ -13,7 +13,7 @@ import { Segmented, TextInput } from '../../customer/ui/controls'
 import { Button, ButtonLink, Card, CardHeader, Notice, PageHeader, StatusPill } from '../../customer/ui/primitives'
 import { EmptyState } from '../../customer/ui/states'
 import { useTilt } from '../../customer/ui/useTilt'
-import { useConsoleTheme } from '../../customer/shell/useConsoleTheme'
+import type { ConsoleTheme } from '../../customer/shell/useConsoleTheme'
 import '../../customer/styles/customer.css'
 import {
   DEFAULT_SCENARIO,
@@ -46,6 +46,90 @@ function cheapestOffer(modelId: string, endpoints: Endpoint[] | null | undefined
 
 const quantLabel = (q: Quant) => QUANTS.find((x) => x.id === q)?.label ?? q
 
+const totalPrice = (e: Endpoint) => e.inputPer1m + e.outputPer1m
+
+/** Models the gateway serves that the static catalogue has no card for: one entry per model, its cheapest enabled offer. */
+function gatewayOnlyModels(endpoints: Endpoint[] | null | undefined): Endpoint[] {
+  const catalogued = new Set(Object.values(SERVED_MODELS))
+  const best = new Map<string, Endpoint>()
+  for (const e of endpoints ?? []) {
+    if (!e.enabled || catalogued.has(e.model)) continue
+    const cur = best.get(e.model)
+    if (!cur || totalPrice(e) < totalPrice(cur)) best.set(e.model, e)
+  }
+  return [...best.values()].sort((a, b) => a.model.localeCompare(b.model))
+}
+
+const NOT_PUBLISHED = 'Not published'
+
+/**
+ * A served model with no static specifications, in the same layout as ModelCard: every slot is kept, and the
+ * figures the catalogue does not have say "Not published" rather than a guess.
+ */
+function GatewayModelCard({ offer }: { offer: Endpoint }) {
+  const tilt = useTilt()
+  const slash = offer.model.indexOf('/')
+  const developer = slash > 0 ? offer.model.slice(0, slash) : offer.provider
+  const name = slash > 0 ? offer.model.slice(slash + 1) : offer.model
+  return (
+    <div className="cx-tilt" {...tilt}>
+      <Card as="article" className="cx-listing cx-model" aria-label={offer.model}>
+        <div className="cx-listing__top-row">
+          <span className="cx-listing__icon-badge" aria-hidden="true">
+            <BrainCircuit size={19} />
+          </span>
+          <StatusPill tone="info">{developer}</StatusPill>
+          <span className="cx-model__params" style={{ marginLeft: 'auto' }}>
+            {offer.free ? 'Free · dev & testing' : `via ${offer.provider}`}
+          </span>
+        </div>
+
+        <div className="cx-listing__titles">
+          <h3 className="cx-listing__model">{name}</h3>
+          <p className="cx-listing__subtitle">{offer.tags.length ? offer.tags.join(' · ') : 'General purpose'}</p>
+        </div>
+
+        <dl className="cx-kv cx-listing__specs">
+          <div className="cx-listing__spec">
+            <dt>Parameters</dt>
+            <dd>{NOT_PUBLISHED}</dd>
+          </div>
+          <div className="cx-listing__spec">
+            <dt>Family</dt>
+            <dd>{developer}</dd>
+          </div>
+        </dl>
+
+        <div className="cx-listing__metrics">
+          <div>
+            <span className="cx-listing__metric-label">WEIGHTS</span>
+            <strong className="cx-listing__metric-val cx-listing__metric-val--price">{NOT_PUBLISHED}</strong>
+          </div>
+          <div>
+            <span className="cx-listing__metric-label">KV CACHE / TOKEN</span>
+            <strong className="cx-listing__metric-val">{NOT_PUBLISHED}</strong>
+          </div>
+        </div>
+
+        <p className="cx-small cx-model__price">
+          <strong>{formatPrice(offer.inputPer1m)}</strong> input · <strong>{formatPrice(offer.outputPer1m)}</strong> output
+          per 1M tokens
+        </p>
+
+        <div className="cx-listing__actions-bar">
+          <ButtonLink variant="primary" size="sm" to={`${LLM_PATHS.playground}?model=${encodeURIComponent(offer.id)}`}>
+            Try in Playground
+          </ButtonLink>
+          {/* the comparison table is built from reference specifications, which this model has none of */}
+          <Button variant="secondary" size="sm" disabled aria-label={`${name} has no reference specifications to compare`}>
+            <GitCompareArrows size={14} /> Compare
+          </Button>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
 function ModelCard({
   model,
   quant,
@@ -62,9 +146,18 @@ function ModelCard({
   onToggleCompare: () => void
 }) {
   const tilt = useTilt()
+  const navigate = useNavigate()
+  const detailsPath = `${LLM_PATHS.models}/${model.id}`
 
   return (
-    <div className="cx-tilt" {...tilt}>
+    <div
+      className="cx-tilt llm-model-card--clickable"
+      {...tilt}
+      // the whole card opens the details page; its own buttons and links keep their actions
+      onClick={(e) => {
+        if (!(e.target as HTMLElement).closest('button, a')) navigate(detailsPath)
+      }}
+    >
       {/* Same building blocks (cx-listing__*) as the GPU marketplace cards, so both share one look */}
       <Card as="article" className="cx-listing cx-model" aria-label={model.name}>
         <div className="cx-listing__top-row">
@@ -78,7 +171,11 @@ function ModelCard({
         </div>
 
         <div className="cx-listing__titles">
-          <h3 className="cx-listing__model">{model.name}</h3>
+          <h3 className="cx-listing__model">
+            <Link to={detailsPath} className="llm-model-card__title">
+              {model.name}
+            </Link>
+          </h3>
           <p className="cx-listing__subtitle">{model.architecture}</p>
         </div>
 
@@ -223,7 +320,8 @@ function ComparePanel({
 
 export default function ModelsPage() {
   usePageMeta('LLM Catalog · LLM Portal', 'Browse open-weight models and compare their specifications.')
-  const { theme } = useConsoleTheme()
+  // the shell's theme, so the page follows the topbar toggle
+  const theme = useOutletContext<ConsoleTheme | undefined>() ?? 'forest'
   const rows = useMemo(selectModelRows, [])
   const [query, setQuery] = useState('')
   const [family, setFamily] = useState<ModelFamily | 'all'>('all')
@@ -243,6 +341,11 @@ export default function ModelsPage() {
   }, [])
 
   const filtered = filterModels(rows, { query, family })
+  const allServed = useMemo(() => gatewayOnlyModels(endpoints), [endpoints])
+  const q = query.trim().toLowerCase()
+  // they belong to none of the catalogue families, so a family filter hides them
+  const served = family === 'all' ? allServed.filter((e) => [e.model, ...e.tags].some((v) => v.toLowerCase().includes(q))) : []
+  const shown = filtered.length + served.length
   const comparedModels = compare.map((id) => rows.find((m) => m.id === id)).filter((m): m is ModelRow => Boolean(m))
   const toggleCompare = (id: string) =>
     setCompare((cur) => (cur.includes(id) ? cur.filter((c) => c !== id) : cur.length >= MAX_COMPARE ? cur : [...cur, id]))
@@ -285,11 +388,11 @@ export default function ModelsPage() {
               options={[{ value: 'all', label: 'All' }, ...MODEL_FAMILIES.map((f) => ({ value: f, label: f }))]}
             />
             <span className="cx-muted cx-small" aria-live="polite">
-              {filtered.length} of {rows.length} models
+              {shown} of {rows.length + allServed.length} models
             </span>
           </div>
 
-          {filtered.length === 0 ? (
+          {shown === 0 ? (
             <Card>
               <EmptyState
                 icon={<BrainCircuit size={24} />}
@@ -320,6 +423,11 @@ export default function ModelsPage() {
                     compareFull={compare.length >= MAX_COMPARE}
                     onToggleCompare={() => toggleCompare(m.id)}
                   />
+                </div>
+              ))}
+              {served.map((e) => (
+                <div role="listitem" key={e.model} className="cx-grid__item">
+                  <GatewayModelCard offer={e} />
                 </div>
               ))}
             </div>

@@ -125,7 +125,7 @@ export default function App() {
   const onPublicPage = !isDashboard && !isLlmPortal && !isAuth
   useEffect(() => {
     if (!onPublicPage) return
-    const id = window.setTimeout(() => void loadLogin(), 1500)
+    const id = window.setTimeout(() => void loadLogin(), 150)
     return () => window.clearTimeout(id)
   }, [onPublicPage])
 
@@ -371,7 +371,7 @@ export default function App() {
       <Footer />
       <AnimatePresence>
         {background && (
-          <AuthModal key="auth-modal" onClose={closeAuthModal} contentKey={location.pathname}>
+          <AuthModal key="auth-modal" onClose={closeAuthModal}>
             <Suspense fallback={<PageFallback />}>
               <Login
                 modal

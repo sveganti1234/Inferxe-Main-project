@@ -6,7 +6,8 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider'
 import { authenticateCognitoRequest, readCustomerJsonBody, sendCustomerJson } from '../auth/customerAuth.js'
 import { extractAdminTokenFromRequest, verifyAdminSession, verifyAdminToken } from '../auth/adminAuth.js'
-import { getSupabaseAdminClient } from '../lib/supabase.js'
+import { getSupabaseAdminClient, isLocalMockSupabaseEnabled } from '../lib/supabase.js'
+import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
 
@@ -60,7 +61,14 @@ function getBearerToken(req) {
     : ''
 }
 
-export async function getCustomerContext(req, deps = {}) {
+const CUSTOMER_CONTEXT_CACHE_TTL_MS = 10_000
+const customerContextCache = new Map()
+
+function invalidateCustomerContextCache(userId) {
+  if (userId) customerContextCache.delete(userId)
+}
+
+export async function getCustomerContext(req, deps = {}, options = {}) {
   // deps: test-only injection; production always uses the real verifier and admin client.
   const claims = await (deps.authenticate || authenticateCognitoRequest)(req)
   let supabase
@@ -74,19 +82,37 @@ export async function getCustomerContext(req, deps = {}) {
     throw error
   }
 
+  const skipMemberships = Boolean(options.skipMemberships)
+  const useContextCache = !deps.supabase && !isTestRun()
+  const now = Date.now()
+  if (useContextCache) {
+    const cached = customerContextCache.get(claims.sub)
+    if (cached && cached.expiresAt > now && (skipMemberships || cached.hasMemberships)) {
+      return {
+        claims,
+        profile: cached.profile,
+        memberships: cached.memberships,
+        organizationIds: cached.organizationIds,
+        supabase,
+      }
+    }
+  }
+
   // Both lookups depend only on the token's sub, so run them concurrently (one round-trip of
-  // latency instead of two). The profile checks below still run first, so error precedence is unchanged.
+  // latency instead of two). Storage-only routes skip unused organization_members lookup.
   const [result, membershipResult] = await Promise.all([
     supabase
       .from('profiles')
       .select('user_id, full_name, email, username, avatar_path, role, status, organization_id')
       .eq('user_id', claims.sub)
       .maybeSingle(),
-    supabase
-      .from('organization_members')
-      .select(WORKSPACE_SELECTS.organization_members)
-      .eq('user_id', claims.sub)
-      .eq('status', 'active'),
+    skipMemberships
+      ? Promise.resolve({ data: [], error: null })
+      : supabase
+          .from('organization_members')
+          .select(WORKSPACE_SELECTS.organization_members)
+          .eq('user_id', claims.sub)
+          .eq('status', 'active'),
   ])
 
   if (result.error) throw result.error
@@ -110,15 +136,26 @@ export async function getCustomerContext(req, deps = {}) {
   }
   if (membershipResult.error) throw membershipResult.error
 
+  const memberships = membershipResult.data || []
   const organizationIds = [...new Set([
     profileData.organization_id,
-    ...(membershipResult.data || []).map((membership) => membership.organization_id),
+    ...memberships.map((membership) => membership.organization_id),
   ].filter(Boolean))]
+
+  if (useContextCache) {
+    customerContextCache.set(claims.sub, {
+      profile: profileData,
+      memberships,
+      organizationIds,
+      hasMemberships: !skipMemberships,
+      expiresAt: now + CUSTOMER_CONTEXT_CACHE_TTL_MS,
+    })
+  }
 
   return {
     claims,
     profile: profileData,
-    memberships: membershipResult.data || [],
+    memberships,
     organizationIds,
     supabase,
   }
@@ -192,6 +229,93 @@ async function getRecentInferenceRequests(supabase, userId) {
  * Follows existing notification schema conventions (detail, message, related_entity_id, metadata).
  * Failures are caught and logged without disrupting the calling deployment or status flow.
  */
+function getNotificationsServiceBaseUrl() {
+  const port = parseInt(process.env.NOTIFICATIONS_PORT || '8002', 10) || 8002
+  return `http://127.0.0.1:${port}`
+}
+
+function buildInternalServiceHeaders() {
+  const secret = String(
+    process.env.NOTIFICATIONS_INTERNAL_SECRET || process.env.ADMIN_SESSION_SECRET || '',
+  ).trim()
+  if (!secret) return null
+  const ts = String(Math.floor(Date.now() / 1000))
+  const sig = crypto
+    .createHmac('sha256', secret)
+    .update(`${ts}:inferxe-internal-notifications`)
+    .digest('hex')
+  return {
+    'X-Internal-Timestamp': ts,
+    'X-Internal-Signature': sig,
+  }
+}
+
+async function fetchNotificationsFromService8002(authHeader, queryString = '') {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/notifications${queryString ? `?${queryString}` : ''}`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) {
+      console.warn('[customer-api] Notifications service fetch returned', res.status)
+      return null
+    }
+    const body = await res.json().catch(() => null)
+    return Array.isArray(body?.items) ? body.items : null
+  } catch (err) {
+    console.warn('[customer-api] Notifications service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+export async function postNotificationToService8002({
+  userId,
+  title,
+  message,
+  notificationType = 'GPU_DEPLOYMENT',
+  relatedEntityId = null,
+  metadata = null,
+}) {
+  const internalHeaders = buildInternalServiceHeaders()
+  if (!internalHeaders) {
+    console.error('[customer-api] Cannot forward notification to 8002: missing ADMIN_SESSION_SECRET / NOTIFICATIONS_INTERNAL_SECRET.')
+    return { attempted: false, ok: false, status: 503, notification: null }
+  }
+  try {
+    const res = await fetch(`${getNotificationsServiceBaseUrl()}/api/notifications/internal`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...internalHeaders,
+      },
+      body: JSON.stringify({
+        user_id: userId,
+        title,
+        message,
+        notification_type: notificationType,
+        related_entity_id: relatedEntityId,
+        metadata: typeof metadata === 'object' && metadata ? metadata : {},
+      }),
+      signal: AbortSignal.timeout(5000),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      console.error(
+        `[customer-api] Notification persistence rejected by 8002 (status=${res.status}) for user '${userId}':`,
+        body?.detail || res.statusText,
+      )
+      return { attempted: true, ok: false, status: res.status, notification: null }
+    }
+    return { attempted: true, ok: true, status: res.status, notification: body?.notification || null }
+  } catch (err) {
+    console.error(`[customer-api] Failed to reach notification service (8002) for user '${userId}':`, err?.message || err)
+    return { attempted: false, ok: false, status: 0, notification: null }
+  }
+}
+
 export async function insertCustomerNotificationSafe(supabase, {
   userId,
   title,
@@ -201,6 +325,30 @@ export async function insertCustomerNotificationSafe(supabase, {
   metadata = null,
 }) {
   if (!supabase || !userId) return null
+
+  // In live runtime (real SupabaseClient has `.supabaseUrl`), persist notifications in the
+  // authoritative 8002/PostgreSQL service so dev & prod share a single store and never hit mock memory.
+  if (!isTestRun() && typeof supabase?.supabaseUrl === 'string') {
+    const dispatched = await postNotificationToService8002({
+      userId,
+      title,
+      message,
+      notificationType,
+      relatedEntityId,
+      metadata,
+    })
+    if (dispatched.ok) {
+      return dispatched.notification
+    }
+    // 404/400 means profile FK missing or invalid payload: do not bypass FK or fall back to mock.
+    if (dispatched.attempted && dispatched.status >= 400 && dispatched.status < 500) {
+      return null
+    }
+    if (isLocalMockSupabaseEnabled()) {
+      return null
+    }
+  }
+
   const now = new Date().toISOString()
   const notifId = crypto.randomUUID()
   const metaStr = typeof metadata === 'object' && metadata ? JSON.stringify(metadata) : '{}'
@@ -264,8 +412,18 @@ export async function insertCustomerNotificationSafe(supabase, {
   }
 }
 
-async function getWorkspace(context) {
+async function getWorkspace(context, { req = null, useInjectedSupabase = false } = {}) {
   const { claims, profile, memberships, organizationIds, supabase } = context
+  const shouldFetchNotificationsFrom8002 = !useInjectedSupabase && !isTestRun() && Boolean(req?.headers?.authorization)
+  const notificationsPromise = shouldFetchNotificationsFrom8002
+    ? fetchNotificationsFromService8002(req.headers.authorization, 'limit=100').then(async (items) => {
+        if (items !== null) return items
+        if (isLocalMockSupabaseEnabled()) return []
+        return getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true })
+      })
+    : getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true })
+        .catch((err) => (err?.code === 'MOCK_NOTIFICATIONS_DISABLED' ? [] : Promise.reject(err)))
+
   const queries = [
     getGpuCatalog(supabase).then(([providers]) => providers),
     getGpuCatalog(supabase).then(([, listings]) => listings),
@@ -277,7 +435,7 @@ async function getWorkspace(context) {
     getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true }),
     getRows(supabase, 'api_keys', WORKSPACE_SELECTS.api_keys, 'user_id', claims.sub),
     getRows(supabase, 'ssh_public_keys', WORKSPACE_SELECTS.ssh_public_keys, 'user_id', claims.sub),
-    getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true }),
+    notificationsPromise,
     getRows(supabase, 'notebook_sessions', WORKSPACE_SELECTS.notebook_sessions, 'user_id', claims.sub, { newestFirst: true }),
     getRecentInferenceRequests(supabase, claims.sub),
     getRows(supabase, 'user_access_policies', WORKSPACE_SELECTS.user_access_policies, 'user_id', claims.sub),
@@ -503,7 +661,7 @@ async function calculateCustomerStorageUsage(supabase, userId) {
  * public.customer_storage_used_bytes): never a client-reported size, and objects uploaded through a signed URL count
  * whether or not they were registered. Fails closed (503) when the measurement is unavailable.
  */
-async function trustedStorageUsedBytes(supabase, userId) {
+async function tryTrustedStorageUsedBytes(supabase, userId) {
   let result
   try {
     result = await supabase.rpc('customer_storage_used_bytes', { p_user_id: userId })
@@ -512,6 +670,14 @@ async function trustedStorageUsedBytes(supabase, userId) {
   }
   const used = Number(result?.data)
   if (result?.error || result?.data === null || result?.data === undefined || !Number.isSafeInteger(used) || used < 0) {
+    return { used: null, error: true }
+  }
+  return { used, error: false }
+}
+
+async function trustedStorageUsedBytes(supabase, userId) {
+  const { used, error: failed } = await tryTrustedStorageUsedBytes(supabase, userId)
+  if (failed || used === null) {
     const error = new Error('Storage usage cannot be verified right now. Please try again later.')
     error.statusCode = 503
     throw error
@@ -563,7 +729,8 @@ function calculateSshFingerprint(publicKey) {
 export async function handleCustomerApi(req, res, path, deps = {}) {
   let context
   try {
-    context = await getCustomerContext(req, deps)
+    const skipMemberships = path.startsWith('/api/customer/storage/')
+    context = await getCustomerContext(req, deps, { skipMemberships })
   } catch (error) {
     return sendJson(res, error.statusCode || 401, {
       ok: false,
@@ -574,7 +741,10 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
   const { claims, supabase } = context
   try {
     if (path === '/api/customer/workspace' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, workspace: await getWorkspace(context) })
+      return sendJson(res, 200, {
+        ok: true,
+        workspace: await getWorkspace(context, { req, useInjectedSupabase: Boolean(deps.supabase) }),
+      })
     }
 
     if (path === '/api/customer/profile' && req.method === 'PATCH') {
@@ -590,6 +760,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         .select('user_id, full_name, email, username, avatar_path, role, status, organization_id')
         .single()
       if (result.error) throw result.error
+      invalidateCustomerContextCache(claims.sub)
       return sendJson(res, 200, { ok: true, profile: result.data })
     }
 
@@ -944,6 +1115,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {
+          portal: 'gpu',
+          credential_type: 'ssh_key',
           ssh_key_id: result.data.id,
           name,
           fingerprint,
@@ -978,6 +1151,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: keyId,
         metadata: {
+          portal: 'gpu',
+          credential_type: 'ssh_key',
           ssh_key_id: keyId,
           name: existingKey?.data?.name,
           action: 'deleted',
@@ -1010,13 +1185,14 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       await insertCustomerNotificationSafe(supabase, {
         userId: claims.sub,
         title: 'API Key Created',
-        message: `A new API key "${name}" (${secret.slice(0, 15)}…) was successfully generated.`,
+        message: 'Your new API key was successfully created.',
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {
+          portal: 'llm',
+          credential_type: 'llm_api_key',
           key_id: result.data.id,
           name,
-          key_prefix: secret.slice(0, 15),
           action: 'created',
         },
       })
@@ -1043,6 +1219,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: keyId,
         metadata: {
+          portal: 'llm',
+          credential_type: 'llm_api_key',
           key_id: keyId,
           name: result.data.name,
           action: 'revoked',
@@ -1050,6 +1228,46 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       })
 
       return sendJson(res, 200, { ok: true, api_key: result.data })
+    }
+
+    if ((path.startsWith('/api/notifications') || path.startsWith('/api/customer/notifications')) && !deps.supabase && !isTestRun()) {
+      const authHeader = req.headers.authorization || ''
+      const baseUrl = getNotificationsServiceBaseUrl()
+      const urlObj = new URL(req.url || '/', 'http://localhost')
+      let targetPath = path.startsWith('/api/customer/notifications')
+        ? `/api/notifications${path.slice('/api/customer/notifications'.length)}`
+        : path
+      let targetMethod = req.method
+
+      if (
+        path.startsWith('/api/customer/notifications/') &&
+        path !== '/api/customer/notifications/unread-count' &&
+        path !== '/api/customer/notifications/read-all' &&
+        req.method === 'PATCH'
+      ) {
+        const notificationId = decodeURIComponent(path.slice('/api/customer/notifications/'.length))
+        targetPath = `/api/notifications/${encodeURIComponent(notificationId)}/read`
+      }
+
+      const upstreamUrl = `${baseUrl}${targetPath}${urlObj.search}`
+      const upstreamRes = await fetch(upstreamUrl, {
+        method: targetMethod,
+        headers: authHeader ? { Authorization: authHeader } : {},
+        signal: AbortSignal.timeout(8000),
+      })
+      const upstreamBody = await upstreamRes.json().catch(() => ({}))
+      if (targetMethod === 'PATCH' && targetPath.endsWith('/read') && path.startsWith('/api/customer/notifications/')) {
+        if (!upstreamRes.ok) return sendJson(res, upstreamRes.status, upstreamBody)
+        return sendJson(res, 200, {
+          ok: true,
+          notification: {
+            id: decodeURIComponent(path.slice('/api/customer/notifications/'.length)),
+            is_read: true,
+            ...(upstreamBody && typeof upstreamBody === 'object' ? upstreamBody : {}),
+          },
+        })
+      }
+      return sendJson(res, upstreamRes.status, upstreamBody)
     }
 
     if ((path === '/api/notifications' || path === '/api/customer/notifications') && req.method === 'GET') {
@@ -1268,19 +1486,22 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
 
       return await withCustomerStorageLock(claims.sub, async () => {
-      const usage = await calculateCustomerStorageUsage(supabase, claims.sub)
       const fullPath = folderPath === '/' ? `/${name}` : `${folderPath}/${name}`
       const storagePath = `${claims.sub}${fullPath}`
-      // Re-uploading a file replaces it: its current size is freed, not counted twice.
-      const replaced = await supabase
-        .from('customer_workspace_files')
-        .select('size_bytes')
-        .eq('user_id', claims.sub)
-        .eq('folder_path', folderPath)
-        .eq('name', name)
-        .eq('is_folder', false)
-        .maybeSingle()
+      // Run current usage calculation and replacement lookup concurrently to save a DB round-trip.
+      const [usage, replaced] = await Promise.all([
+        calculateCustomerStorageUsage(supabase, claims.sub),
+        supabase
+          .from('customer_workspace_files')
+          .select('size_bytes')
+          .eq('user_id', claims.sub)
+          .eq('folder_path', folderPath)
+          .eq('name', name)
+          .eq('is_folder', false)
+          .maybeSingle(),
+      ])
       if (replaced.error) throw replaced.error
+      const isReplacement = Boolean(replaced.data)
       const replacedBytes = Math.max(0, Number(replaced.data?.size_bytes) || 0)
       if (usage.used_bytes - replacedBytes + buffer.length > usage.total_bytes) {
         return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })
@@ -1314,7 +1535,16 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         .single()
 
       if (upsertRes.error) throw upsertRes.error
-      return sendJson(res, 201, { ok: true, item: upsertRes.data })
+      const nextUsed = Math.max(0, usage.used_bytes - replacedBytes + buffer.length)
+      const nextFiles = isReplacement ? usage.total_files : usage.total_files + 1
+      const nextUsage = {
+        used_bytes: nextUsed,
+        total_bytes: usage.total_bytes,
+        available_bytes: Math.max(0, usage.total_bytes - nextUsed),
+        total_files: nextFiles,
+        quota_percent: usage.total_bytes > 0 ? Math.min(100, Math.round((nextUsed / usage.total_bytes) * 10000) / 100) : 0,
+      }
+      return sendJson(res, 201, { ok: true, item: upsertRes.data, usage: nextUsage })
       })
     }
 
@@ -1334,9 +1564,12 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
 
       return await withCustomerStorageLock(claims.sub, async () => {
-      // The size is what Supabase Storage recorded for the uploaded object; any client-sent size_bytes is ignored.
+      // Fetch measured object size and trusted storage quota usage concurrently to remove 1 sequential RTT.
       const storage = supabase.storage.from('workspace-files')
-      const info = await storage.info(storagePath)
+      const [info, usedResult] = await Promise.all([
+        storage.info(storagePath),
+        tryTrustedStorageUsedBytes(supabase, claims.sub),
+      ])
       if (info.error || !info.data) {
         return sendJson(res, 404, { ok: false, error: 'The uploaded file was not found in storage.' })
       }
@@ -1351,8 +1584,11 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       if (sizeBytes > MAX_SINGLE_UPLOAD_BYTES) {
         return discard(413, 'File size exceeds maximum upload limit of 500 MB.')
       }
+      if (usedResult.error || usedResult.used === null) {
+        return sendJson(res, 503, { ok: false, error: 'Storage usage cannot be verified right now. Please try again later.' })
+      }
       // Measured from storage, so it already includes this object and anything uploaded but never registered.
-      if ((await trustedStorageUsedBytes(supabase, claims.sub)) > DEFAULT_STORAGE_QUOTA_BYTES) {
+      if (usedResult.used > DEFAULT_STORAGE_QUOTA_BYTES) {
         return discard(400, 'Storage quota exceeded. Your current quota is 10 GB.')
       }
 
@@ -1936,12 +2172,6 @@ export function isAdminNotificationRequest(req, deps = {}) {
 export function createSupabaseApiMiddleware(deps = {}) {
   return async function supabaseApiMiddleware(req, res, next) {
     const path = (req.url || '/').split('?')[0]
-    if (path.startsWith('/api/notifications')) {
-      if (isAdminNotificationRequest(req, deps)) {
-        return next()
-      }
-      return handleCustomerApi(req, res, path, deps)
-    }
     if (path.startsWith('/api/customer/')) return handleCustomerApi(req, res, path, deps)
     if (path.startsWith('/api/admin/data/') || path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
       return handleAdminApi(req, res, path)

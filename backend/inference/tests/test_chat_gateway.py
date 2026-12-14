@@ -66,6 +66,49 @@ def test_same_model_routes_cheapest_first_and_pins_provider(monkeypatch):
     assert "cerebras/gpt-oss-120b" not in router.route_candidates("openai/gpt-oss-120b")  # no Cerebras key
 
 
+def test_free_models_are_reachable_by_id_but_never_by_auto(monkeypatch):
+    """"auto" must not hand paying traffic shared free capacity (no commission, 429s when saturated)."""
+    adapters(monkeypatch)
+    auto = router.route_candidates("auto")
+    assert auto and not any(router.is_free_model(m) for m in auto)
+    for model_id in [m for m in router.model_prices() if m.endswith(":free")]:
+        assert router.route_candidates(model_id) == [model_id]
+
+
+def test_tag_routes_to_paid_endpoints_built_for_it(monkeypatch):
+    adapters(monkeypatch)
+    reasoning = router.route_candidates("reasoning")
+    assert reasoning, "a tag must route"
+    tags = router.model_tags()
+    assert all("reasoning" in tags[m] for m in reasoning)
+    assert "openrouter/meta-llama/llama-3.1-8b-instruct" not in reasoning  # tagged fast, not reasoning
+    assert router.route_candidates("reasoning")[0] == min(reasoning, key=lambda m: sum(router.customer_price_per_1m(m).values()))
+
+
+def test_tags_never_route_to_free_capacity(monkeypatch):
+    adapters(monkeypatch)
+    for tag in router.TAGS:
+        assert not any(router.is_free_model(m) for m in router.route_candidates(tag)), tag
+    # ...but a free endpoint still answers when named, even though it carries the same tags.
+    assert "code" in router.model_tags()["openrouter/recursive/flint-v1.1:free"]
+    assert router.route_candidates("openrouter/recursive/flint-v1.1:free") == ["openrouter/recursive/flint-v1.1:free"]
+
+
+def test_model_name_wins_over_a_tag(monkeypatch):
+    """A model named like a tag must not hijack capability routing, nor be shadowed by it."""
+    adapters(monkeypatch)
+    monkeypatch.setattr(router, "DEFAULT_MODEL_PRICES_USD", {**router.DEFAULT_MODEL_PRICES_USD, "groq/code": (1.0, 1.0)})
+    monkeypatch.setattr(router, "DEFAULT_MODEL_TAGS", {**router.DEFAULT_MODEL_TAGS, "openrouter/openai/gpt-oss-20b": ("code",)})
+    assert router.route_candidates("code") == ["groq/code"]
+
+
+def test_unknown_tag_is_404_not_503(monkeypatch):
+    adapters(monkeypatch)
+    with pytest.raises(gw.ChatGatewayError) as err:
+        call("telepathy", [])
+    assert err.value.status_code == 404
+
+
 def test_catalog_llama_8b_routes_across_openrouter_and_cerebras(monkeypatch):
     adapters(monkeypatch)
     monkeypatch.setitem(router._DEFAULT_ADAPTERS, "cerebras", FakeAdapter("cerebras"))

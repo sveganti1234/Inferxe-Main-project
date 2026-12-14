@@ -531,10 +531,25 @@ export interface CustomerAccountHistoryEntry {
   created_at: string | null
 }
 
+export interface CustomerAccountPaymentOrder {
+  id: string
+  gateway: string | null
+  amount: number | null
+  currency: string | null
+  status: string | null
+  gateway_txn_id: string | null
+  result_code: string | null
+  result_message: string | null
+  credited_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
 export interface CustomerAccount {
   profile: CustomerRecord & { phone_number: string | null }
   wallet: { balance: number | null; currency: string | null; low_balance_alert_level: string | null; updated_at: string | null } | null
   transactions: CustomerAccountTransaction[]
+  payment_orders?: CustomerAccountPaymentOrder[]
   spend: { month_start: string; currency: string; this_month: number; admin_spend_limit: number | null; customer_budget: number | null }
   deployments: CustomerAccountDeployment[]
   plan: { tier: string | null; trial_started_at: string | null; trial_ends_at: string | null; trial_status: 'none' | 'active' | 'expired'; updated_at: string | null } | null

@@ -291,4 +291,64 @@ describe('Workspace Storage — StoragePage Rendering', () => {
     expect(host.textContent).toContain('dataset.csv')
     expect(host.textContent).toContain('1 MB')
   })
+
+  it('prefetches on hover and caches signed download URLs to avoid redundant round-trips', async () => {
+    const downloadUrl = 'https://storage.inferxe.com/signed/f1?token=sig_cached'
+    mockFetch.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/api/customer/storage/files/f1/download')) {
+        return jsonResponse(200, { ok: true, download_url: downloadUrl, name: 'dataset.csv', size_bytes: 1048576 })
+      }
+      return jsonResponse(200, {
+        ok: true,
+        items: [
+          {
+            id: 'f1',
+            user_id: 'u1',
+            name: 'dataset.csv',
+            path: '/dataset.csv',
+            folder_path: '/',
+            is_folder: false,
+            size_bytes: 1048576,
+            mime_type: 'text/csv',
+            storage_bucket: 'workspace-files',
+            storage_path: 'u1/dataset.csv',
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+        folder: '/',
+        usage: { used_bytes: 1048576, total_bytes: 10737418240, available_bytes: 10736369664, total_files: 1, quota_percent: 0.01 },
+      })
+    })
+
+    await act(async () => {
+      root?.render(
+        <MemoryRouter initialEntries={['/dashboard/app/storage']}>
+          <Routes>
+            <Route path="/dashboard/app/storage" element={<StoragePage />} />
+          </Routes>
+        </MemoryRouter>
+      )
+    })
+    await act(async () => { await new Promise((r) => setTimeout(r, 40)) })
+
+    const dlBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Download dataset.csv"]')
+    expect(dlBtn).not.toBeNull()
+
+    // Focus/hover prefetches the signed URL once
+    await act(async () => {
+      dlBtn!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+      dlBtn!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 30))
+    })
+
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    await act(async () => { dlBtn!.click(); await new Promise((r) => setTimeout(r, 20)) })
+    await act(async () => { dlBtn!.click(); await new Promise((r) => setTimeout(r, 20)) })
+
+    const downloadCalls = mockFetch.mock.calls.filter(([u]) => String(u).includes('/download'))
+    expect(downloadCalls).toHaveLength(1)
+    expect(clickSpy).toHaveBeenCalledTimes(2)
+  })
 })

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { Markdown } from './Markdown'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import {
@@ -6,6 +7,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  Copy,
   Globe2,
   Loader2,
   Mic,
@@ -24,13 +26,16 @@ import {
   fetchChatAvailability,
   fetchRoutedModels,
   formatPrice,
+  groupBySpeciality,
   modelName,
   sendChat,
   type ChatAvailability,
   type ChatMessage,
   type ChatReply,
+  type GatewayModel,
   type RoutedModel,
 } from '../data/chatClient'
+import { announceNotificationsChanged } from '../../customer/data/serviceClients'
 import { LLM_PATHS } from '../paths'
 
 function shortModel(id: string) {
@@ -51,6 +56,26 @@ const SUGGESTIONS: { icon: typeof Globe2; tone: string; text: string }[] = [
  * Playground chat stage: suggestion grid + conversation + composer.
  * Model / token / temperature controls live elsewhere (to be re-added later).
  */
+/** Copies a reply's raw text (its Markdown source) to the clipboard. */
+function CopyReply({ text }: { text: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setState('copied')
+    } catch {
+      setState('failed')
+    }
+    window.setTimeout(() => setState('idle'), 1800)
+  }
+  return (
+    <button type="button" className="chat-copy" onClick={() => void copy()} aria-label="Copy response">
+      {state === 'copied' ? <Check size={13} /> : <Copy size={13} />}
+      <span aria-live="polite">{state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy'}</span>
+    </button>
+  )
+}
+
 export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   const [availability, setAvailability] = useState<ChatAvailability | null>(null)
   const [availabilityError, setAvailabilityError] = useState<string | null>(null)
@@ -157,6 +182,41 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
     const q = modelQuery.trim().toLowerCase()
     return !q || m.id.toLowerCase().includes(q) || modelName(m).toLowerCase().includes(q) || m.provider.toLowerCase().includes(q)
   })
+  // Searching is a direct hunt for a model, so it shows one flat list; browsing shows the tasks instead. Models with
+  // no tag (and every model, when none is tagged) stay reachable under "All models".
+  const searching = modelQuery.trim().length > 0
+  const groups = searching ? [] : groupBySpeciality(modelChoices)
+  const grouped = new Set(groups.flatMap((g) => g.models.map((m) => m.id)))
+  const untagged = searching ? modelChoices : modelChoices.filter((m) => !grouped.has(m.id))
+  // modelName() drops the provider, so two providers serving one model render the same. Name the provider on those.
+  const nameCount = new Map<string, number>()
+  for (const m of modelChoices) nameCount.set(modelName(m), (nameCount.get(modelName(m)) ?? 0) + 1)
+  const modelRow = (m: GatewayModel, recommended: boolean) => {
+    const selected = chosen === m.id
+    const ambiguous = (nameCount.get(modelName(m)) ?? 0) > 1
+    return (
+      <li key={m.id}>
+        <button
+          type="button"
+          className={`model-picker__row ${selected ? 'is-selected' : ''}`}
+          onClick={() => {
+            setChosen(m.id)
+            setPickerOpen(false)
+          }}
+        >
+          <span className="model-picker__name" title={m.id}>
+            {modelName(m)}
+            {ambiguous && <span className="model-picker__provider"> · {m.provider}</span>}
+          </span>
+          {recommended && <span className="model-picker__badge">Recommended</span>}
+          {/* Shared capacity that can rate-limit: say so, since the customer is choosing it deliberately. */}
+          {m.free && <span className="model-picker__badge model-picker__badge--free">Free</span>}
+          {m.id === availability?.defaultModel && <span className="model-picker__badge">Default</span>}
+          {selected && <Check aria-hidden size={16} strokeWidth={2.5} />}
+        </button>
+      </li>
+    )
+  }
   const canSend = !sending && !unavailable && !!targetModel && draft.trim().length > 0
   const placeholder = unavailable
     ? 'Chat is unavailable'
@@ -183,7 +243,10 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
         { route: 'cheapest', onText: setStreamed },
       )
       setTurns((t) => [...t, { role: 'assistant', content: reply, meta }])
+      announceNotificationsChanged()
     } catch (err) {
+      const stopped = err instanceof ChatError && err.message === 'Stopped.'
+      if (!stopped) announceNotificationsChanged()
       setError(err instanceof ChatError ? err.message : 'The chat could not answer this message.')
     } finally {
       abortRef.current = null
@@ -266,15 +329,22 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                 </span>
                 <div className="chat-msg__body">
                   <span className="sr-only">{t.role === 'user' ? 'You' : 'Inferxe'}:</span>
-                  <p className="chat-msg__text">
-                    {t.content || (
-                      <span className="dim">
-                        The model returned no text (reasoning models can spend the whole token budget thinking). Try again or pick another model.
-                      </span>
-                    )}
-                  </p>
+                  {t.role === 'assistant' && t.content ? (
+                    <div className="chat-msg__text chat-msg__text--md">
+                      <Markdown text={t.content} />
+                    </div>
+                  ) : (
+                    <p className="chat-msg__text">
+                      {t.content || (
+                        <span className="dim">
+                          The model returned no text (reasoning models can spend the whole token budget thinking). Try again or pick another model.
+                        </span>
+                      )}
+                    </p>
+                  )}
                   {t.meta && (
                     <p className="chat-msg__meta">
+                      {t.content && <CopyReply text={t.content} />}
                       {t.meta.provider && <span className="tag">{t.meta.provider}</span>}
                       <span>
                         Answered by <code>{t.meta.model}</code>
@@ -298,7 +368,9 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
               </span>
               <div className="chat-msg__body">
                 {streamed ? (
-                  <p className="chat-msg__text">{streamed}</p>
+                  <div className="chat-msg__text chat-msg__text--md">
+                    <Markdown text={streamed} />
+                  </div>
                 ) : (
                   <p className="chat-msg__text dim">
                     <Loader2 className="spin" aria-hidden /> {chosen ? 'Thinking…' : 'Choosing a model and thinking…'}
@@ -410,8 +482,8 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                   <span>Auto</span>
                   <span className={`model-picker__switch ${chosen ? '' : 'is-on'}`} aria-hidden />
                 </button>
-                <ul className="model-picker__list">
-                  {modelChoices.length === 0 ? (
+                {modelChoices.length === 0 ? (
+                  <ul className="model-picker__list">
                     <li className="model-picker__empty">
                       {availability
                         ? 'No models match your search.'
@@ -419,30 +491,30 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                           ? 'The model list is unavailable.'
                           : 'Models are still loading.'}
                     </li>
-                  ) : (
-                    modelChoices.map((m) => {
-                      const selected = chosen === m.id
-                      return (
-                        <li key={m.id}>
-                          <button
-                            type="button"
-                            className={`model-picker__row ${selected ? 'is-selected' : ''}`}
-                            onClick={() => {
-                              setChosen(m.id)
-                              setPickerOpen(false)
-                            }}
-                          >
-                            <span className="model-picker__name" title={m.id}>
-                              {modelName(m)}
-                            </span>
-                            {m.id === availability?.defaultModel && <span className="model-picker__badge">Default</span>}
-                            {selected && <Check aria-hidden size={16} strokeWidth={2.5} />}
-                          </button>
-                        </li>
-                      )
-                    })
-                  )}
-                </ul>
+                  </ul>
+                ) : (
+                  <div className="model-picker__groups">
+                    {groups.map((g) => (
+                      <section key={g.tag} className="model-picker__group">
+                        <h3 className="model-picker__group-title">
+                          {g.label}
+                          <span className="model-picker__group-blurb">{g.blurb}</span>
+                        </h3>
+                        <ul className="model-picker__list">{g.models.map((m, i) => modelRow(m, i === 0))}</ul>
+                      </section>
+                    ))}
+                    {untagged.length > 0 && (
+                      <section className="model-picker__group">
+                        {!searching && (
+                          <h3 className="model-picker__group-title">
+                            {groups.length > 0 ? 'Other models' : 'All models'}
+                          </h3>
+                        )}
+                        <ul className="model-picker__list">{untagged.map((m) => modelRow(m, false))}</ul>
+                      </section>
+                    )}
+                  </div>
+                )}
                 <Link to={LLM_PATHS.models} className="model-picker__more" onClick={() => setPickerOpen(false)}>
                   More Models
                 </Link>
