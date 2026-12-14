@@ -35,6 +35,7 @@ import {
   type GatewayModel,
   type RoutedModel,
 } from '../data/chatClient'
+import { announceNotificationsChanged } from '../../customer/data/serviceClients'
 import { LLM_PATHS } from '../paths'
 
 function shortModel(id: string) {
@@ -242,7 +243,10 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
         { route: 'cheapest', onText: setStreamed },
       )
       setTurns((t) => [...t, { role: 'assistant', content: reply, meta }])
+      announceNotificationsChanged()
     } catch (err) {
+      const stopped = err instanceof ChatError && err.message === 'Stopped.'
+      if (!stopped) announceNotificationsChanged()
       setError(err instanceof ChatError ? err.message : 'The chat could not answer this message.')
     } finally {
       abortRef.current = null

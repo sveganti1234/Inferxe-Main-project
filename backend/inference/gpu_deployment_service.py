@@ -218,6 +218,7 @@ class GpuDeploymentService:
         notebook: bool = False,
         container: Optional[ContainerConfig] = None,
         deployment_id: Optional[str] = None,
+        source_portal: Optional[str] = None,
     ) -> Dict[str, Any]:
         """container: workload-specific image/env/ports chosen by server code (notebooks). None keeps the
         provider's default model-serving setup used by normal GPU deployments.
@@ -236,6 +237,7 @@ class GpuDeploymentService:
                 notebook=notebook,
                 container=container,
                 deployment_id=deployment_id,
+                source_portal=source_portal,
             )
 
     def _create_locked(
@@ -252,6 +254,7 @@ class GpuDeploymentService:
         notebook: bool,
         container: Optional[ContainerConfig],
         deployment_id: Optional[str],
+        source_portal: Optional[str] = None,
     ) -> Dict[str, Any]:
         if idempotency_key:
             existing = self.repo.get_by_idempotency_key(user_id, idempotency_key)
@@ -290,6 +293,12 @@ class GpuDeploymentService:
         deployment_id = str(uuid.UUID(deployment_id)) if deployment_id else str(uuid.uuid4())
         req_provider = provider_id.strip().lower() if isinstance(provider_id, str) and provider_id.strip() else None
         req_region = region.strip() if isinstance(region, str) and region.strip() else None
+        clean_source = str(source_portal or "").strip().lower()
+        llm_deployment_meta = (
+            {"portal": "llm", "llm_model": model_name}
+            if clean_source == "llm" and not notebook
+            else {}
+        )
         row = {
             "id": deployment_id,
             "user_id": user_id,
@@ -312,6 +321,7 @@ class GpuDeploymentService:
                 "requested_provider_id": req_provider,
                 "requested_region": req_region,
                 "ssh_keys": [{"id": str(k.id), "fingerprint": k.fingerprint} for k in keys],
+                **llm_deployment_meta,
                 **({"workload": "notebook"} if notebook else {}),
                 # Env values are never stored: they may carry secrets. Names are enough to audit what was sent.
                 **({"container": {

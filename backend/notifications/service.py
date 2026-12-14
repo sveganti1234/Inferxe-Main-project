@@ -248,17 +248,216 @@ def _ensure_workspace_settings_table(cur) -> None:
             _workspace_table_ready = True
 
 
+_VALID_NOTIFICATION_PORTALS = ("gpu", "llm")
+
+
+def normalize_notification_portal(portal: Optional[str]) -> Optional[str]:
+    """Normalize an optional portal filter ('gpu' or 'llm'); returns None for 'all'/unset."""
+    if not isinstance(portal, str):
+        return None
+    clean = portal.strip().lower()
+    return clean if clean in _VALID_NOTIFICATION_PORTALS else None
+
+
+_LLM_PORTAL_TYPE_PREFIXES = (
+    "LLM!_%",
+    "INFERENCE!_%",
+    "MODEL!_%",
+    "PLAN!_%",
+    "QUOTA!_%",
+    "LIMIT!_%",
+    "TIER!_%",
+    "WALLET!_%",
+    "PAYMENT!_%",
+    "REFUND!_%",
+)
+
+
+_SSH_CREDENTIAL_SQL = (
+    "("
+    "LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+    "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+    "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+    "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+    "OR LOWER(COALESCE(title, '')) LIKE %s "
+    "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+    "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s"
+    ")"
+)
+_SSH_CREDENTIAL_PARAMS: tuple[str, ...] = (
+    '%"credential_type": "ssh_key"%',
+    '%"credential_type":"ssh_key"%',
+    '%"portal": "gpu"%',
+    '%"portal":"gpu"%',
+    "ssh key%",
+    '%"ssh_key_id"%',
+    '%"fingerprint"%',
+)
+
+_LLM_CREDENTIAL_MARKER_SQL = (
+    "("
+    "LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+    "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+    "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+    "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+    "OR LOWER(COALESCE(title, '')) LIKE %s "
+    "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s"
+    ")"
+)
+_LLM_CREDENTIAL_MARKER_PARAMS: tuple[str, ...] = (
+    '%"credential_type": "llm_api_key"%',
+    '%"credential_type":"llm_api_key"%',
+    '%"portal": "llm"%',
+    '%"portal":"llm"%',
+    "api key%",
+    '%"key_prefix"%',
+)
+
+
+def _portal_filter_sql(portal: Optional[str]) -> tuple[str, tuple[Any, ...]]:
+    """Parameterized SQL predicate scoping notifications to a portal (safe for psycopg2 '%' formatting)."""
+    normalized = normalize_notification_portal(portal)
+    if normalized == "llm":
+        prefix_sql = " OR ".join(
+            "UPPER(COALESCE(notification_type, '')) LIKE %s ESCAPE '!'"
+            for _ in _LLM_PORTAL_TYPE_PREFIXES
+        )
+        sql = (
+            f"({prefix_sql} "
+            "OR UPPER(COALESCE(notification_type, '')) = %s "
+            "OR ("
+            "UPPER(COALESCE(notification_type, '')) = %s "
+            f"AND NOT {_SSH_CREDENTIAL_SQL} "
+            f"AND {_LLM_CREDENTIAL_MARKER_SQL}"
+            ") "
+            "OR ("
+            "UPPER(COALESCE(notification_type, '')) IN (%s, %s) "
+            "AND ("
+            "LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+            "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s "
+            "OR LOWER(COALESCE(CAST(metadata AS TEXT), '')) LIKE %s"
+            ")"
+            "))"
+        )
+        params: tuple[Any, ...] = (
+            *_LLM_PORTAL_TYPE_PREFIXES,
+            "LOW_WALLET_BALANCE",
+            "SECURITY_KEY",
+            *_SSH_CREDENTIAL_PARAMS,
+            *_LLM_CREDENTIAL_MARKER_PARAMS,
+            "GPU_DEPLOYMENT",
+            "GPU_DEPLOYMENT_FAILED",
+            '%"portal": "llm"%',
+            '%"portal":"llm"%',
+            '%"llm_model"%',
+        )
+        return sql, params
+    if normalized == "gpu":
+        sql = (
+            "("
+            "UPPER(COALESCE(notification_type, '')) NOT LIKE %s ESCAPE '!' "
+            "AND UPPER(COALESCE(notification_type, '')) NOT LIKE %s ESCAPE '!' "
+            "AND LOWER(COALESCE(CAST(metadata AS TEXT), '')) NOT LIKE %s "
+            "AND LOWER(COALESCE(CAST(metadata AS TEXT), '')) NOT LIKE %s "
+            "AND LOWER(COALESCE(CAST(metadata AS TEXT), '')) NOT LIKE %s "
+            "AND LOWER(COALESCE(CAST(metadata AS TEXT), '')) NOT LIKE %s "
+            "AND NOT ("
+            "UPPER(COALESCE(notification_type, '')) = %s "
+            f"AND NOT {_SSH_CREDENTIAL_SQL} "
+            f"AND {_LLM_CREDENTIAL_MARKER_SQL}"
+            ")"
+            ")"
+        )
+        return sql, (
+            "LLM!_%",
+            "INFERENCE!_%",
+            '%"portal": "llm"%',
+            '%"portal":"llm"%',
+            '%"credential_type": "llm_api_key"%',
+            '%"credential_type":"llm_api_key"%',
+            "SECURITY_KEY",
+            *_SSH_CREDENTIAL_PARAMS,
+            *_LLM_CREDENTIAL_MARKER_PARAMS,
+        )
+    return "", ()
+
+
+def _classify_security_key_portal(title: str, meta: Dict[str, Any]) -> str:
+    cred_type = str(meta.get("credential_type") or "").strip().lower()
+    portal_tag = str(meta.get("portal") or "").strip().lower()
+    if cred_type == "ssh_key" or portal_tag == "gpu":
+        return "gpu"
+    if cred_type == "llm_api_key" or portal_tag == "llm":
+        return "llm"
+    if title.startswith("ssh key") or "ssh_key_id" in meta or "fingerprint" in meta:
+        return "gpu"
+    if title.startswith("api key") or "key_prefix" in meta:
+        return "llm"
+    return "gpu_legacy"
+
+
+def is_notification_visible_for_portal(item: Dict[str, Any], portal: Optional[str]) -> bool:
+    """In-memory equivalent of _portal_filter_sql for consistent client/unit validation."""
+    normalized = normalize_notification_portal(portal)
+    if normalized is None:
+        return True
+    n_type = str(item.get("notification_type") or "").strip().upper()
+    title = str(item.get("title") or "").strip().lower()
+    raw_meta = item.get("metadata")
+    if isinstance(raw_meta, str):
+        try:
+            meta = json.loads(raw_meta)
+        except Exception:
+            meta = {}
+    elif isinstance(raw_meta, dict):
+        meta = raw_meta
+    else:
+        meta = {}
+
+    portal_tag = str(meta.get("portal") or "").strip().lower()
+    cred_type = str(meta.get("credential_type") or "").strip().lower()
+    if normalized == "gpu":
+        if n_type.startswith(("LLM_", "INFERENCE_")) or portal_tag == "llm" or cred_type == "llm_api_key":
+            return False
+        if n_type == "SECURITY_KEY":
+            return _classify_security_key_portal(title, meta) != "llm"
+        return True
+
+    if n_type.startswith((
+        "LLM_",
+        "INFERENCE_",
+        "MODEL_",
+        "PLAN_",
+        "QUOTA_",
+        "LIMIT_",
+        "TIER_",
+        "WALLET_",
+        "PAYMENT_",
+        "REFUND_",
+    )) or n_type == "LOW_WALLET_BALANCE":
+        return True
+    if n_type == "SECURITY_KEY":
+        return _classify_security_key_portal(title, meta) == "llm"
+    if n_type in ("GPU_DEPLOYMENT", "GPU_DEPLOYMENT_FAILED"):
+        return portal_tag == "llm" or bool(str(meta.get("llm_model") or "").strip())
+    return False
+
+
 class NotificationService:
 
     @staticmethod
-    def get_unread_count(user_id: str) -> int:
-        """Returns the number of unread notifications for the authenticated user."""
+    def get_unread_count(user_id: str, portal: Optional[str] = None) -> int:
+        """Returns the number of unread notifications for the authenticated user (optionally scoped by portal)."""
+        portal_sql, portal_params = _portal_filter_sql(portal)
         with DBConnection(autocommit=True) as conn:
             cur = conn.cursor()
-            cur.execute(
-                "SELECT COUNT(*) FROM notifications WHERE user_id = %s AND is_read = FALSE;",
-                (user_id,)
-            )
+            sql = "SELECT COUNT(*) FROM notifications WHERE user_id = %s AND is_read = FALSE"
+            params: List[Any] = [user_id]
+            if portal_sql:
+                sql += f" AND {portal_sql}"
+                params.extend(portal_params)
+            sql += ";"
+            cur.execute(sql, tuple(params))
             row = cur.fetchone()
             return int(row[0]) if row else 0
 
@@ -267,26 +466,37 @@ class NotificationService:
         user_id: str,
         unread_only: bool = False,
         limit: int = 50,
-        offset: int = 0
+        offset: int = 0,
+        portal: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Fetches notifications strictly for the authenticated user ID.
         Ensures customer A can NEVER view customer B's notifications.
         """
+        portal_sql, portal_params = _portal_filter_sql(portal)
         with DBConnection(autocommit=True) as conn:
             cur = conn.cursor(cursor_factory=RealDictCursor)
 
-            # Total and unread counts for this user, in one round trip
-            cur.execute(
+            # Total and unread counts for this user (and portal if specified), in one round trip
+            count_sql = (
                 "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE is_read = FALSE) AS unread "
-                "FROM notifications WHERE user_id = %s;",
-                (user_id,),
+                "FROM notifications WHERE user_id = %s"
             )
+            count_params: List[Any] = [user_id]
+            if portal_sql:
+                count_sql += f" AND {portal_sql}"
+                count_params.extend(portal_params)
+            count_sql += ";"
+            cur.execute(count_sql, tuple(count_params))
             counts = cur.fetchone()
             total, unread_count = counts["total"], counts["unread"]
 
             query = "SELECT * FROM notifications WHERE user_id = %s "
             params: List[Any] = [user_id]
+
+            if portal_sql:
+                query += f"AND {portal_sql} "
+                params.extend(portal_params)
 
             if unread_only:
                 query += "AND is_read = FALSE "
@@ -340,15 +550,19 @@ class NotificationService:
             return result
 
     @staticmethod
-    def mark_all_as_read(user_id: str) -> int:
-        """Marks all unread notifications for the authenticated user as read."""
+    def mark_all_as_read(user_id: str, portal: Optional[str] = None) -> int:
+        """Marks unread notifications for the authenticated user as read (optionally scoped by portal)."""
+        portal_sql, portal_params = _portal_filter_sql(portal)
         with DBConnection(autocommit=True) as conn:
             cur = conn.cursor()
             read_time = now_iso()
-            cur.execute(
-                "UPDATE notifications SET is_read = TRUE, read_at = %s WHERE user_id = %s AND is_read = FALSE;",
-                (read_time, user_id)
-            )
+            sql = "UPDATE notifications SET is_read = TRUE, read_at = %s WHERE user_id = %s AND is_read = FALSE"
+            params: List[Any] = [read_time, user_id]
+            if portal_sql:
+                sql += f" AND {portal_sql}"
+                params.extend(portal_params)
+            sql += ";"
+            cur.execute(sql, tuple(params))
             return cur.rowcount
 
     @staticmethod
@@ -652,7 +866,7 @@ class NotificationService:
                 existing = c.fetchone()
                 if existing:
                     logger.info(f"Duplicate outbox event skipped for idempotency key '{idempotency_key}'")
-                    return existing["id"], True
+                    return (existing["id"] if isinstance(existing, dict) else existing[0]), True
 
             # Inside a caller's transaction, a failed INSERT aborts the whole transaction, so the
             # duplicate lookup below would fail too (500 instead of "skipped"). A savepoint lets us
@@ -679,7 +893,7 @@ class NotificationService:
                 )
                 existing = c.fetchone()
                 if existing:
-                    return existing["id"], True
+                    return (existing["id"] if isinstance(existing, dict) else existing[0]), True
                 raise
             if in_tx:
                 c.execute("RELEASE SAVEPOINT outbox_insert;")

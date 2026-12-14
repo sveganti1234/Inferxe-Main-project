@@ -112,6 +112,7 @@ export default function DeploymentsPage() {
   )
   const [formData, setFormData] = useState({ name: '', modelName: DEPLOYABLE_MODELS[1].name, offerKey: '', sshKeyIds: [] as string[] })
   const [gpuHint, setGpuHint] = useState('')
+  const [llmOriginated, setLlmOriginated] = useState(false)
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey)
   const [createSubmitting, setCreateSubmitting] = useState(false)
   const isGpuLocked = Boolean(gpuHint.trim())
@@ -135,12 +136,14 @@ export default function DeploymentsPage() {
         offerKey: '',
       }))
       setGpuHint(gpuParam ?? '')
+      setLlmOriginated(Boolean(modelParam && modelParam.trim()))
       setCreateOpen(true)
     }
   }, [searchParams])
 
   const handleOpenCreate = () => {
     setGpuHint('')
+    setLlmOriginated(false)
     setFormData((f) => ({ ...f, offerKey: '' }))
     setCreateOpen(true)
   }
@@ -149,6 +152,7 @@ export default function DeploymentsPage() {
   const handleCloseCreate = () => {
     setCreateOpen(false)
     setGpuHint('')
+    setLlmOriginated(false)
     if (searchParams.get('model') || searchParams.get('gpu') || searchParams.get('action')) {
       const next = new URLSearchParams(searchParams)
       next.delete('model')
@@ -233,6 +237,7 @@ export default function DeploymentsPage() {
         provider_id: selectedOffer.provider_id,
         ssh_key_ids: formData.sshKeyIds,
         idempotency_key: idempotencyKey,
+        ...(llmOriginated ? { source_portal: 'llm' as const } : {}),
       })
       setIdempotencyKey(newIdempotencyKey())
       if (created.status === 'failed') {

@@ -107,7 +107,7 @@ export const PAGE_INDEX = [
   { to: '/dashboard/app/usage', title: 'Usage & Analytics · Dashboard', kw: 'analytics usage tokens requests latency metrics' },
   { to: '/dashboard/app/billing', title: 'Billing & Wallet · Dashboard', kw: 'wallet billing balance invoices payment transactions' },
   { to: '/dashboard/app/notifications', title: 'Notifications · Dashboard', kw: 'notifications alerts system messages health' },
-  { to: '/dashboard/app/settings', title: 'Settings · Dashboard', kw: 'settings quotas budget preferences workspace' },
+  { to: '/dashboard/app/settings', title: 'Settings · Dashboard', kw: 'settings account profile password quotas budget preferences workspace organization' },
   { to: '/dashboard/users', title: 'Users Directory · Dashboard', kw: 'dashboard users list directory accounts members' },
   { to: '/dashboard/provider', title: 'Provider Management · Admin Portal', kw: 'provider management supply hardware listings admin' },
   { to: '/dashboard/provider/listings', title: 'GPU Inventory & Listings', kw: 'provider gpu listings hardware sell supply' },

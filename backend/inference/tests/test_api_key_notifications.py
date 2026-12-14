@@ -112,17 +112,23 @@ class TestApiKeyNotifications(unittest.TestCase):
         self.assertEqual(mock_notify.call_count, 1)
         call_kwargs = mock_notify.call_args.kwargs
 
-        # Strictly isolated to authenticated user
+        # Strictly isolated to authenticated user & scoped cleanly to LLM Portal without key prefix exposure
         self.assertEqual(call_kwargs["user_id"], user_id)
         self.assertEqual(call_kwargs["notification_type"], "SECURITY_KEY")
         self.assertEqual(call_kwargs["title"], "API Key Created")
+        self.assertEqual(call_kwargs["message"], "Your new API key was successfully created.")
         self.assertEqual(call_kwargs["related_entity_id"], key_id)
-        self.assertIn("Production Bot Key", call_kwargs["message"])
-        self.assertIn(data["key_prefix"], call_kwargs["message"])
+        self.assertEqual(call_kwargs["metadata"].get("portal"), "llm")
+        self.assertEqual(call_kwargs["metadata"].get("credential_type"), "llm_api_key")
+        self.assertNotIn("key_prefix", call_kwargs["metadata"])
 
-        # Security: Raw secret key is NEVER exposed in the notification or metadata
+        # Security: Raw secret key AND partial prefix are NEVER exposed in title, message, or metadata
+        self.assertNotIn(raw_key, call_kwargs["title"])
         self.assertNotIn(raw_key, call_kwargs["message"])
         self.assertNotIn(raw_key, str(call_kwargs["metadata"]))
+        self.assertNotIn(data["key_prefix"], call_kwargs["title"])
+        self.assertNotIn(data["key_prefix"], call_kwargs["message"])
+        self.assertNotIn(data["key_prefix"], str(call_kwargs["metadata"]))
 
     @patch("inference.routes.insert_customer_notification_safe")
     def test_revoke_api_key_emits_security_key_notification(self, mock_notify):
@@ -156,6 +162,8 @@ class TestApiKeyNotifications(unittest.TestCase):
         self.assertEqual(call_kwargs["related_entity_id"], key_id)
         self.assertIn("Key To Revoke", call_kwargs["message"])
         self.assertEqual(call_kwargs["metadata"]["action"], "revoked")
+        self.assertEqual(call_kwargs["metadata"]["portal"], "llm")
+        self.assertEqual(call_kwargs["metadata"]["credential_type"], "llm_api_key")
 
     @patch("inference.routes.insert_customer_notification_safe")
     def test_duplicate_revocation_does_not_emit_duplicate_notification(self, mock_notify):
@@ -240,6 +248,103 @@ class TestApiKeyNotifications(unittest.TestCase):
         )
         self.assertEqual(del_resp.status_code, 200)
         self.assertEqual(del_resp.json()["message"], "API key revoked successfully.")
+
+    @patch("inference.routes.insert_customer_notification_safe")
+    def test_ssh_key_lifecycle_tags_gpu_portal_metadata(self, mock_notify):
+        from inference.supabase_ssh_keys import SupabaseSSHKeyRecord, get_ssh_key_repository
+
+        class FakeSshRepo:
+            def __init__(self):
+                self.keys = {}
+
+            def create_ssh_key(self, *, user_id, name, raw_public_key):
+                kid = uuid.uuid4()
+                rec = SupabaseSSHKeyRecord(
+                    id=kid,
+                    user_id=user_id,
+                    name=name,
+                    public_key=raw_public_key.strip(),
+                    fingerprint="SHA256:testfingerprint123",
+                )
+                self.keys[str(kid)] = rec
+                return rec
+
+            def delete_ssh_key(self, *, user_id, key_id):
+                rec = self.keys.get(str(key_id))
+                if not rec or rec.user_id != user_id:
+                    return False
+                del self.keys[str(key_id)]
+                return True
+
+        ssh_repo = FakeSshRepo()
+        app.dependency_overrides[get_ssh_key_repository] = lambda: ssh_repo
+        user_id = "cust_gpu_ssh_1"
+        token = make_cognito_jwt(user_id)
+        pubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBhR9sGt4h2bNnS7m1y5xq3TQ9c3gJ0wq3c0k8l6vL2s alice@laptop"
+
+        resp_add = self.client.post(
+            "/api/v1/ssh-keys",
+            json={"name": "GPU Box Key", "public_key": pubkey},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(resp_add.status_code, 201)
+        key_id = resp_add.json()["id"]
+        add_kwargs = mock_notify.call_args.kwargs
+        self.assertEqual(add_kwargs["notification_type"], "SECURITY_KEY")
+        self.assertEqual(add_kwargs["title"], "SSH Key Added")
+        self.assertEqual(add_kwargs["metadata"]["portal"], "gpu")
+        self.assertEqual(add_kwargs["metadata"]["credential_type"], "ssh_key")
+        self.assertEqual(add_kwargs["metadata"]["ssh_key_id"], key_id)
+
+        mock_notify.reset_mock()
+        resp_del = self.client.delete(
+            f"/api/v1/ssh-keys/{key_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(resp_del.status_code, 200)
+        del_kwargs = mock_notify.call_args.kwargs
+        self.assertEqual(del_kwargs["notification_type"], "SECURITY_KEY")
+        self.assertEqual(del_kwargs["title"], "SSH Key Deleted")
+        self.assertEqual(del_kwargs["metadata"]["portal"], "gpu")
+        self.assertEqual(del_kwargs["metadata"]["credential_type"], "ssh_key")
+        self.assertEqual(del_kwargs["metadata"]["ssh_key_id"], key_id)
+
+    def test_insert_helper_strips_key_prefix_and_secrets_from_metadata(self):
+        captured = {}
+        fake_client = MagicMock()
+
+        def fake_table(_name):
+            tbl = MagicMock()
+
+            def fake_insert(payload):
+                captured["payload"] = payload
+                return tbl
+
+            tbl.insert.side_effect = fake_insert
+            tbl.execute.return_value = MagicMock(data=[captured.get("payload", {})])
+            return tbl
+
+        fake_client.table.side_effect = fake_table
+        with patch("backend.notifications.db._resolve_notifications_dsn", return_value=""), \
+                patch("backend.database.supabase_client.get_supabase_client", return_value=fake_client):
+            insert_customer_notification_safe(
+                user_id="cust-sec-1",
+                title="API Key Created",
+                message="Your new API key was successfully created.",
+                notification_type="SECURITY_KEY",
+                metadata={
+                    "portal": "llm",
+                    "credential_type": "llm_api_key",
+                    "key_prefix": "inf_live_secret123",
+                    "api_key": "inf_live_secret123_full",
+                    "secret": "shh",
+                },
+            )
+        meta_saved = captured["payload"]["metadata"]
+        self.assertNotIn("key_prefix", meta_saved)
+        self.assertNotIn("api_key", meta_saved)
+        self.assertNotIn("secret", meta_saved)
+        self.assertNotIn("inf_live_secret123", str(meta_saved))
 
 
 if __name__ == "__main__":

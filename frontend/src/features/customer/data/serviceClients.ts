@@ -8,11 +8,13 @@
  */
 import { INFERENCE_API_BASE } from '../../../lib/apiConfig'
 import { convertToInr, type CurrencyCode } from '../../../lib/currency'
+import { isNotificationVisibleInPortal } from './notificationPortal'
 import { CustomerApiError, customerRequest, defaultMessage, kindForStatus } from './http'
 import type {
   InferenceServiceHealth,
   NotificationItem,
   NotificationPage,
+  NotificationPortal,
   StorageListingResponse,
   WalletBalance,
   WorkspaceBudget,
@@ -26,32 +28,40 @@ const toNumber = (value: unknown): number | null => {
 
 /* ── Notifications (8002) ── */
 
-export async function fetchUnreadNotificationCount(signal?: AbortSignal): Promise<number> {
-  const body = await customerRequest<{ unread_count?: unknown }>('/api/notifications/unread-count', { signal })
+export async function fetchUnreadNotificationCount(signal?: AbortSignal, portal?: NotificationPortal): Promise<number> {
+  const scope = portal === 'gpu' || portal === 'llm' ? portal : undefined
+  const body = await customerRequest<{ unread_count?: unknown }>('/api/notifications/unread-count', {
+    query: scope ? { portal: scope } : undefined,
+    signal,
+  })
   const count = toNumber(body?.unread_count)
   if (count === null || count < 0) throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   return count
 }
 
 export async function fetchNotifications(
-  params: { limit?: number; offset?: number; unreadOnly?: boolean } = {},
+  params: { limit?: number; offset?: number; unreadOnly?: boolean; portal?: NotificationPortal } = {},
   signal?: AbortSignal,
 ): Promise<NotificationPage> {
+  const scope = params.portal === 'gpu' || params.portal === 'llm' ? params.portal : undefined
   const body = await customerRequest<Partial<NotificationPage>>('/api/notifications', {
     query: {
       limit: Math.min(Math.max(params.limit ?? 20, 1), 200),
       offset: Math.max(params.offset ?? 0, 0),
       unread_only: params.unreadOnly ? true : undefined,
+      portal: scope,
     },
     signal,
   })
   if (!body || !Array.isArray(body.items)) {
     throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   }
-  const items: NotificationItem[] = body.items.map((item) => ({ ...item, is_read: Boolean(item.is_read) }))
+  const normalized: NotificationItem[] = body.items.map((item) => ({ ...item, is_read: Boolean(item.is_read) }))
+  const items = scope ? normalized.filter((item) => isNotificationVisibleInPortal(item, scope)) : normalized
+  const droppedHidden = items.length < normalized.length
   return {
-    total: toNumber(body.total) ?? items.length,
-    unread_count: toNumber(body.unread_count) ?? items.filter((i) => !i.is_read).length,
+    total: droppedHidden ? items.length : (toNumber(body.total) ?? items.length),
+    unread_count: droppedHidden ? items.filter((i) => !i.is_read).length : (toNumber(body.unread_count) ?? items.filter((i) => !i.is_read).length),
     items,
   }
 }
@@ -66,9 +76,13 @@ export async function markNotificationRead(id: string): Promise<void> {
   await customerRequest<unknown>(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' })
 }
 
-/** PATCH /api/notifications/read-all — marks every unread notification of the signed-in customer. */
-export async function markAllNotificationsRead(): Promise<number> {
-  const body = await customerRequest<{ updated_count?: unknown }>('/api/notifications/read-all', { method: 'PATCH' })
+/** PATCH /api/notifications/read-all — marks unread notifications of the signed-in customer (optionally portal-scoped). */
+export async function markAllNotificationsRead(portal?: NotificationPortal): Promise<number> {
+  const scope = portal === 'gpu' || portal === 'llm' ? portal : undefined
+  const body = await customerRequest<{ updated_count?: unknown }>('/api/notifications/read-all', {
+    method: 'PATCH',
+    query: scope ? { portal: scope } : undefined,
+  })
   return toNumber(body?.updated_count) ?? 0
 }
 
@@ -300,6 +314,8 @@ export interface CreateGpuDeploymentPayload {
   ssh_key_ids?: string[]
   /** Same key on a retry returns the same deployment instead of launching a second GPU. */
   idempotency_key: string
+  /** Set to 'llm' when launched from the LLM model catalog so notifications route to LLM Portal. */
+  source_portal?: 'gpu' | 'llm'
 }
 
 export async function fetchGpuOfferings(signal?: AbortSignal): Promise<GpuOffering[]> {

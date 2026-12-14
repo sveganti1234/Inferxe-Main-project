@@ -7876,9 +7876,35 @@
 /* ────────────────────────────────────────────────────────────
    Workspace Settings & Quotas Page (media_1795424859722_922e09bd.jpg)
    ──────────────────────────────────────────────────────────── */
-.cx-settings-page {
+.cx-settings-page,
+.cx-settings-section {
   display: flex;
   flex-direction: column;
+  gap: 20px;
+}
+
+.cx-settings-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.cx-settings-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.cx-settings-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 16px;
+}
+
+.cx-profile-page--embedded {
   gap: 20px;
 }
 
@@ -8131,8 +8157,8 @@
   --cx-toast-progress-shadow: 0 0 8px rgba(114, 230, 172, 0.6);
 }
 
-/* Light Mode adaptation (follows .cx-app[data-cx-theme='light'] and [data-theme='light']) */
-:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast {
+/* Light Mode adaptation (follows .cx-app[data-cx-theme='light'], .llm-app[data-llm-theme='light'], and [data-theme='light']) */
+:is(.cx-app[data-cx-theme='light'], .llm-app[data-llm-theme='light'], [data-theme='light']) .cx-toast {
   --cx-toast-bg: linear-gradient(145deg, #ffffff 0%, #f4fbf7 58%, #ecf7f1 100%);
   --cx-toast-bg-color: #ffffff;
   --cx-toast-border: rgba(22, 163, 74, 0.45);
@@ -8157,7 +8183,7 @@
   --cx-toast-progress-shadow: 0 0 6px rgba(22, 163, 74, 0.3);
 }
 
-:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast--success {
+:is(.cx-app[data-cx-theme='light'], .llm-app[data-llm-theme='light'], [data-theme='light']) .cx-toast--success {
   --cx-toast-border: rgba(22, 163, 74, 0.58);
   --cx-toast-shadow:
     0 14px 36px -12px rgba(15, 40, 28, 0.18),
@@ -8169,7 +8195,7 @@
   --cx-toast-progress-bar: #16a34a;
 }
 
-:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast--info {
+:is(.cx-app[data-cx-theme='light'], .llm-app[data-llm-theme='light'], [data-theme='light']) .cx-toast--info {
   --cx-toast-border: rgba(22, 163, 74, 0.45);
   --cx-toast-icon-border: #16a34a;
   --cx-toast-icon-color: #137a50;
@@ -8177,7 +8203,7 @@
   --cx-toast-progress-bar: #16a34a;
 }
 
-:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast--warning {
+:is(.cx-app[data-cx-theme='light'], .llm-app[data-llm-theme='light'], [data-theme='light']) .cx-toast--warning {
   --cx-toast-border: rgba(19, 122, 80, 0.52);
   --cx-toast-shadow:
     0 14px 36px -12px rgba(15, 40, 28, 0.17),
@@ -8190,7 +8216,7 @@
   --cx-toast-progress-shadow: 0 0 6px rgba(19, 122, 80, 0.28);
 }
 
-:is(.cx-app[data-cx-theme='light'], [data-theme='light']) .cx-toast--neutral {
+:is(.cx-app[data-cx-theme='light'], .llm-app[data-llm-theme='light'], [data-theme='light']) .cx-toast--neutral {
   --cx-toast-border: rgba(19, 122, 80, 0.34);
   --cx-toast-shadow:
     0 14px 34px -12px rgba(15, 40, 28, 0.14),

@@ -33,6 +33,7 @@ const mockFetch = vi.mocked(globalThis.fetch)
 type Handler = (url: URL, init: RequestInit) => Response | Promise<Response>
 let handlers: Record<string, Handler>
 const calls = () => mockFetch.mock.calls.map(([u, i]) => `${((i as RequestInit | undefined)?.method ?? 'GET').toUpperCase()} ${new URL(String(u), 'http://localhost').pathname}`)
+const llmPageCalls = () => calls().filter((c) => !c.startsWith('GET /api/notifications') && c !== 'GET /api/v1/health')
 const inferenceCalls = () => calls().filter((c) => c === 'POST /api/v1/inference')
 
 function setMobile(mobile = false) {
@@ -199,7 +200,7 @@ describe('Models page', () => {
     expect(page).not.toMatch(/₹|Try it out/)
     // not served, but can still be deployed on a dedicated GPU
     expect(byText('a', /Deploy/)?.getAttribute('href')).toBe('/dashboard/app/deployments?model=Mistral%207B%20Instruct%20v0.3')
-    expect(calls()).toEqual([])
+    expect(llmPageCalls()).toEqual([])
   })
 
   it('follows the topbar theme toggle without a reload', async () => {
@@ -258,7 +259,7 @@ describe('Models page', () => {
 
   it('makes one network request: the gateway price list', async () => {
     await renderLlm('/llm/models')
-    expect(calls()).toEqual(['GET /api/v1/models'])
+    expect(llmPageCalls()).toEqual(['GET /api/v1/models'])
   })
 })
 
