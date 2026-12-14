@@ -454,12 +454,46 @@ export async function uploadStorageFile(
  */
 export const DIRECT_UPLOAD_MAX_BYTES = 8 * 1024
 
+/** Upload FormData to a pre-signed URL; uses XHR when a progress callback is provided and fetch otherwise. */
+async function uploadSignedFormWithProgress(
+  signedUrl: string,
+  form: FormData,
+  onProgress?: (percent: number) => void,
+): Promise<{ ok: boolean; status: number }> {
+  if (onProgress && typeof XMLHttpRequest !== 'undefined') {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('PUT', signedUrl)
+      xhr.setRequestHeader('x-upsert', 'true')
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)))
+        }
+      }
+      xhr.onload = () => {
+        onProgress(100)
+        resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status })
+      }
+      xhr.onerror = () => reject(new Error('network'))
+      xhr.onabort = () => reject(new Error('network'))
+      xhr.send(form)
+    })
+  }
+
+  const res = await fetch(signedUrl, { method: 'PUT', body: form, headers: { 'x-upsert': 'true' } })
+  return { ok: res.ok, status: res.status }
+}
+
 /**
  * Upload through a signed URL: the server checks the declared size against the quota and builds the object path under
  * the customer's own prefix; the file goes to Storage directly (no Inferxe credentials are sent there); then
  * register-file records it with the size Storage measured. If the Storage upload fails, nothing is registered.
  */
-export async function uploadStorageFileViaSignedUrl(folderPath: string, file: File): Promise<WorkspaceFile> {
+export async function uploadStorageFileViaSignedUrl(
+  folderPath: string,
+  file: File,
+  options?: { onProgress?: (percent: number) => void },
+): Promise<WorkspaceFile> {
   const name = file.name.trim()
   if (!name) throw new CustomerApiError('bad_request', 'File name is required.')
   if (!file.size) throw new CustomerApiError('bad_request', 'File content is empty.')
@@ -475,9 +509,9 @@ export async function uploadStorageFileViaSignedUrl(folderPath: string, file: Fi
   const form = new FormData() // the body Supabase Storage expects for a signed upload (as storage-js sends it)
   form.append('cacheControl', '3600')
   form.append('', file)
-  let stored: Response
+  let stored: { ok: boolean; status: number }
   try {
-    stored = await fetch(signed.signed_url, { method: 'PUT', body: form, headers: { 'x-upsert': 'true' } })
+    stored = await uploadSignedFormWithProgress(signed.signed_url, form, options?.onProgress)
   } catch {
     throw new CustomerApiError('network', 'The file could not be sent to storage. Please try again.')
   }

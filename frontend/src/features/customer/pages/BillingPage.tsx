@@ -667,7 +667,7 @@ export default function BillingPage() {
             transactions recorded by the platform.
           </p>
           <div className="cx-form__actions cx-form__actions--start">
-            <ButtonLink to={sectionHref(getSection('usage'))} variant="secondary" size="sm">
+            <ButtonLink to={`${sectionHref(getSection('overview'))}#usage-analytics`} variant="secondary" size="sm">
               Usage &amp; analytics <ArrowRight size={14} />
             </ButtonLink>
           </div>

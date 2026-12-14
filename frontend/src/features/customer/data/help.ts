@@ -188,7 +188,7 @@ export const FAQ: FaqEntry[] = [
     question: 'Where do the usage numbers come from?',
     answer:
       'From the requests recorded when you call the inference API with one of your keys: counts, tokens, latency and success. Nothing is estimated or sampled. Days are UTC calendar days, and a latency percentile such as p95 appears only once there are enough requests for it to mean something.',
-    links: [{ label: 'Usage & analytics', to: 'usage' }],
+    links: [{ label: 'Usage & analytics', to: '/dashboard/app#usage-analytics' }],
   },
   {
     id: 'profile',

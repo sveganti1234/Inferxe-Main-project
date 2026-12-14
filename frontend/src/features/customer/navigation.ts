@@ -211,7 +211,10 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     label: 'Usage & Analytics',
     path: 'usage',
     icon: Activity,
-    group: 'Orders & Billing',
+    group: 'General',
+    // Usage & Analytics is embedded directly on the Overview page (/dashboard/app#usage-analytics);
+    // hidden from the Orders & Billing sidebar while keeping /dashboard/app/usage routable.
+    hideInNav: true,
     availability: 'live',
     description: 'Requests, tokens, latency and reliability of your inference traffic.',
     availabilityNote: 'Computed from your recorded inference requests. Pricing is not configured yet.',

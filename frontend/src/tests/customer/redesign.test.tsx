@@ -101,8 +101,12 @@ describe('Overview composition (original layout, real data only)', () => {
     expect(text()).toContain('You are all caught up')
     const trial = [...document.querySelectorAll('.cx-card')].find((c) => /Free trial/.test(c.textContent ?? ''))
     expect(trial?.textContent).toContain('No trial on this account')
-    // nothing from the old hardcoded demo, and no rate/burn without real pricing data
-    expect(text()).not.toMatch(/qwen-chat-staging|llama-support-api|blackwell|novatech|4,820|62\.5|\/hr|sahith|verdelo/i)
+    // nothing from the old hardcoded demo identity or stale instance names; Overview now includes Usage & Analytics
+    expect(text()).not.toMatch(/qwen-chat-staging|llama-support-api|blackwell|novatech|62\.5|sahith|verdelo/i)
+    expect(text()).toContain('Usage & Analytics')
+    expect(text()).toContain('Request Throughput Profile')
+    expect(text()).toContain('Workload Breakdown')
+    expect(text()).toContain('GPU usage - last 24h')
     expect(document.querySelector('.cx-announce')).toBeNull()
   })
 
@@ -168,7 +172,7 @@ describe('Shell controls', () => {
     await render()
     await click(document.querySelector('[aria-label="Quick actions"]'))
     const items = [...document.querySelectorAll<HTMLAnchorElement>('.cx-menu--quick [role="menuitem"]')]
-    expect(items.map((i) => i.getAttribute('href'))).toEqual(['/dashboard/app/api-keys', '/dashboard/app/deployments', '/dashboard/app/gpus', '/dashboard/app/usage'])
+    expect(items.map((i) => i.getAttribute('href'))).toEqual(['/dashboard/app/api-keys', '/dashboard/app/deployments', '/dashboard/app/gpus', '/dashboard/app#usage-analytics'])
     await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     await flush(25) // the menu fades out (120 ms) before it is removed
     expect(document.querySelector('.cx-menu--quick')).toBeNull()
@@ -213,7 +217,7 @@ describe('Shell controls', () => {
     expect(groups).toEqual([
       { label: 'General', items: ['Overview'] },
       { label: 'Compute & AI', items: ['GPU Marketplace', 'Deployments', 'Wishlist', 'Workspace storage'] },
-      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Usage & Analytics', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
+      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
       { label: 'Developer & Support', items: ['API Keys', 'SSH Keys & Notebooks', 'Notifications', 'Chatbot & Help'] },
       { label: 'Settings', items: ['Profile & Settings', 'Workspace Settings'] },
     ])

@@ -9,8 +9,8 @@
  * Burn and hours-left use deployment rates recorded with a currency (deployments.currency); the
  * trial and tier come from customer_plans. Missing data shows an honest "not available" state.
  */
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import { ArrowRight, Calculator, CircleDollarSign, Cpu, KeyRound, Plus, RefreshCw, Rocket, Server, ShoppingBag, Sparkles, Wallet, X, Zap } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
@@ -31,6 +31,7 @@ import {
 } from '../data/selectors'
 import { getSection, sectionHref } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
+import { UsageAnalyticsSection } from '../ui/UsageAnalyticsSection'
 import { Button, ButtonLink, Card, CardHeader, Stat, StatusPill, type PillTone } from '../ui/primitives'
 import { EmptyState, ErrorState, LoadingBlock, Skeleton } from '../ui/states'
 
@@ -57,9 +58,16 @@ const QUICK_ACTIONS = [
 
 export default function OverviewPage() {
   usePageMeta('Overview', 'Your Inferxe account, GPUs, spend and alerts.')
+  const { hash } = useLocation()
   const { state, workspace, refresh } = useCustomerWorkspace()
   const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
   const [dismissedId, setDismissedId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (hash === '#usage-analytics') {
+      document.getElementById('usage-analytics')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [hash])
 
   const profile = workspace ? selectProfileSummary(workspace) : null
   const firstName = profile?.displayName.split(/\s+/)[0]
@@ -196,7 +204,13 @@ export default function OverviewPage() {
             value={monthSpend === null || !currency ? null : formatCurrency(monthSpend, currency)}
             hint="Completed wallet charges"
           />
-          <Link className="cx-kpi__link" to={sectionHref(getSection('usage'))}>View usage &amp; analytics <ArrowRight size={13} /></Link>
+          <Link
+            className="cx-kpi__link"
+            to="/dashboard/app#usage-analytics"
+            onClick={() => document.getElementById('usage-analytics')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            View usage &amp; analytics <ArrowRight size={13} />
+          </Link>
         </Card>
         <Card className="cx-panel">
           {!plan ? (
@@ -330,6 +344,11 @@ export default function OverviewPage() {
           </Link>
         ))}
       </div>
+
+      {/* ── Usage & Analytics ── */}
+      <section className="cx-section" aria-label="Usage & Analytics">
+        <UsageAnalyticsSection id="usage-analytics" />
+      </section>
     </>
   )
 }
