@@ -79,9 +79,11 @@ describe('Chatbot query responses and intent handling', () => {
 
   it('answers model catalog queries', () => {
     const modelsReply = getBotReply('what models are supported')
-    expect(modelsReply).toContain('Llama 3.3')
-    expect(modelsReply).toContain('Qwen 2.5')
-    expect(modelsReply).toContain('DeepSeek-R1')
+    // the models the LLM catalog actually lists, and which of them Inferxe serves
+    expect(modelsReply).toContain('Llama 3.1 8B and 70B')
+    expect(modelsReply).toContain('Qwen2.5 7B, 14B and 32B')
+    expect(modelsReply).toContain('not served yet')
+    expect(modelsReply).not.toMatch(/DeepSeek|Gemma|Mixtral|estimator/)
   })
 
   it('recommends GPU based on model parameter size', () => {

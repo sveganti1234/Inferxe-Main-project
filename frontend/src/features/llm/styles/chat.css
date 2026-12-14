@@ -161,6 +161,23 @@
   font-size: 0.78rem;
   color: var(--ink-2);
 }
+.chat-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+.chat-copy:hover,
+.chat-copy:focus-visible {
+  color: var(--ink);
+  border-color: var(--brand-hi2);
+}
 .chat-msg__meta code {
   font-family: var(--font-mono);
   font-size: 0.74rem;
@@ -605,16 +622,20 @@
   display: flex;
   flex-direction: column;
   gap: 0;
-  min-height: min(72vh, 820px);
+  /* a definite height, not min-height: the log's 1fr row needs a bound to scroll inside (overflow: hidden clips the rest) */
+  height: min(72vh, 820px);
+  min-height: 440px;
   border: 1px solid var(--line);
   border-radius: var(--llm-r-card, 18px);
   overflow: hidden;
   background: var(--llm-surface);
   box-shadow: var(--llm-glass-rim), var(--llm-glass-shadow);
 }
+/* a column, not a fixed grid: the notices above the log are optional, and with fixed rows their absence moved
+   the composer into the shrinkable row, where it overlapped the fine print */
 .llm-playground__stage {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   flex: 1;
   min-width: 0;
@@ -629,10 +650,13 @@
   gap: 12px;
   font-size: 0.82rem;
 }
-.llm-playground__log {
-  min-height: 280px;
+.llm-playground__stage > * {
+  flex: none;
+}
+.llm-playground__stage > .llm-playground__log {
+  flex: 1 1 0;
+  min-height: 0;
   max-height: none;
-  height: 100%;
 }
 .llm-playground__empty {
   display: grid;
@@ -721,4 +745,114 @@
   .llm-playground__suggestions {
     grid-template-columns: 1fr;
   }
+}
+
+/* Formatted model replies (Markdown.tsx) */
+.chat-msg__text--md {
+  white-space: normal;
+}
+.chat-md {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.chat-md > * {
+  margin: 0;
+}
+.chat-md .chat-md__h {
+  margin-top: 6px;
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--ink);
+}
+.chat-md h4.chat-md__h {
+  font-size: 0.94rem;
+}
+.chat-md strong {
+  font-weight: 650;
+  color: var(--ink);
+}
+.chat-md ul,
+.chat-md ol {
+  display: grid;
+  gap: 4px;
+  padding-left: 22px;
+}
+.chat-md li::marker {
+  color: var(--brand);
+}
+.chat-md code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--brand-soft);
+  font-size: 0.86em;
+}
+.chat-md a {
+  color: var(--brand);
+  text-decoration: underline;
+}
+.chat-md blockquote {
+  padding: 6px 12px;
+  border-left: 3px solid var(--brand);
+  background: var(--brand-soft);
+  border-radius: 0 8px 8px 0;
+}
+.chat-md hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.chat-md__code {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(2, 7, 5, 0.6);
+  overflow-x: auto;
+  white-space: pre;
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+.chat-md__code code {
+  padding: 0;
+  background: none;
+}
+/* wide tables scroll sideways inside their box instead of breaking the layout */
+.chat-md__table {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.chat-md__table table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+.chat-md__table th,
+.chat-md__table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.chat-md__table th {
+  background: var(--brand-soft);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.chat-md__table tr:last-child td {
+  border-bottom: 0;
+}
+.chat-md__table tbody tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.02);
+}
+.llm-app[data-llm-theme='light'] .chat-md__code {
+  background: #f3f7f4;
+  color: #0f1d17;
+}
+.llm-app[data-llm-theme='light'] .chat-md__table tbody tr:nth-child(even) td {
+  background: rgba(0, 0, 0, 0.025);
 }
