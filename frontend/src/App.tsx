@@ -57,6 +57,7 @@ const AdminActivity = lazy(() => import('./pages/dashboard/AdminActivity'))
 const AdminAudit = lazy(() => import('./pages/dashboard/AdminAudit'))
 const SuperAdminFutureModule = lazy(() => import('./pages/dashboard/SuperAdminFutureModule'))
 const GpuHealthDashboard = lazy(() => import('./pages/dashboard/GpuHealthDashboard'))
+const LlmHealthDashboard = lazy(() => import('./pages/dashboard/LlmHealthDashboard'))
 import { CustomerHeartbeat } from './components/dashboard/CustomerHeartbeat'
 // Admin-only chrome: kept out of the public entry bundle (rendered inside the route Suspense boundary).
 const AdminShell = lazy(() => import('./components/dashboard/AdminShell').then((m) => ({ default: m.AdminShell })))
@@ -72,6 +73,14 @@ function AdminOnlyGpuHealthRoute() {
     return <Navigate to="/dashboard/super-admin" replace />
   }
   return <GpuHealthDashboard />
+}
+
+function AdminOnlyLlmHealthRoute() {
+  const session = getSession()
+  if (getPortalRole(session?.user?.role) === 'superadmin') {
+    return <Navigate to="/dashboard/super-admin" replace />
+  }
+  return <LlmHealthDashboard />
 }
 
 /** Scroll to top on route change, or to the #hash target when present. */
@@ -218,6 +227,7 @@ export default function App() {
               <Route path="/dashboard" element={<DashboardOverview />} />
               <Route path="/dashboard/notifications" element={<AdminNotificationsPage />} />
               <Route path="/dashboard/gpu-health" element={<AdminOnlyGpuHealthRoute />} />
+              <Route path="/dashboard/llm-health" element={<AdminOnlyLlmHealthRoute />} />
               <Route path="/dashboard/customers" element={<CustomerManagement />} />
               <Route path="/dashboard/users" element={<UsersList />} />
               <Route path="/dashboard/users/add" element={<AddUser />} />
