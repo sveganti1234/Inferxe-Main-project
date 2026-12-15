@@ -629,11 +629,34 @@ export function createMockSupabaseMiddleware() {
     }
 
     // GPU LISTINGS
-    if (table === 'gpu_listings' && req.method === 'GET') {
+    if (table === 'gpu_listings') {
+      if (req.method === 'POST') {
+        const body = await readJson(req)
+        const items = Array.isArray(body) ? body : [extractItemBody(body)]
+        const rows = items.filter((item) => item && item.id).map((item) => ({
+          provider_id: item.provider_id || null,
+          vram: item.vram || null,
+          architecture: item.architecture || null,
+          bandwidth: item.bandwidth || null,
+          tflops: item.tflops || null,
+          region: item.region || null,
+          quantity: item.quantity ?? 1,
+          hourly_price: item.hourly_price ?? 0,
+          currency: item.currency || 'INR',
+          status: item.status || 'available',
+          created_at: item.created_at || new Date().toISOString(),
+          updated_at: item.updated_at || new Date().toISOString(),
+          ...item,
+        }))
+        store.gpu_listings.push(...rows)
+        return sendRows(res, rows, isSingleObject, 201)
+      }
       // maybeSingle() lookups by id (saved-listings POST) need the filter and "no row" must be null, not 406.
-      const rows = filterByEq(store.gpu_listings, searchParams)
-      if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
-      return sendRows(res, rows, isSingleObject)
+      if (req.method === 'GET') {
+        const rows = filterByEq(store.gpu_listings, searchParams)
+        if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
+        return sendRows(res, rows, isSingleObject)
+      }
     }
 
     // WALLETS

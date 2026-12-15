@@ -24,6 +24,10 @@ MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 
 # file -> (read-only marker query returning true when applied, files it needs first, approvers)
 PENDING = {
+    "009_deployment_provider_instances.sql": (
+        "select exists (select 1 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'deployments' and column_name = 'provider_id')",
+        [], "diyal05"),
     "015_customer_workspace_files_revoke_public.sql": (
         "select to_regclass('public.customer_workspace_files') is not null and not "
         "has_table_privilege('authenticated', 'public.customer_workspace_files', 'SELECT')", [], "Anjana (approved)"),
@@ -69,6 +73,10 @@ PENDING = {
         "and table_name = 'inference_requests' and column_name = 'cost'), false)", [], "Anjana and divyateja2219"),
     "020_llm_model_endpoints.sql": ("select to_regclass('public.llm_model_endpoints') is not null", [],
                                     "Anjana and divyateja2219"),
+    "021_deployment_events.sql": (
+        "select to_regclass('public.deployment_events') is not null",
+        ["009_deployment_provider_instances.sql"],
+        "Anjana"),
     # Added 2026-12-11. coalesce: a missing deployments table reads as "not applied" instead of crashing status.
     "021_deployments_hourly_rate_precision.sql": (
         "select coalesce((select numeric_scale = 4 from information_schema.columns where table_schema = 'public' "
@@ -138,6 +146,7 @@ PENDING = {
         ["033_financial_integrity_hardening.sql"], "Anjana"),
 }
 NEEDED_BY = {
+    "009_deployment_provider_instances.sql": "GPU provider deployment lifecycle (deployment events and provider instance tracking)",
     "008_routing_decisions.sql": "GET /api/v1/recommend/decisions (502 without it); POST /recommend records decisions",
     "007_document_metadata_tenant_isolation.sql": "RAG metadata writes to Supabase (they fall back to the local cache without it)",
     "016_customer_storage_usage.sql": "signed uploads and register-file: large workspace uploads (503 without it)",
@@ -147,6 +156,7 @@ NEEDED_BY = {
     "019_inference_request_cost_precision.sql": "LLM costs to 8 decimals (rounded to 4 without it); REWRITES "
                                                 "inference_requests under an ACCESS EXCLUSIVE lock: apply at low traffic",
     "020_llm_model_endpoints.sql": "LLM catalogue prices from the database (the built-in price table without it)",
+    "021_deployment_events.sql": "immutable deployment lifecycle history for deployment creation and state transitions",
     "021_deployments_hourly_rate_precision.sql": "sub-cent USD deployment rates (0.165 stored as 0.17, 0.004 as 0 without "
                                                  "it); REWRITES deployments under an ACCESS EXCLUSIVE lock: apply at low traffic",
     "022_fk_indexes_and_numeric_nan_guards.sql": "nothing (defence in depth): indexes for 23 foreign keys and a NaN guard "
