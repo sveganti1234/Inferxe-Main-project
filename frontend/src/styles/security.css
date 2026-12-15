@@ -1,49 +1,4 @@
 /* ── Security & trust ── */
-.posture {
-  display: grid;
-  gap: 18px;
-  padding: 26px 24px 28px;
-  max-width: 480px;
-  margin-left: auto;
-}
-.posture__list {
-  display: grid;
-  gap: 10px;
-}
-.posture__list li {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 2px 14px;
-  padding: 12px 16px;
-}
-.posture__list li .readout-label {
-  grid-column: 1;
-}
-.posture__list li b {
-  grid-column: 1;
-  font-size: 0.92rem;
-  font-weight: 500;
-}
-.posture__list li .led {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-}
-.sec-card {
-  display: grid;
-  gap: 10px;
-  align-content: start;
-}
-.sec-card .icon-tile {
-  margin-bottom: 8px;
-}
-.sec-card p {
-  color: var(--ink-2);
-  font-size: 0.9rem;
-}
-.sec-card h3 {
-  font-size: 1.12rem;
-}
 
 .privacy {
   overflow: hidden;
@@ -65,22 +20,6 @@
   background:
     linear-gradient(180deg, var(--bg-0), rgba(6, 10, 7, 0.6) 20%, rgba(6, 10, 7, 0.7) 80%, var(--bg-0)),
     radial-gradient(800px 400px at 90% 50%, rgba(80, 227, 150, 0.15), transparent 65%);
-}
-.privacy__claim {
-  display: flex;
-  gap: 12px;
-  margin: 14px 0;
-  font-family: var(--font-display);
-  font-size: 1.15rem;
-  line-height: 1.35;
-  letter-spacing: -0.01em;
-}
-.privacy__claim svg {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  margin-top: 3px;
-  color: var(--brand-hi2);
 }
 .fail {
   display: grid;
@@ -246,5 +185,1517 @@
 @media (max-width: 960px) {
   .risk {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ── Security & trust (2 Dec 2026): status pills and legend ── */
+.sec-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  border: 1px solid var(--line-2);
+}
+.sec-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.sec-status--live {
+  color: var(--brand-hi);
+  background: var(--brand-soft);
+}
+.sec-status--partial {
+  color: var(--ink-2);
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--line);
+}
+.sec-status--partial::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.sec-status--rollout {
+  color: var(--brand-hi2);
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--line-3);
+}
+.sec-status--rollout::before {
+  opacity: 0.55;
+}
+.sec-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  margin: 0 0 clamp(18px, 2.4vw, 28px);
+  font-size: 0.84rem;
+  color: var(--ink-3);
+}
+.sec-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sec-risk {
+  margin-top: clamp(40px, 6vw, 72px);
+}
+
+/* ── Security hero: floating glass shield, orbits, particle field (2 Dec 2026) ── */
+.sec-hero__img {
+  transform: translate3d(calc(var(--px, 0) * -14px), calc(var(--py, 0) * -10px), 0) scale(1.03);
+  transition: transform 0.9s var(--ease);
+}
+.sec-hero__wash {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background:
+    radial-gradient(760px 480px at 78% 42%, rgba(80, 227, 150, 0.16), transparent 66%),
+    radial-gradient(600px 260px at 70% 100%, rgba(110, 224, 161, 0.12), transparent 70%),
+    linear-gradient(90deg, rgba(6, 10, 7, 0.96) 0%, rgba(6, 10, 7, 0.8) 46%, rgba(6, 10, 7, 0.5) 100%),
+    linear-gradient(180deg, rgba(6, 10, 7, 0.55) 0%, rgba(6, 10, 7, 0) 40%, rgba(6, 10, 7, 0.95) 100%);
+}
+.sec-hero__particles {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.sec-hero__line {
+  display: block;
+}
+.sec-hero__line .grad-text {
+  background-image: linear-gradient(100deg, var(--brand-hi) 0%, var(--brand-hi2) 50%, var(--brand) 100%);
+  padding-bottom: 0.06em;
+}
+
+/* calls to action: a soft glow on hover, a clear ring on keyboard focus */
+.sec-hero__magnet {
+  display: inline-block;
+}
+.sec-hero__cta.btn--primary:hover {
+  box-shadow: 0 0 0 1px var(--line-3), 0 12px 42px -10px var(--brand-glow), 0 0 28px -6px var(--brand-glow);
+}
+.sec-hero__cta.btn--glass:hover {
+  border-color: var(--line-3);
+  box-shadow: 0 0 30px -8px var(--brand-glow);
+}
+.sec-hero__cta:focus-visible {
+  outline: 2px solid var(--brand-hi);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px var(--brand-soft);
+}
+
+/* the visual: one 460 × 400 stage that every layer shares */
+.sec-hero__visual {
+  width: min(100%, 500px);
+  margin-inline: auto;
+}
+.sec-hero__stage {
+  position: relative;
+  aspect-ratio: 460 / 400;
+  transform: perspective(1000px) rotateY(calc(var(--px, 0) * 5deg)) rotateX(calc(var(--py, 0) * -4deg));
+  transition: transform 0.9s var(--ease);
+}
+.sec-hero__layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.sec-hero__orbits--back {
+  z-index: 1;
+}
+.sec-hero__orbits--front {
+  z-index: 3;
+}
+.sec-hero__ring {
+  fill: none;
+  stroke: var(--line-3);
+  stroke-width: 1.4;
+  stroke-dasharray: 2 7;
+  /* dash flow repaints the SVG, so it ticks at a shared 15 Hz (steps = seconds × 15) instead of every frame */
+  animation: sec-ring-flow 14s steps(210) infinite;
+}
+.sec-hero__orbits--back .sec-hero__ring {
+  opacity: 0.7;
+}
+.sec-hero__ring--1 {
+  stroke: rgba(140, 234, 182, 0.5);
+  stroke-dasharray: 26 10 2 10;
+  animation-duration: 22s;
+  animation-timing-function: steps(330);
+  animation-direction: reverse;
+}
+.sec-hero__ring--2 {
+  stroke-dasharray: 1 5;
+  animation-duration: 9s;
+  animation-timing-function: steps(135);
+}
+@keyframes sec-ring-flow {
+  to {
+    stroke-dashoffset: -180;
+  }
+}
+/* travelling particles: 6px dots positioned by transform from the top-left of the stage */
+.sec-hero__dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.sec-hero__dots--back {
+  z-index: 1;
+}
+.sec-hero__dots--front {
+  z-index: 3;
+}
+.sec-hero__dots i {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand-hi);
+  box-shadow: 0 0 8px 1px var(--brand-glow);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+.sec-hero__leader {
+  stroke: var(--line-3);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+/* nodes and the platform glow are HTML layers that animate only transform and opacity */
+.sec-hero__node {
+  position: absolute;
+  z-index: 3;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--brand-hi);
+  box-shadow: 0 0 10px var(--brand-glow);
+}
+.sec-hero__node::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  background: var(--brand-glow);
+  animation: sec-node-pulse 2.8s var(--ease) infinite;
+}
+.sec-hero__node:nth-of-type(2)::before {
+  animation-delay: 0.9s;
+}
+.sec-hero__node:nth-of-type(3)::before {
+  animation-delay: 1.8s;
+}
+@keyframes sec-node-pulse {
+  0%,
+100% {
+    opacity: 0.2;
+    transform: scale(0.6);
+  }
+  50% {
+    opacity: 0.75;
+    transform: scale(1.1);
+  }
+}
+.sec-hero__platform {
+  z-index: 0;
+}
+.sec-hero__plat-glow {
+  position: absolute;
+  z-index: 0;
+  left: 13%;
+  top: 76.5%;
+  width: 74%;
+  height: 17%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(110, 224, 161, 0.55), rgba(80, 227, 150, 0.16) 45%, transparent);
+  animation: sec-plat 6s ease-in-out infinite;
+}
+@keyframes sec-plat {
+  50% {
+    opacity: 0.7;
+    transform: scale(0.94);
+  }
+}
+
+/* shield: 160 × 192 units at (150, 70); it floats in step with the platform glow */
+.sec-hero__shield {
+  position: absolute;
+  z-index: 2;
+  left: 32.6%;
+  top: 17.5%;
+  width: 34.8%;
+  aspect-ratio: 200 / 240;
+  filter: drop-shadow(0 18px 40px rgba(80, 227, 150, 0.28));
+  animation: sec-float 6s ease-in-out infinite;
+  will-change: transform;
+}
+.sec-hero__shield svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+@keyframes sec-float {
+  50% {
+    transform: translate3d(0, -12px, 0);
+  }
+}
+
+/* the three facts, pinned to their orbit nodes */
+.sec-hero__chip {
+  position: absolute;
+  z-index: 4;
+}
+.sec-hero__chip--a {
+  left: 8.7%;
+  top: 7.5%;
+}
+.sec-hero__chip--b {
+  right: 2.2%;
+  top: 75%;
+}
+.sec-hero__chip--c {
+  left: 3%;
+  bottom: 1%;
+}
+.sec-hero__chip-in {
+  background: rgba(12, 20, 17, 0.86);
+  /* no backdrop blur: it would be re-sampled on every frame while the chip floats */
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  animation: sec-bob 5s ease-in-out infinite;
+  transition: border-color 0.3s, box-shadow 0.3s, color 0.3s;
+}
+.sec-hero__chip--b .sec-hero__chip-in {
+  animation-duration: 6s;
+  animation-delay: -2s;
+}
+.sec-hero__chip--c .sec-hero__chip-in {
+  animation-duration: 5.5s;
+  animation-delay: -4s;
+}
+.sec-hero__chip-in:hover {
+  color: var(--ink);
+  border-color: var(--brand-hi2);
+  box-shadow: 0 0 0 1px var(--line-3), 0 0 26px -4px var(--brand-glow);
+}
+.sec-hero__chip-in b {
+  font-weight: 500;
+  color: var(--brand-hi2);
+}
+@keyframes sec-bob {
+  50% {
+    transform: translate3d(0, -5px, 0);
+  }
+}
+
+@media (max-width: 920px) {
+  .sec-hero__visual {
+    width: min(100%, 460px);
+  }
+}
+@media (max-width: 640px) {
+  .sec-hero__magnet {
+    display: block;
+  }
+  .sec-hero__chip--a {
+    top: 0;
+    left: 4%;
+  }
+  .sec-hero__chip-in {
+    padding: 6px 11px;
+    font-size: 0.66rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sec-hero__img,
+.sec-hero__stage {
+    transform: none;
+    transition: none;
+  }
+  .sec-hero__ring,
+.sec-hero__node::before,
+.sec-hero__plat-glow,
+.sec-hero__shield,
+.sec-hero__chip-in {
+    animation: none;
+  }
+}
+
+/* ── Security sections 2–7 (3 Dec 2026): access map, layer spine, data flow, CSF wheel, request journey, close ── */
+.sec-sec {
+  position: relative;
+  isolation: isolate;
+  /* side-entering reveals must never widen the page */
+  overflow-x: clip;
+}
+.sec-line {
+  display: block;
+}
+.sec-line .grad-text {
+  background-image: linear-gradient(100deg, var(--brand-hi) 0%, var(--brand-hi2) 50%, var(--brand) 100%);
+  padding-bottom: 0.06em;
+}
+.sec-note {
+  margin-top: 18px;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--ink-3);
+}
+
+/* 2. control: copy and ledger on the left, a floating access map on the right */
+.sec-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: clamp(28px, 5vw, 72px);
+  align-items: start;
+}
+.sec-control__visual {
+  position: sticky;
+  top: calc(var(--nav-h) + 28px);
+}
+.sec-control__rbac {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.04rem;
+}
+.sec-ledger {
+  display: grid;
+}
+.sec-ledger__row {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding: 18px 0 18px 20px;
+  border-top: 1px solid var(--line);
+}
+.sec-ledger__row::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 25px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--brand);
+  box-shadow: 0 0 10px var(--brand-glow);
+}
+.sec-ledger__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.sec-ledger .h3 {
+  font-size: 1.04rem;
+}
+.sec-ledger p {
+  color: var(--ink-2);
+  font-size: 0.9rem;
+}
+.sec-ledger__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sec-ledger__tags code {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--brand-hi);
+  background: var(--brand-soft);
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  padding: 4px 9px;
+}
+.sec-access {
+  display: grid;
+  gap: 16px;
+}
+.sec-access__roles {
+  display: inline-flex;
+  justify-self: start;
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: rgba(12, 20, 17, 0.75);
+}
+.sec-access__role {
+  position: relative;
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  font: 500 0.86rem var(--font-body);
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: color 0.25s;
+}
+.sec-access__role:hover {
+  color: var(--ink);
+}
+.sec-access__role[aria-pressed='true'] {
+  color: var(--brand-ink);
+}
+.sec-access__role > span:last-child {
+  position: relative;
+  z-index: 1;
+}
+.sec-access__role:focus-visible {
+  outline: 2px solid var(--brand-hi);
+  outline-offset: 2px;
+}
+.sec-access__pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--brand-hi), var(--brand));
+  box-shadow: 0 6px 24px -8px var(--brand-glow);
+}
+.sec-access__window {
+  border-radius: 18px;
+  border: 1px solid var(--line-2);
+  background: linear-gradient(180deg, rgba(20, 38, 29, 0.78), rgba(8, 18, 13, 0.92));
+  box-shadow: 0 30px 80px -40px rgba(0, 0, 0, 0.8), 0 0 60px -30px var(--brand-glow);
+  overflow: hidden;
+  animation: sec-drift 9s ease-in-out infinite;
+}
+@keyframes sec-drift {
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+.sec-access__chrome {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--ink-4);
+}
+.sec-access__chrome i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line-2);
+}
+.sec-access__chrome span {
+  margin-left: 8px;
+}
+.sec-access__panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 16px 16px 30px;
+}
+/* the second console sits lower, so the preview reads as stacked layers */
+.sec-access__panel {
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+  transform: translateY(calc(var(--ci) * 14px));
+}
+.sec-access__console {
+  display: block;
+  margin-bottom: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.sec-access__panel ul {
+  display: grid;
+  gap: 6px;
+}
+.sec-access__panel li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-size: 0.86rem;
+  color: var(--ink-3);
+  opacity: 0.55;
+  transition: color 0.35s, background-color 0.35s, border-color 0.35s, opacity 0.35s;
+}
+.sec-access__panel li svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.sec-access__panel li.is-on {
+  color: var(--ink);
+  opacity: 1;
+  background: var(--brand-soft);
+  border-color: var(--line-2);
+}
+.sec-access__panel li.is-on svg {
+  color: var(--brand-hi);
+}
+.sec-access__note {
+  min-height: 3.2em;
+  font-size: 0.9rem;
+  color: var(--ink-2);
+}
+.sec-access__note b {
+  font-weight: 600;
+  color: var(--brand-hi2);
+}
+
+/* 3. six layers: a spine that fills on scroll; layers alternate either side of it */
+.sec-layers .sec-legend {
+  justify-content: center;
+}
+.sec-spine {
+  position: relative;
+  margin-top: clamp(28px, 4vw, 48px);
+}
+.sec-spine ol {
+  display: grid;
+  gap: clamp(22px, 3vw, 36px);
+}
+.sec-spine__rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.sec-spine__fill {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, var(--brand-hi), var(--brand));
+  transform-origin: top;
+}
+.sec-spine__item {
+  position: relative;
+  width: 50%;
+}
+.sec-spine__item--left {
+  justify-self: start;
+  padding-right: 56px;
+  text-align: right;
+}
+.sec-spine__item--right {
+  justify-self: end;
+  padding-left: 56px;
+}
+.sec-spine__node {
+  position: absolute;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--line-3);
+  background: var(--bg-1);
+  color: var(--brand-hi);
+}
+.sec-spine__item--left .sec-spine__node {
+  right: -22px;
+}
+.sec-spine__item--right .sec-spine__node {
+  left: -22px;
+}
+.sec-spine__node svg {
+  width: 20px;
+  height: 20px;
+}
+/* node style mirrors the status: lit for in place, half lit for partial, dashed for rolling out */
+.is-live .sec-spine__node {
+  background: radial-gradient(circle, rgba(80, 227, 150, 0.3), var(--bg-1) 72%);
+  box-shadow: 0 0 0 4px var(--brand-soft), 0 0 24px -4px var(--brand-glow);
+}
+.is-partial .sec-spine__node {
+  background: linear-gradient(90deg, rgba(80, 227, 150, 0.26) 50%, var(--bg-1) 50%);
+}
+.is-rollout .sec-spine__node {
+  border-style: dashed;
+}
+.sec-spine__body {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.sec-spine__item--left .sec-spine__body {
+  justify-items: end;
+}
+.sec-spine__n {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.sec-spine__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.sec-spine__item--left .sec-spine__title {
+  flex-direction: row-reverse;
+}
+.sec-spine__title .h3 {
+  font-size: 1.14rem;
+}
+.sec-spine__body p {
+  max-width: 46ch;
+  font-size: 0.92rem;
+  color: var(--ink-2);
+}
+.sec-spine__detail {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+
+/* 4. privacy: the gateway at the centre of where data goes */
+.sec-dflow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(64px, 0.5fr) minmax(0, 1.15fr) minmax(64px, 0.5fr) minmax(0, 1fr);
+  grid-template-areas:
+    '. . usage . .'
+    '. . lu . .'
+    'you ly gw ll llm'
+    '. . ld . .'
+    '. . db . .';
+  align-items: center;
+  margin: clamp(26px, 4vw, 44px) 0 0;
+}
+.sec-dflow__node--you {
+  grid-area: you;
+}
+.sec-dflow__node--gw {
+  grid-area: gw;
+}
+.sec-dflow__node--llm {
+  grid-area: llm;
+}
+.sec-dflow__node--db {
+  grid-area: db;
+}
+.sec-dflow__node--usage {
+  grid-area: usage;
+}
+.sec-dflow__l-you {
+  grid-area: ly;
+}
+.sec-dflow__l-llm {
+  grid-area: ll;
+}
+.sec-dflow__l-db {
+  grid-area: ld;
+}
+.sec-dflow__l-usage {
+  grid-area: lu;
+}
+.sec-dflow__node {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 18px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--line-2);
+  background: rgba(10, 20, 15, 0.86);
+  text-align: center;
+}
+.sec-dflow__node b {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1rem;
+}
+.sec-dflow__node > span:last-child {
+  font-size: 0.8rem;
+  color: var(--ink-3);
+}
+.sec-dflow__icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--line-2);
+  background: var(--brand-soft);
+  color: var(--brand-hi);
+}
+.sec-dflow__icon svg {
+  width: 19px;
+  height: 19px;
+}
+.sec-dflow__node--gw {
+  position: relative;
+  padding-block: 26px;
+  border-color: var(--line-3);
+  background: linear-gradient(180deg, rgba(20, 38, 29, 0.95), rgba(8, 18, 13, 0.95));
+  box-shadow: 0 0 60px -18px var(--brand-glow);
+}
+/* the gateway breathes on its own composited layer */
+.sec-dflow__node--gw::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow: 0 0 0 1px var(--brand-hi2), 0 0 30px -4px var(--brand-glow);
+  opacity: 0;
+}
+.sec-dflow.is-live .sec-dflow__node--gw::after {
+  animation: sec-breathe 3.6s ease-in-out infinite;
+}
+@keyframes sec-breathe {
+  50% {
+    opacity: 0.7;
+  }
+}
+.sec-dflow__link {
+  position: relative;
+  align-self: center;
+  height: 2px;
+  background: var(--line-2);
+}
+.sec-dflow__link--up,
+.sec-dflow__link--down {
+  justify-self: center;
+  width: 2px;
+  height: 46px;
+}
+.sec-dflow__run {
+  position: absolute;
+  inset: -4px 0;
+  overflow: hidden;
+}
+.sec-dflow__link--up .sec-dflow__run,
+.sec-dflow__link--down .sec-dflow__run {
+  inset: 0 -4px;
+}
+/* a full-size slider moved by its own width carries the pulse from one end of the link to the other */
+.sec-dflow__run i {
+  position: absolute;
+  inset: 4px 0;
+  opacity: 0;
+}
+.sec-dflow__link--up .sec-dflow__run i,
+.sec-dflow__link--down .sec-dflow__run i {
+  inset: 0 4px;
+}
+.sec-dflow__run i::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 26px;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, var(--brand-hi));
+  box-shadow: 0 0 8px var(--brand-hi2);
+}
+.sec-dflow__link--down .sec-dflow__run i::after {
+  top: auto;
+  bottom: 0;
+  width: 100%;
+  height: 26px;
+  background: linear-gradient(180deg, transparent, var(--brand-hi));
+}
+.sec-dflow__link--up .sec-dflow__run i::after {
+  top: 0;
+  width: 100%;
+  height: 26px;
+  background: linear-gradient(0deg, transparent, var(--brand-hi));
+}
+.sec-dflow.is-live .sec-dflow__run i {
+  animation: sec-pulse-x 2.6s var(--ease) var(--d) infinite;
+}
+.sec-dflow.is-live .sec-dflow__link--down .sec-dflow__run i {
+  animation-name: sec-pulse-down;
+}
+.sec-dflow.is-live .sec-dflow__link--up .sec-dflow__run i {
+  animation-name: sec-pulse-up;
+}
+@keyframes sec-pulse-x {
+  0% {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+  15%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(0);
+  }
+}
+@keyframes sec-pulse-down {
+  0% {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+  15%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(0);
+  }
+}
+@keyframes sec-pulse-up {
+  0% {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  15%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(0);
+  }
+}
+.sec-dflow__link em {
+  position: absolute;
+  left: 50%;
+  bottom: 9px;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-style: normal;
+  font-size: 0.64rem;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  color: var(--brand-hi2);
+}
+.sec-dflow__link--up em,
+.sec-dflow__link--down em {
+  left: 14px;
+  bottom: auto;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.sec-privacy {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 40px);
+  align-items: start;
+  margin-top: clamp(30px, 4vw, 48px);
+}
+.sec-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+}
+.sec-facts__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--line);
+}
+.sec-facts__item:nth-child(odd) {
+  padding-right: 22px;
+  border-right: 1px solid var(--line);
+}
+.sec-facts__item:nth-child(even) {
+  padding-left: 22px;
+}
+.sec-facts__icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--brand-soft);
+  color: var(--brand-hi);
+}
+.sec-facts__icon svg {
+  width: 18px;
+  height: 18px;
+}
+.sec-facts__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 6px;
+}
+.sec-facts .h3 {
+  font-size: 1rem;
+}
+.sec-facts p {
+  font-size: 0.88rem;
+  color: var(--ink-2);
+}
+/* dashed edge: this is the part that is not settled yet */
+.sec-pending {
+  display: grid;
+  gap: 10px;
+  padding: 22px;
+  border-radius: 16px;
+  border: 1px dashed var(--line-3);
+  background: rgba(8, 18, 13, 0.82);
+}
+.sec-pending__icon {
+  color: var(--brand-hi2);
+}
+.sec-pending__icon svg {
+  width: 22px;
+  height: 22px;
+}
+.sec-pending .h3 {
+  font-size: 1.04rem;
+}
+.sec-pending__list {
+  display: grid;
+  gap: 6px;
+  padding-left: 18px;
+  list-style: disc;
+  font-size: 0.88rem;
+  color: var(--ink-2);
+}
+.sec-pending__list li::marker {
+  color: var(--brand);
+}
+
+/* 5. risk framework: the CSF 2.0 wheel and a detail panel */
+.sec-csfw {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(24px, 5vw, 64px);
+  align-items: center;
+  margin-top: clamp(20px, 3vw, 32px);
+}
+.sec-csfw__wheel {
+  position: relative;
+  justify-self: center;
+  width: min(100%, 440px);
+  aspect-ratio: 1;
+}
+.sec-csfw__wheel > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.sec-csfw__ring {
+  fill: none;
+  stroke: var(--line-3);
+  stroke-width: 1.2;
+}
+.sec-csfw__spoke {
+  stroke: var(--line-2);
+  stroke-width: 1;
+  transition: stroke 0.3s;
+}
+.sec-csfw__spoke.is-on {
+  stroke: var(--brand-hi);
+  stroke-width: 1.6;
+}
+/* centred with margins, because framer-motion owns this element's transform */
+.sec-csfw__fn {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 4px;
+  width: 92px;
+  height: 92px;
+  margin: -46px 0 0 -46px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  background: rgba(10, 20, 15, 0.92);
+  font: 600 0.82rem var(--font-display);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: border-color 0.3s, color 0.3s, background-color 0.3s, box-shadow 0.3s;
+}
+.sec-csfw__fn svg {
+  width: 20px;
+  height: 20px;
+  color: var(--brand-hi2);
+}
+.sec-csfw__fn--core {
+  width: 116px;
+  height: 116px;
+  margin: -58px 0 0 -58px;
+  font-size: 0.95rem;
+}
+.sec-csfw__fn:hover {
+  border-color: var(--line-3);
+  color: var(--ink);
+}
+.sec-csfw__fn[aria-pressed='true'] {
+  border-color: transparent;
+  background: linear-gradient(180deg, var(--brand-hi), var(--brand));
+  color: var(--brand-ink);
+  box-shadow: 0 0 0 6px var(--brand-soft), 0 10px 40px -10px var(--brand-glow);
+}
+.sec-csfw__fn[aria-pressed='true'] svg {
+  color: var(--brand-ink);
+}
+.sec-csfw__fn:focus-visible {
+  outline: 2px solid var(--brand-hi);
+  outline-offset: 3px;
+}
+.sec-csfw__panel {
+  min-height: 340px;
+  padding: clamp(20px, 3vw, 32px);
+  border-radius: 18px;
+  border: 1px solid var(--line-2);
+  background: linear-gradient(180deg, rgba(20, 38, 29, 0.6), rgba(8, 18, 13, 0.88));
+}
+.sec-csfw__kicker {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.sec-csfw__name {
+  margin: 4px 0 10px;
+  font-size: clamp(1.6rem, 3vw, 2.2rem);
+}
+.sec-csfw__panel p {
+  color: var(--ink-2);
+}
+.sec-csfw__evidence {
+  display: inline-block;
+  margin: 12px 0 20px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: var(--brand-soft);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--brand-hi);
+}
+.sec-csfw__risks {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.sec-csfw__risks li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 0.88rem;
+}
+.sec-csfw__risks code {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--brand-hi2);
+}
+.sec-csfw__risks b {
+  min-width: 28px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+/* 6. request journey: five stations on a rail; a packet travels them in turn (--s is progress, 0 to 1) */
+.sec-how__glow {
+  position: absolute;
+  inset: 12% -10% auto;
+  z-index: -1;
+  height: 70%;
+  background: radial-gradient(closest-side, rgba(80, 227, 150, 0.12), transparent);
+  pointer-events: none;
+}
+.sec-journey {
+  --gap: clamp(12px, 2vw, 24px);
+  position: relative;
+  margin-top: clamp(32px, 5vw, 56px);
+}
+/* runs from the centre of the first column to the centre of the last: half a column in from each side */
+.sec-journey__track {
+  position: absolute;
+  top: 35px;
+  left: calc((100% - 4 * var(--gap)) / 10);
+  right: calc((100% - 4 * var(--gap)) / 10);
+  height: 2px;
+}
+.sec-journey__rail,
+.sec-journey__fill {
+  position: absolute;
+  inset: 0;
+}
+.sec-journey__rail {
+  background: var(--line-2);
+}
+.sec-journey__fill {
+  background: linear-gradient(90deg, var(--brand), var(--brand-hi));
+  box-shadow: 0 0 12px var(--brand-glow);
+  transform: scaleX(var(--s));
+  transform-origin: left;
+  transition: transform 0.9s var(--ease), opacity 0.4s;
+}
+/* the run spans the track; translating it by a share of its own width puts its right end, and the packet, on a station */
+.sec-journey__run {
+  position: absolute;
+  z-index: 2; /* above the station nodes, so the packet stays visible while it waits at one */
+  inset: -10px 0;
+  transform: translateX(calc((var(--s) - 1) * 100%));
+  transition: transform 0.9s var(--ease), opacity 0.4s;
+}
+/* not started yet, or the beat after the last stage: the packet fades and the fill clears */
+.sec-journey[data-stage='-1'] .sec-journey__run,
+.sec-journey[data-stage='5'] .sec-journey__run,
+.sec-journey[data-stage='5'] .sec-journey__fill {
+  opacity: 0;
+}
+/* back at the start: jump home while hidden, then fade in */
+.sec-journey[data-stage='0'] .sec-journey__run,
+.sec-journey[data-stage='0'] .sec-journey__fill {
+  transition: opacity 0.4s 0.2s;
+}
+.sec-journey__packet {
+  position: absolute;
+  top: 50%;
+  right: -11px;
+  width: 22px;
+  height: 22px;
+  margin-top: -11px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--ink) 0 22%, var(--brand-hi) 42%, rgba(80, 227, 150, 0) 72%);
+  box-shadow: 0 0 22px 6px var(--brand-glow);
+}
+.sec-journey__stops {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--gap);
+}
+.sec-journey__stop {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 16px;
+  text-align: center;
+}
+.sec-journey__node {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+  color: var(--brand-hi2);
+}
+.sec-journey__node svg {
+  position: relative;
+  z-index: 1;
+  width: 28px;
+  height: 28px;
+}
+/* the lit state is a separate layer, so lighting a station changes only opacity */
+.sec-journey__node::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(80, 227, 150, 0.26), rgba(80, 227, 150, 0.05));
+  box-shadow: 0 0 0 1px var(--brand-hi), 0 0 36px -2px var(--brand-glow);
+  opacity: 0;
+  transition: opacity 0.4s;
+}
+.sec-journey__stop.is-on .sec-journey__node::after {
+  opacity: 1;
+}
+.sec-journey__text {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 18px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: rgba(10, 20, 15, 0.6);
+}
+.sec-journey__n {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.sec-journey__text .h3 {
+  font-size: 1.12rem;
+}
+.sec-journey__sum {
+  font-size: 0.92rem;
+  color: var(--ink);
+}
+.sec-journey__text ul {
+  display: grid;
+  gap: 6px;
+  justify-self: stretch;
+  margin-top: 6px;
+  text-align: left;
+  font-size: 0.84rem;
+  color: var(--ink-2);
+}
+.sec-journey__text li {
+  position: relative;
+  padding-left: 14px;
+}
+.sec-journey__text li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.6em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+/* 7. close */
+.sec-close {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding-block: clamp(90px, 12vw, 160px);
+  text-align: center;
+}
+.sec-close__glow {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: min(900px, 120%);
+  height: 440px;
+  margin: auto;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(80, 227, 150, 0.2), rgba(80, 227, 150, 0.05) 55%, transparent);
+  animation: sec-glow 8s ease-in-out infinite;
+}
+@keyframes sec-glow {
+  50% {
+    opacity: 0.65;
+    transform: scale(0.94);
+  }
+}
+.sec-close__inner {
+  display: grid;
+  justify-items: center;
+  gap: 20px;
+  max-width: 860px;
+}
+.sec-close .lead {
+  max-width: 56ch;
+  color: var(--ink-2);
+}
+
+@media (max-width: 920px) {
+  .sec-control,
+  .sec-csfw,
+  .sec-privacy {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sec-control__visual {
+    position: static;
+  }
+  /* the journey turns vertical: short connectors join each node to the next, and the stations light in turn */
+  .sec-journey__track {
+    display: none;
+  }
+  .sec-journey__stop {
+    position: relative;
+  }
+  .sec-journey__stop:not(:last-child)::before {
+    content: '';
+    position: absolute;
+    left: 35px;
+    top: 72px;
+    bottom: calc(-1 * var(--gap));
+    width: 2px;
+    background: linear-gradient(180deg, var(--line-3), var(--line-2));
+  }
+  .sec-journey__stops {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sec-journey__stop {
+    grid-template-columns: 72px minmax(0, 1fr);
+    justify-items: start;
+    align-items: start;
+    text-align: left;
+  }
+  .sec-journey__text {
+    justify-items: start;
+  }
+}
+@media (max-width: 860px) {
+  /* the data flow becomes a single column in reading order, every link running downward */
+  .sec-dflow {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: none;
+    justify-items: stretch;
+  }
+  .sec-dflow > * {
+    grid-area: auto;
+  }
+  .sec-dflow__link,
+  .sec-dflow__link--up {
+    justify-self: center;
+    width: 2px;
+    height: 40px;
+  }
+  .sec-dflow__link .sec-dflow__run {
+    inset: 0 -4px;
+  }
+  .sec-dflow__link .sec-dflow__run i {
+    inset: 0 4px;
+  }
+  .sec-dflow__link .sec-dflow__run i::after {
+    top: auto;
+    bottom: 0;
+    width: 100%;
+    height: 26px;
+    background: linear-gradient(180deg, transparent, var(--brand-hi));
+  }
+  .sec-dflow.is-live .sec-dflow__link .sec-dflow__run i {
+    animation-name: sec-pulse-down;
+  }
+  .sec-dflow__link em {
+    left: 14px;
+    bottom: auto;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+}
+@media (max-width: 760px) {
+  /* the spine moves to the left edge and every layer sits to its right */
+  .sec-spine__rail {
+    left: 22px;
+  }
+  .sec-spine__item,
+  .sec-spine__item--left,
+  .sec-spine__item--right {
+    justify-self: stretch;
+    width: 100%;
+    padding: 0 0 0 64px;
+    text-align: left;
+  }
+  .sec-spine__item--left .sec-spine__node,
+  .sec-spine__item--right .sec-spine__node {
+    left: 0;
+    right: auto;
+  }
+  .sec-spine__item--left .sec-spine__body {
+    justify-items: start;
+  }
+  .sec-spine__item--left .sec-spine__title {
+    flex-direction: row;
+  }
+}
+@media (max-width: 640px) {
+  .sec-access__roles {
+    justify-self: stretch;
+  }
+  .sec-access__role {
+    flex: 1;
+    padding-inline: 8px;
+  }
+  .sec-access__panels {
+    grid-template-columns: minmax(0, 1fr);
+    padding-bottom: 16px;
+  }
+  .sec-access__panel {
+    transform: none;
+  }
+  .sec-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sec-facts__item:nth-child(odd),
+  .sec-facts__item:nth-child(even) {
+    padding-inline: 0;
+    border-right: 0;
+  }
+  .sec-csfw__fn {
+    width: 76px;
+    height: 76px;
+    margin: -38px 0 0 -38px;
+    font-size: 0.74rem;
+  }
+  .sec-csfw__fn--core {
+    width: 96px;
+    height: 96px;
+    margin: -48px 0 0 -48px;
+  }
+  .sec-journey__stop:not(:last-child)::before {
+    left: 27px;
+    top: 56px;
+  }
+  .sec-journey__stop {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+  .sec-journey__node {
+    width: 56px;
+    height: 56px;
+    border-radius: 18px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sec-access__window,
+  .sec-close__glow,
+  .sec-dflow.is-live .sec-dflow__run i,
+  .sec-dflow.is-live .sec-dflow__node--gw::after {
+    animation: none;
+  }
+  /* the journey shows its finished state: the whole rail lit, every station marked */
+  .sec-journey__run {
+    display: none;
+  }
+  .sec-journey__fill {
+    transform: none;
+  }
+  .sec-journey__node::after {
+    opacity: 0.5;
   }
 }

@@ -11,7 +11,7 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, FrozenSet, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException, status
@@ -389,6 +389,7 @@ class InferenceService:
         telemetry_repo: Optional[SupabaseTelemetryRepository] = None,
         *,
         is_playground: bool = False,
+        bill: Optional[Any] = None,
     ) -> InferenceResponse:
         """
         Execute model inference via NVIDIA Nemotron provider,
@@ -461,6 +462,15 @@ class InferenceService:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Inference provider is not configured on this server.",
             )
+
+        if bill is not None:
+            # Wallet billing: hold the most this request can cost before the provider is called (BillingError -> 402).
+            from inference import wallet_billing  # lazy: keeps the service importable without the billing module
+
+            bill.reserve(wallet_billing.max_cost(
+                price_usage, [requested_model or default_model],
+                wallet_billing.max_prompt_tokens([{"content": validated_prompt}]), max_tokens,
+            ))
 
         try:
             # Telemetry attributes the model actually sent: the override when one was requested.
@@ -574,7 +584,7 @@ class InferenceService:
                     api_key=api_key,
                     provider_name=active_provider_name,
                     model=fallback_model,
-                    status="timeout",
+                    status="failed",  # inference_requests CHECK allows only pending/success/failed; the message marks the timeout
                     prompt_tokens=0,
                     completion_tokens=0,
                     latency_ms=timeout_ms,
@@ -715,6 +725,18 @@ class InferenceService:
         # Calculate latency after successful provider call and payload validation
         latency_ms = max(0, int((time.perf_counter() - start_time) * 1000))
 
+        # Wallet billing: settle the provider-reported usage once; the request row links the hold and the debit.
+        links: Dict[str, Any] = {}
+        if bill is not None:
+            links = {
+                "client_request_id": bill.client_request_id,
+                "reservation_id": bill.reservation_id,
+                "wallet_transaction_id": bill.finish(
+                    price_usage(model_name, prompt_tokens, completion_tokens)["customer_cost"],
+                    description=f"LLM inference {model_name}"[:200],
+                ),
+            }
+
         # Persist request telemetry in Supabase without affecting customer response on failure
         if not telemetry_recorded:
             telemetry_recorded = True
@@ -729,6 +751,7 @@ class InferenceService:
                 completion_tokens=completion_tokens,
                 latency_ms=latency_ms,
                 error_message=None,
+                **links,
             )
 
         emit_llm_high_latency_notification(
@@ -776,6 +799,13 @@ class InferenceService:
         latency_ms: int,
         provider_name: str = "nvidia",
         error_message: Optional[str] = None,
+        requested_model: Optional[str] = None,
+        request_group_id: Optional[uuid.UUID] = None,
+        attempt_no: Optional[int] = None,
+        route: Optional[str] = None,
+        client_request_id: Optional[str] = None,
+        reservation_id: Optional[Any] = None,
+        wallet_transaction_id: Optional[Any] = None,
     ) -> None:
         """Persist inference request log safely in Supabase without leaking secrets or failing inference."""
         try:
@@ -814,6 +844,17 @@ class InferenceService:
                 status=status,
                 error_message=error_message,
                 cost=cost,
+                requested_model=requested_model,
+                request_group_id=request_group_id,
+                attempt_no=attempt_no,
+                route=route,
+                input_cost=billing["input_cost"] if cost == billing["customer_cost"] else None,
+                output_cost=billing["output_cost"] if cost == billing["customer_cost"] else None,
+                currency=billing["currency"],
+                usd_inr_rate=billing["usd_inr_rate"],
+                # Wallet billing links (migration 030), sent only when billing set them.
+                **{k: v for k, v in (("client_request_id", client_request_id), ("reservation_id", reservation_id),
+                                      ("wallet_transaction_id", wallet_transaction_id)) if v is not None},
             )
         except Exception as e:
             logger.error(

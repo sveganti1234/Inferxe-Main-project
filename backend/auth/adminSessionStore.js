@@ -1174,16 +1174,14 @@ export async function recordAdminAuditLog(
 ) {
   try {
     const supabase = resolveSupabaseClient(supabaseClient)
-    const effectiveActorUserId = actorUserId || details.actor_admin_id || details.admin_id || null
     const cleanedDetails = sanitizeAuditDetails(details)
+    // actor_user_id references profiles(user_id); admins have no profile row, so the admin id lives in details.
+    if (actorUserId && !cleanedDetails.actor_admin_id) cleanedDetails.actor_admin_id = String(actorUserId)
     const insertPayload = {
       action: String(action || 'admin.event'),
       target_type: String(targetType || 'admin_user'),
       target_id: targetId ? String(targetId) : null,
       details: cleanedDetails,
-    }
-    if (effectiveActorUserId && typeof effectiveActorUserId === 'string' && effectiveActorUserId.length > 10) {
-      insertPayload.actor_user_id = effectiveActorUserId
     }
     const result = await supabase.from('audit_logs').insert(insertPayload)
     return !result.error

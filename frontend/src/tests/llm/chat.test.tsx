@@ -22,10 +22,10 @@ const MODELS = {
   default_model: 'nvidia/nemotron',
   currency: 'INR',
   models: [
-    { id: 'nvidia/nemotron', provider: 'nvidia', enabled: true, input_inr_per_1m: 0, output_inr_per_1m: 0 },
-    { id: 'groq/openai/gpt-oss-20b', provider: 'groq', enabled: true, input_inr_per_1m: 17.34, output_inr_per_1m: 36.72 },
-    { id: 'gemini/gemini-3.5-flash-lite', provider: 'gemini', enabled: true, input_inr_per_1m: 30.6, output_inr_per_1m: 255 },
-    { id: 'cerebras/llama3.1-8b', provider: 'cerebras', enabled: false, input_inr_per_1m: 10.2, output_inr_per_1m: 10.2 },
+    { id: 'nvidia/nemotron', provider: 'nvidia', enabled: true, tags: [], input_inr_per_1m: 0, output_inr_per_1m: 0 },
+    { id: 'groq/openai/gpt-oss-20b', provider: 'groq', enabled: true, tags: [], input_inr_per_1m: 17.34, output_inr_per_1m: 36.72 },
+    { id: 'gemini/gemini-3.5-flash-lite', provider: 'gemini', enabled: true, tags: [], input_inr_per_1m: 30.6, output_inr_per_1m: 255 },
+    { id: 'cerebras/llama3.1-8b', provider: 'cerebras', enabled: false, tags: [], input_inr_per_1m: 10.2, output_inr_per_1m: 10.2 },
   ],
 }
 
@@ -51,11 +51,11 @@ function sse(text: string, final: Record<string, unknown>) {
 }
 
 /** Fake gateway: models and streamed answers as the server would; `reply` overrides the answer. */
-function gateway(reply?: (body: Body) => Response) {
+function gateway(reply?: (body: Body) => Response, models = MODELS) {
   const bodies: Body[] = []
   mockFetch.mockImplementation(async (input, init) => {
     const url = String(input)
-    if (url.endsWith('/api/v1/inference/models')) return jsonResponse(200, MODELS)
+    if (url.endsWith('/api/v1/inference/models')) return jsonResponse(200, models)
     if (url.endsWith('/api/v1/models')) return jsonResponse(200, ROUTED)
     const body = JSON.parse(String(init?.body)) as Body
     bodies.push(body)
@@ -256,6 +256,59 @@ describe('LLM portal Playground', () => {
     await submit()
     expect(host.querySelector('[role="alert"]')).toBeNull()
     expect(host.textContent).toContain('ok')
+  })
+
+  it('sends attached images through the vision route and shows the attachment in the conversation', async () => {
+    const bodies = gateway(undefined, {
+      ...MODELS,
+      models: MODELS.models.map((model) =>
+        model.id === 'gemini/gemini-3.5-flash-lite' ? { ...model, tags: ['vision'] } : model,
+      ),
+    })
+    await render()
+
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!
+    const file = new File([Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10])], 'gpu.png', { type: 'image/png' })
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] })
+    await act(async () => {
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    await type('What is in this picture?')
+    await submit()
+
+    expect(bodies[0].model).toBe('vision')
+    expect(bodies[0].messages[0].content).toEqual([
+      { type: 'text', text: 'What is in this picture?' },
+      {
+        type: 'image_url',
+        image_url: { url: expect.stringMatching(/^data:image\/png;base64,/), detail: 'auto' },
+      },
+    ])
+    expect(host.textContent).toContain('gpu.png')
+  })
+
+  it('sends extracted document text without requiring a vision model', async () => {
+    const bodies = gateway()
+    await render()
+
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(fileInput, 'files', {
+      configurable: true,
+      value: [new File(['GPU utilization report'], 'report.txt', { type: 'text/plain' })],
+    })
+    await act(async () => {
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    await type('Summarize this report.')
+    await submit()
+
+    expect(bodies[0].model).toBe('auto')
+    expect(bodies[0].messages[0].content).toEqual([
+      { type: 'text', text: 'Summarize this report.\n\nAttached document "report.txt":\nGPU utilization report' },
+    ])
+    expect(host.textContent).toContain('report.txt')
   })
 
   it('routes a model to any provider and says when it fell back', async () => {

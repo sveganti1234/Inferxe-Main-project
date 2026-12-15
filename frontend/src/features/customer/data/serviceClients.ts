@@ -133,6 +133,8 @@ export async function fetchWalletBalance(signal?: AbortSignal): Promise<WalletBa
   if (balance === null) throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   return {
     balance,
+    availableBalance: toNumber(body?.available_balance),
+    heldAmount: toNumber(body?.held_amount),
     currency: typeof body.currency === 'string' && body.currency ? body.currency : 'INR',
     lowBalanceAlertLevel: typeof body.low_balance_alert_level === 'string' ? body.low_balance_alert_level : null,
     updatedAt: typeof body.updated_at === 'string' ? body.updated_at : null,
@@ -262,25 +264,46 @@ export async function fetchInferenceHealth(signal?: AbortSignal): Promise<Infere
 
 /** A GPU a provider can launch now. Prices come from the provider, never from this client. */
 export interface GpuOffering {
+  offer_id?: string | null
   gpu_id: string
   name: string
   provider_id: string
+  provider_name?: string | null
   vram_gb: number
-  architecture: string
-  hourly_price_inr: number
+  memory_bandwidth_gbps?: number | null
+  architecture: string | null
+  tensor_tflops_fp16?: number | null
+  tensor_tflops_fp8?: number | null
+  hourly_price_inr: number | null
+  hourly_price_usd?: number | null
+  original_price?: number | null
+  original_currency?: string | null
   pricing_type: 'on_demand' | 'spot'
   region: string
   available_quantity: number
   is_available: boolean
+  data_source?: 'provider' | 'mock' | string
   supports_notebooks?: boolean
-  capabilities?: { notebooks?: boolean }
+  capabilities?: string[] | { notebooks?: boolean }
+}
+
+export interface GpuProviderStatus {
+  provider_id: string
+  display_name: string
+  status: string
+  enabled: boolean
+  configured: boolean
+  is_mock?: boolean
+  capabilities?: string[]
+  message?: string | null
 }
 
 /** True when the offering is in stock and explicitly advertises notebook deployment support. */
 export function isNotebookCapableOffering(offering: GpuOffering): boolean {
   if (!offering.is_available || offering.available_quantity <= 0) return false
   if (typeof offering.supports_notebooks === 'boolean') return offering.supports_notebooks
-  if (typeof offering.capabilities?.notebooks === 'boolean') return offering.capabilities.notebooks
+  if (Array.isArray(offering.capabilities)) return offering.capabilities.includes('notebooks')
+  if (offering.capabilities && typeof offering.capabilities.notebooks === 'boolean') return offering.capabilities.notebooks
   return false
 }
 
@@ -311,6 +334,7 @@ export interface CreateGpuDeploymentPayload {
   model_name: string
   gpu_id: string
   provider_id?: string
+  region?: string
   ssh_key_ids?: string[]
   /** Same key on a retry returns the same deployment instead of launching a second GPU. */
   idempotency_key: string
@@ -324,6 +348,14 @@ export async function fetchGpuOfferings(signal?: AbortSignal): Promise<GpuOfferi
     throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   }
   return body.offerings
+}
+
+export async function fetchGpuProviders(signal?: AbortSignal): Promise<GpuProviderStatus[]> {
+  const body = await customerRequest<{ providers?: GpuProviderStatus[] }>('/api/v1/gpu/providers', { signal })
+  if (!body || !Array.isArray(body.providers)) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+  return body.providers
 }
 
 export async function fetchGpuDeployments(signal?: AbortSignal): Promise<GpuDeployment[]> {
@@ -346,6 +378,54 @@ export async function runGpuDeploymentAction(id: string, action: GpuDeploymentAc
   return action === 'terminate'
     ? customerRequest<GpuDeployment>(path, { method: 'DELETE' })
     : customerRequest<GpuDeployment>(`${path}/${action}`, { method: 'POST' })
+}
+
+export interface GpuDeploymentEvent {
+  id: string
+  deployment_id: string
+  event_type: 'initiated' | 'provisioning' | 'running' | 'stopped' | 'resumed' | 'failed' | 'terminated' | string
+  previous_status: string | null
+  new_status: string
+  provider_id: string | null
+  provider_instance_id: string | null
+  message: string | null
+  metadata: Record<string, unknown>
+  created_at: string | null
+}
+
+export interface GpuDeploymentEventsPage {
+  events: GpuDeploymentEvent[]
+  hasMore: boolean
+  limit: number
+  offset: number
+}
+
+export async function fetchGpuDeploymentEvents(
+  id: string,
+  opts?: { limit?: number; offset?: number; signal?: AbortSignal },
+): Promise<GpuDeploymentEventsPage> {
+  if (!id) throw new CustomerApiError('bad_request', 'Deployment ID is required.')
+  const query: Record<string, string> = {}
+  if (opts?.limit !== undefined) query.limit = String(opts.limit)
+  if (opts?.offset !== undefined) query.offset = String(opts.offset)
+  const body = await customerRequest<{
+    events?: GpuDeploymentEvent[]
+    has_more?: boolean
+    limit?: number
+    offset?: number
+  }>(`/api/v1/gpu/deployments/${encodeURIComponent(id)}/events`, {
+    query,
+    signal: opts?.signal,
+  })
+  if (!body || !Array.isArray(body.events)) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+  return {
+    events: body.events,
+    hasMore: Boolean(body.has_more),
+    limit: typeof body.limit === 'number' ? body.limit : (opts?.limit ?? 50),
+    offset: typeof body.offset === 'number' ? body.offset : (opts?.offset ?? 0),
+  }
 }
 
 /* ── Orders & Purchase History (Customer API) ── */
@@ -533,7 +613,7 @@ export async function uploadStorageFileViaSignedUrl(
   }
   if (!stored.ok) {
     throw stored.status === 413
-      ? new CustomerApiError('bad_request', 'File exceeds the 500 MB upload limit.', 413)
+      ? new CustomerApiError('bad_request', 'File exceeds the storage upload size limit.', 413)
       : new CustomerApiError(kindForStatus(stored.status), 'Upload to storage failed. Please try again.', stored.status)
   }
 

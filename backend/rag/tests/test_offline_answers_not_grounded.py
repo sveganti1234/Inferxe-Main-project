@@ -3,6 +3,8 @@ not retrieved from the documents, so they must never be reported as grounded, an
 
 import asyncio
 
+import pytest
+
 from backend.rag import server
 
 
@@ -62,7 +64,7 @@ def test_broken_vector_store_falls_back_instead_of_500(monkeypatch):
 
 def test_ollama_provider_failure_never_reports_grounded_local_dataset(monkeypatch):
     """When vector retrieval succeeds but Ollama/LLM generation fails, never pretend it is a grounded AI reply."""
-    import chromadb
+    chromadb = pytest.importorskip("chromadb")  # backend/requirements.txt dependency; skip like the other Chroma tests
     from chromadb.config import Settings
 
     client = chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False))

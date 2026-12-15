@@ -13,6 +13,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import GpusPage from '../../features/customer/pages/GpusPage'
 import * as WorkspaceContextModule from '../../features/customer/data/WorkspaceContext'
+import { reconcileMarketplaceListings, selectListings } from '../../features/customer/data/marketplace'
 
 let root: Root | null = null
 let host: HTMLDivElement
@@ -189,5 +190,56 @@ describe('GPU Marketplace Restored Features', () => {
       expect.stringContaining('/dashboard/app/gpus?gpu='),
     )
     expect(text()).toMatch(/copied to clipboard/i)
+  })
+
+  it('labels demo sample listings as non-deployable and reconciles DB rows against live offerings without fabricating Azure/Lambda offers', () => {
+    const sampleBtn = byText('button', /Load sovereign development sample data/)
+    expect(sampleBtn).toBeFalsy() // sanity: test isolation
+
+    const fakeWorkspace = {
+      ...mockWorkspaceData,
+      gpu_providers: [
+        { id: 'prov_azure', name: 'Microsoft Azure HPC', slug: 'azure', region: 'India (Noida)', status: 'active', created_at: null, updated_at: null },
+        { id: 'prov_lambda', name: 'Lambda Labs', slug: 'lambda', region: 'US East (Virginia)', status: 'active', created_at: null, updated_at: null },
+      ],
+      gpu_listings: [
+        { id: 'list_a30_24', provider_id: 'prov_azure', name: 'NVIDIA A30', gpu_model: 'NVIDIA A30 Tensor Core 24GB', vram: '24 GB', architecture: 'Ampere', bandwidth: null, tflops: null, region: 'India (Noida)', quantity: 20, hourly_price: 0.49, currency: 'INR', status: 'available', created_at: null, updated_at: null },
+        { id: 'list_a100_pcie_40', provider_id: 'prov_lambda', name: 'NVIDIA A100 PCIe 40GB', gpu_model: 'NVIDIA A100 40GB', vram: '40 GB', architecture: 'Ampere', bandwidth: null, tflops: null, region: 'US East (Virginia)', quantity: 32, hourly_price: 0.89, currency: 'INR', status: 'available', created_at: null, updated_at: null },
+      ],
+    } as any
+
+    const dbListings = selectListings(fakeWorkspace)
+    const offerings = [
+      {
+        offer_id: 'mock:rtx-4090:in-south-1:on_demand',
+        gpu_id: 'rtx-4090',
+        name: 'NVIDIA GeForce RTX 4090',
+        provider_id: 'mock',
+        provider_name: 'Mock Provider',
+        vram_gb: 24,
+        architecture: 'Ada Lovelace',
+        hourly_price_inr: 65,
+        pricing_type: 'on_demand' as const,
+        region: 'in-south-1',
+        available_quantity: 32,
+        is_available: true,
+        data_source: 'mock',
+      },
+    ]
+    const providers = [
+      { provider_id: 'mock', display_name: 'Mock Provider', status: 'ready', enabled: true, configured: true, is_mock: true },
+    ]
+    const reconciled = reconcileMarketplaceListings(dbListings, offerings, providers)
+    const a30 = reconciled.find((l) => l.id === 'list_a30_24')!
+    const a100 = reconciled.find((l) => l.id === 'list_a100_pcie_40')!
+    const live4090 = reconciled.find((l) => l.gpuId === 'rtx-4090')!
+
+    expect(a30.deployDisabled).toBe(true)
+    expect(a30.unavailableReason).toContain("Provider 'prov_azure' has no active backend adapter")
+    expect(a100.deployDisabled).toBe(true)
+    expect(a100.unavailableReason).toContain("Provider 'prov_lambda' has no active backend adapter")
+    expect(live4090.deployDisabled).toBe(false)
+    expect(live4090.offerId).toBe('mock:rtx-4090:in-south-1:on_demand')
+    expect(live4090.hourlyPrice).toBe(65)
   })
 })

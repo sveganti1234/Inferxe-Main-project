@@ -10,6 +10,7 @@
 
 import { loadBackendEnv } from '../auth/envLoader.js'
 import { assertExternalTargetAllowed, isTestRun } from '../lib/testSafety.js'
+import { assertRestUrlAllowed } from '../lib/productionGuard.js'
 import { isLocalMockSupabaseEnabled, getLocalMockSupabaseUrl } from '../lib/supabase.js'
 import { isAdminDevFallbackEnabled } from '../auth/adminSessionStore.js'
 import {
@@ -148,6 +149,7 @@ function getSupabaseConfig() {
   if (!url || !key) {
     throw new Error('Supabase configuration missing (SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY).')
   }
+  assertRestUrlAllowed(url, 'Supabase customer service')
   assertExternalTargetAllowed(url, 'Supabase customer service')
   return { url: url.replace(/\/$/, ''), key }
 }

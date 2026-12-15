@@ -74,6 +74,7 @@ describe('customerRequest — error handling', () => {
     [401, 'unauthenticated'],
     [403, 'forbidden'],
     [404, 'not_found'],
+    [402, 'bad_request'],
     [409, 'bad_request'],
     [422, 'bad_request'],
     [500, 'server'],
@@ -143,7 +144,9 @@ describe('service clients', () => {
     mockFetch.mockResolvedValue(jsonResponse(200, { unread_count: 'x' }))
     await expect(fetchUnreadNotificationCount()).rejects.toMatchObject({ kind: 'invalid_response' })
     mockFetch.mockResolvedValue(jsonResponse(200, { balance: '125.50', currency: 'INR' }))
-    await expect(fetchWalletBalance()).resolves.toMatchObject({ balance: 125.5, currency: 'INR' })
+    await expect(fetchWalletBalance()).resolves.toMatchObject({ balance: 125.5, currency: 'INR', availableBalance: null, heldAmount: null })
+    mockFetch.mockResolvedValue(jsonResponse(200, { balance: 100, available_balance: 20, held_amount: 80, currency: 'INR' }))
+    await expect(fetchWalletBalance()).resolves.toMatchObject({ balance: 100, availableBalance: 20, heldAmount: 80 })
   })
 
   it('inference health: public endpoint, no credentials, availability only when provider configured', async () => {

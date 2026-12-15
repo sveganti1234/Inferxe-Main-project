@@ -213,6 +213,73 @@
   display: block;
   width: 100%;
 }
+.chat-composer__attachments,
+.chat-msg__attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chat-composer__attachments {
+  margin-bottom: 8px;
+}
+.chat-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: min(280px, 100%);
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--ink-2);
+  font-size: 0.78rem;
+}
+.chat-attachment > img {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+.chat-attachment__name,
+.chat-attachment--sent > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-attachment__remove {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.chat-attachment__remove:hover:not(:disabled),
+.chat-attachment__remove:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ink);
+  outline: none;
+}
+.chat-attachment__remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+.chat-attachment--sent {
+  max-width: min(340px, 100%);
+  background: rgba(255, 255, 255, 0.025);
+}
+.chat-attachment--sent > img {
+  width: 42px;
+  height: 42px;
+}
 .chat-composer__shell {
   display: flex;
   align-items: center;
@@ -230,28 +297,50 @@
   background: rgba(255, 255, 255, 0.06);
   box-shadow: 0 0 0 3px rgba(114, 230, 172, 0.12);
 }
-.chat-composer__new {
+.chat-composer__attach {
   display: grid;
   place-items: center;
   flex: none;
   width: 36px;
   height: 36px;
   padding: 0;
-  border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
   background: rgba(0, 0, 0, 0.28);
   color: var(--ink-2);
   cursor: pointer;
-  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
 }
-.chat-composer__new:hover:not(:disabled),
-.chat-composer__new:focus-visible {
+.chat-composer__attach:hover:not(:disabled),
+.chat-composer__attach:focus-visible {
   border-color: rgba(114, 230, 172, 0.4);
   background: rgba(114, 230, 172, 0.12);
   color: var(--brand);
   outline: none;
 }
-.chat-composer__new:disabled {
+.chat-composer__attach:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.chat-composer__new-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.chat-composer__new-chat:hover:not(:disabled),
+.chat-composer__new-chat:focus-visible {
+  border-color: rgba(114, 230, 172, 0.4);
+  color: var(--ink);
+  outline: none;
+}
+.chat-composer__new-chat:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -590,7 +679,7 @@
   background: #fff;
   box-shadow: 0 0 0 3px rgba(26, 143, 95, 0.12);
 }
-.llm-app[data-llm-theme='light'] .chat-composer__new {
+.llm-app[data-llm-theme='light'] .chat-composer__attach {
   background: rgba(16, 44, 30, 0.06);
   border-color: rgba(16, 44, 30, 0.12);
 }

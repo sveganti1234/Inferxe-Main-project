@@ -337,9 +337,14 @@ class ProviderRegistry:
                 continue
             for offer in provider_offerings:
                 offer_supports_notebooks = provider_supports_notebooks and (offer.supports_notebooks is not False)
+                resolved_offer_id = offer.offer_id or (
+                    f"{offer.provider_id}:{offer.gpu_id}:{offer.region}:{offer.pricing_type.value}"
+                )
                 offerings.append(
                     offer.model_copy(
                         update={
+                            "offer_id": resolved_offer_id,
+                            "provider_name": offer.provider_name or provider.display_name,
                             "supports_notebooks": offer_supports_notebooks,
                             "capabilities": offer.capabilities or caps,
                             "data_source": "mock" if provider.is_mock else offer.data_source,

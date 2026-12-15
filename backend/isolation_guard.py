@@ -118,14 +118,32 @@ def live_mode() -> bool:
 
 # ── Live-mode target validation ───────────────────────────────────────────────────────────────────
 
-def _production_targets() -> Tuple[set, set]:
-    """Hosts and keys of the production project (from the project .env files, read without exporting)."""
+DEV_REF_VAR = "INFERXE_DEVELOPMENT_SUPABASE_REF"
+
+
+def _declares_development(values: dict) -> bool:
+    """A project .env file that names itself the development project: INFERXE_ENV=development and SUPABASE_URL is
+    exactly https://<INFERXE_DEVELOPMENT_SUPABASE_REF>.supabase.co. Its URL and key are then not production."""
+    ref = (values.get(DEV_REF_VAR) or "").strip().lower()
+    return ((values.get("INFERXE_ENV") or "").strip().lower() == "development" and len(ref) == 20 and ref.isalnum()
+            and _host_of(values.get("SUPABASE_URL") or "") == f"{ref}.supabase.co")
+
+
+def _production_targets(env_files=None) -> Tuple[set, set]:
+    """Hosts and keys of the production project, read without exporting: INFERXE_PRODUCTION_SUPABASE_HOSTS (shell
+    and project .env files), plus SUPABASE_URL / keys of every project .env file that does not declare itself the
+    development project. The real production host therefore stays known after the local switch to development."""
     hosts, keys = set(), set()
-    for env_file in PROJECT_ENV_FILES:
+    for env_file in (PROJECT_ENV_FILES if env_files is None else env_files):
         try:
-            values = dotenv_values(env_file) if env_file.is_file() else {}
+            values = dotenv_values(env_file) if Path(env_file).is_file() else {}
         except Exception:
             values = {}
+        for extra in (values.get(PRODUCTION_HOSTS_VAR) or "").split(","):
+            if extra.strip():
+                hosts.add(extra.strip().lower())
+        if _declares_development(values):
+            continue
         if values.get("SUPABASE_URL"):
             hosts.add(_host_of(values["SUPABASE_URL"]))
         for key_name in ("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SECRET_KEY"):
@@ -151,6 +169,11 @@ def validate_live_target() -> str:
     if not host:
         raise IsolationError(f"[test-safety] {LIVE_URL_VAR} is not a valid URL.")
     prod_hosts, prod_keys = _production_targets()
+    if not prod_hosts:
+        raise IsolationError(
+            f"[test-safety] live mode needs the production Supabase host ({PRODUCTION_HOSTS_VAR} in the shell or in "
+            "backend/.env) to rule it out; refusing to run live tests without it."
+        )
     if host in prod_hosts or key in prod_keys:
         raise IsolationError(
             f"[test-safety] {LIVE_URL_VAR}/{LIVE_KEY_VAR} identify the production Supabase project "

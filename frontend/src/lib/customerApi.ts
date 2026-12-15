@@ -162,7 +162,7 @@ export async function getCustomerStorageUrl(
   bucket: 'profile-avatars' | 'notebook-files' | 'inference-outputs' | 'model-artifacts',
   path: string,
   action: 'upload' | 'download',
-  sizeBytes?: number, // required for uploads: the server checks it against the 500 MB limit and the quota
+  sizeBytes?: number, // required for uploads: the server checks it against the upload limit and the quota
 ): Promise<{ signedUrl: string; token: string | null; path: string }> {
   const result = await customerRequest('/api/customer/storage/signed-url', {
     method: 'POST',

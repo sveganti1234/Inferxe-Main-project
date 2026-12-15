@@ -335,6 +335,9 @@ export interface WorkspaceBudget {
 
 export interface WalletBalance {
   balance: number
+  /** Balance minus money held for requests in progress (what can be spent now); null on an older wallet service. */
+  availableBalance?: Nullable<number>
+  heldAmount?: Nullable<number>
   currency: string
   lowBalanceAlertLevel: Nullable<string>
   updatedAt: Nullable<string>
@@ -371,6 +374,8 @@ export interface StorageUsage {
   available_bytes: number
   total_files: number
   quota_percent: number
+  /** Largest single upload the server accepts (50 MB in development, 500 MB in production). */
+  max_upload_bytes?: number
 }
 
 export interface StorageListingResponse {

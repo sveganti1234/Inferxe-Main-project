@@ -514,11 +514,13 @@ class WalletAndPaymentNotificationTests(unittest.TestCase):
         NotificationService.process_wallet_recharge("cust-a", 500.0, idempotency_key="seed-a")
         debit = NotificationService.process_wallet_debit("cust-a", 200.0, description="H100 run", idempotency_key="deb-orig")
         orig_tx_id = debit["transaction_id"]
+        # Refunds are administrator-only and name the customer (target_user_id).
+        self.current_user = AuthenticatedUser("adm-1", "adm@example.test", ["admin"], {})
 
         # Valid refund -> REFUND_INITIATED + WALLET_REFUND, balance becomes 500 - 200 + 100 = 400
         r_ok = self.client.post(
             "/api/wallet/refund",
-            json={"original_transaction_id": orig_tx_id, "amount": "100.00", "idempotency_key": "rf-1"},
+            json={"original_transaction_id": orig_tx_id, "amount": "100.00", "idempotency_key": "rf-1", "target_user_id": "cust-a"},
         )
         self.assertEqual(r_ok.status_code, 200)
         self.assertEqual(self.db.wallets["cust-a"]["balance"], Decimal("400.00"))
@@ -529,7 +531,7 @@ class WalletAndPaymentNotificationTests(unittest.TestCase):
         # Over-refund fails with 400 + emits REFUND_FAILED without increasing balance
         r_bad = self.client.post(
             "/api/wallet/refund",
-            json={"original_transaction_id": orig_tx_id, "amount": "250.00", "idempotency_key": "rf-bad"},
+            json={"original_transaction_id": orig_tx_id, "amount": "250.00", "idempotency_key": "rf-bad", "target_user_id": "cust-a"},
         )
         self.assertEqual(r_bad.status_code, 400)
         self.assertEqual(self.db.wallets["cust-a"]["balance"], Decimal("400.00"))

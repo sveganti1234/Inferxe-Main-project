@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import DeploymentsPage from '../../features/customer/pages/DeploymentsPage'
 import { clearResourceCache } from '../../features/customer/data/resourceCache'
-import type { GpuDeployment, GpuOffering } from '../../features/customer/data/serviceClients'
+import type { GpuDeployment, GpuDeploymentEvent, GpuOffering, GpuProviderStatus } from '../../features/customer/data/serviceClients'
+import { formatDate, formatDeploymentTimestamp, formatTime } from '../../features/customer/data/selectors'
 import { ensureFreshSession, getSession } from '../../lib/authStore'
 
 vi.mock('../../lib/authStore', () => ({
@@ -76,7 +77,15 @@ const SSH_KEYS = [
 type Call = { method: string; url: string; body: unknown }
 let calls: Call[] = []
 let deploymentsResponse: GpuDeployment[] = DEPLOYMENTS
+let offeringsResponse: Partial<GpuOffering>[] = OFFERINGS
+let providersResponse: GpuProviderStatus[] = [
+  { provider_id: 'mock', display_name: 'Mock Provider', status: 'ready', enabled: true, configured: true, is_mock: true },
+  { provider_id: 'jarvislabs', display_name: 'JarvisLabs.ai', status: 'disabled', enabled: false, configured: false, is_mock: false, message: 'Provider is disabled.' },
+  { provider_id: 'runpod', display_name: 'RunPod Cloud', status: 'disabled', enabled: false, configured: false, is_mock: false, message: 'Provider is disabled.' },
+]
 let createResponse: { status: number; body: unknown } = { status: 201, body: DEPLOYMENTS[1] }
+let terminateHandler: ((id: string) => Promise<Response> | Response) | null = null
+let eventsResponse: { events: GpuDeploymentEvent[]; has_more: boolean } = { events: [], has_more: false }
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -95,19 +104,37 @@ beforeEach(() => {
   clearResourceCache()
   calls = []
   deploymentsResponse = DEPLOYMENTS
+  offeringsResponse = OFFERINGS
   createResponse = { status: 201, body: DEPLOYMENTS[1] }
+  terminateHandler = null
+  eventsResponse = { events: [], has_more: false }
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const method = init?.method ?? 'GET'
       calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null })
-      if (url.endsWith('/api/v1/gpu/offerings')) return json(200, { success: true, offerings: OFFERINGS })
+      if (url.endsWith('/api/v1/gpu/offerings')) return json(200, { success: true, offerings: offeringsResponse })
+      if (url.endsWith('/api/v1/gpu/providers')) return json(200, { success: true, providers: providersResponse })
       if (url.endsWith('/api/v1/ssh-keys')) return json(200, { success: true, keys: SSH_KEYS })
       if (url.endsWith('/api/v1/gpu/deployments') && method === 'GET') return json(200, { success: true, deployments: deploymentsResponse })
       if (url.endsWith('/api/v1/gpu/deployments') && method === 'POST') return json(createResponse.status, createResponse.body)
+      const evMatch = url.match(/\/api\/v1\/gpu\/deployments\/([^/?]+)\/events/)
+      if (evMatch && method === 'GET') {
+        return json(200, {
+          success: true,
+          deployment_id: evMatch[1],
+          limit: 20,
+          offset: 0,
+          has_more: eventsResponse.has_more,
+          events: eventsResponse.events,
+        })
+      }
       const action = url.match(/\/api\/v1\/gpu\/deployments\/([^/]+)(?:\/(stop|resume))?$/)
       if (action) {
+        if (!action[2] && method === 'DELETE' && terminateHandler) {
+          return await terminateHandler(action[1])
+        }
         const status = action[2] === 'stop' ? 'stopped' : action[2] === 'resume' ? 'running' : 'terminated'
         return json(200, dep({ id: action[1], status }))
       }
@@ -321,5 +348,180 @@ describe('Customer Deployments (GPU provider API)', () => {
     await renderDeployments()
     expect(document.body.textContent).toContain('No deployment records')
     expect(document.querySelector('button[aria-label="New deployment"]')).toBeTruthy()
+  })
+
+  it('matches marketplace RTX 4090 24GB listing to real rtx-4090 offering, shows price/provider/region, and deploys', async () => {
+    offeringsResponse = [
+      ...OFFERINGS,
+      {
+        gpu_id: 'rtx-4090',
+        name: 'NVIDIA GeForce RTX 4090',
+        provider_id: 'mock',
+        vram_gb: 24,
+        hourly_price_inr: 32,
+        pricing_type: 'on_demand',
+        region: 'in-west-1',
+        available_quantity: 12,
+        is_available: true,
+      },
+    ]
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20GeForce%20RTX%204090%2024GB&provider=mock&region=in-west-1')
+    const gpuInput = document.querySelector<HTMLInputElement>('input#cx-deploy-gpu')
+    expect(gpuInput?.value).toBe('NVIDIA GeForce RTX 4090')
+    expect(document.body.textContent).toContain('rtx-4090')
+    expect(document.body.textContent).toContain('mock · in-west-1')
+    expect(document.body.textContent).toContain('₹32/hr')
+    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(false)
+
+    await click(buttonByText('Deploy Endpoint'))
+    const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))!
+    expect(post.body).toMatchObject({ gpu_id: 'rtx-4090', provider_id: 'mock', region: 'in-west-1' })
+  })
+
+  it('unlocks GPU chooser from unavailable state when user clicks Choose another available GPU and refreshes stale 409 offers', async () => {
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20H200')
+    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(true)
+    await click(buttonByText('Choose another available GPU'))
+    const select = document.querySelector<HTMLSelectElement>('select#cx-deploy-gpu')
+    expect(select).toBeTruthy()
+    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(false)
+
+    createResponse = { status: 409, body: { detail: 'Offer just sold out.' } }
+    const offeringsBefore = calls.filter((c) => c.url.endsWith('/api/v1/gpu/offerings')).length
+    await click(buttonByText('Deploy Endpoint'))
+    expect(document.body.textContent).toContain('Offer just sold out.')
+    const offeringsAfter = calls.filter((c) => c.url.endsWith('/api/v1/gpu/offerings')).length
+    expect(offeringsAfter).toBeGreaterThan(offeringsBefore)
+  })
+
+  it('cancels termination without calling API, prevents duplicate calls, and keeps modal open on failure', async () => {
+    await renderDeployments()
+    await click(document.querySelector('button[aria-label="Terminate deployment llama3-70b-v1"]'))
+    expect(document.body.textContent).toContain('Terminate deployment "llama3-70b-v1"?')
+    await click(buttonByText('Cancel'))
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    terminateHandler = () => json(502, { detail: 'Provider release failed for instance.' })
+    await click(document.querySelector('button[aria-label="Terminate deployment llama3-70b-v1"]'))
+    await click(buttonByText('Terminate deployment'))
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog).toBeTruthy()
+    expect(dialog?.textContent).toContain('Provider release failed for instance.')
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(true)
+
+    let resolveDelete: ((res: Response) => void) | null = null
+    terminateHandler = () =>
+      new Promise<Response>((resolve) => {
+        resolveDelete = resolve
+      })
+    await act(async () => {
+      buttonByText('Terminate deployment')?.click()
+      buttonByText('Terminate deployment')?.click()
+    })
+    expect(calls.filter((c) => c.method === 'DELETE').length).toBe(2)
+    await act(async () => {
+      resolveDelete!(json(200, dep({ id: 'dep-h100-prod', status: 'terminated' })))
+    })
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('formats deployment history Date and Time in Asia/Kolkata IST and preserves history in details dialog', async () => {
+    expect(formatDate('2026-12-14T12:00:00Z')).toBe('14 Dec 2026')
+    expect(formatTime('2026-12-14T12:00:00Z')).toBe('05:30 PM IST')
+    expect(formatDeploymentTimestamp('2026-12-14T12:00:00Z')).toBe('14 Dec 2026 · 05:30 PM IST')
+    expect(formatDeploymentTimestamp(null)).toBe('Timestamp unavailable')
+    expect(formatDeploymentTimestamp('not-a-date')).toBe('Timestamp unavailable')
+
+    eventsResponse = {
+      has_more: true,
+      events: [
+        {
+          id: 'ev-2',
+          deployment_id: 'dep-h100-prod',
+          event_type: 'terminated',
+          previous_status: 'running',
+          new_status: 'terminated',
+          provider_id: 'mock',
+          provider_instance_id: 'mock-inst-1',
+          message: 'GPU resources permanently released.',
+          metadata: {},
+          created_at: '2026-12-14T12:00:00Z',
+        },
+        {
+          id: 'ev-1',
+          deployment_id: 'dep-h100-prod',
+          event_type: 'initiated',
+          previous_status: null,
+          new_status: 'provisioning',
+          provider_id: 'mock',
+          provider_instance_id: null,
+          message: 'Deployment requested.',
+          metadata: {},
+          created_at: '2026-12-14T11:30:00Z',
+        },
+        {
+          id: 'ev-0',
+          deployment_id: 'dep-h100-prod',
+          event_type: 'provisioning',
+          previous_status: 'provisioning',
+          new_status: 'provisioning',
+          provider_id: 'mock',
+          provider_instance_id: null,
+          message: 'Missing timestamp test.',
+          metadata: {},
+          created_at: null,
+        },
+      ],
+    }
+
+    await renderDeployments()
+    expect(document.body.textContent).toContain('CREATED (IST)')
+    const detailsBtn = document.querySelector<HTMLButtonElement>('button[aria-label="View details for llama3-70b-v1"]')
+    expect(detailsBtn?.textContent?.trim()).toBe('')
+    expect([...document.querySelectorAll('.cx-deploy-actions button')].some((b) => b.textContent?.includes('History'))).toBe(false)
+    await click(detailsBtn)
+    const history = document.querySelector('[aria-label="Deployment History"]')
+    expect(history).toBeTruthy()
+    expect(history?.textContent).toContain('Deployment Terminated')
+    expect(history?.textContent).toContain('14 Dec 2026 · 05:30 PM IST')
+    expect(history?.textContent).toContain('Deployment Initiated')
+    expect(history?.textContent).toContain('14 Dec 2026 · 05:00 PM IST')
+    expect(history?.textContent).toContain('Timestamp unavailable')
+    expect(history?.textContent).toContain('GPU resources permanently released.')
+    expect(buttonByText('Load older events')).toBeTruthy()
+  })
+
+  it('rejects unintegrated Azure A30 and Lambda A100 40GB listings with exact provider reason and never cross-matches mock', async () => {
+    offeringsResponse = [
+      ...OFFERINGS,
+      { gpu_id: 'a100-80gb', name: 'NVIDIA A100 PCIe 80GB', provider_id: 'mock', vram_gb: 80, hourly_price_inr: 220, pricing_type: 'on_demand', region: 'in-south-1', available_quantity: 12, is_available: true },
+    ]
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20A30%20Tensor%20Core%2024GB&provider=prov_azure&region=India%20(Noida)&vram_gb=24')
+    expect(document.body.textContent).toContain("Provider 'prov_azure' has no active backend adapter/integration")
+    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(true)
+
+    act(() => root!.unmount())
+    root = null
+    document.body.replaceChildren()
+    clearResourceCache()
+
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20A100%2040GB&provider=prov_lambda&region=US%20East%20(Virginia)&vram_gb=40')
+    expect(document.body.textContent).toContain("Provider 'prov_lambda' has no active backend adapter/integration")
+    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(true)
+  })
+
+  it('revalidates live offering availability before calling POST create', async () => {
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L40S&provider=mock&region=in-south-1')
+    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(false)
+
+    // Offer disappears between modal open and submit
+    offeringsResponse = [
+      { ...OFFERINGS[1], is_available: false, available_quantity: 0 },
+    ]
+    await click(buttonByText('Deploy Endpoint'))
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))).toBe(false)
+    expect(document.body.textContent).toContain('is no longer available')
   })
 })

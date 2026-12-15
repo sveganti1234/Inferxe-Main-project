@@ -131,6 +131,8 @@ class GpuOffering(BaseModel):
     )
 
     # Extended normalization & pricing transparency fields (backward-compatible defaults)
+    offer_id: Optional[str] = Field(default=None, description="Canonical unique offer identifier across providers/regions")
+    provider_name: Optional[str] = Field(default=None, description="Human-readable provider display name")
     vendor: Optional[str] = Field(default=None, description="GPU hardware vendor, e.g. 'NVIDIA', 'AMD', 'Intel'")
     model: Optional[str] = Field(default=None, description="Canonical GPU model name, e.g. 'H100 SXM5'")
     provider_gpu_id: Optional[str] = Field(default=None, description="Raw upstream GPU identifier from provider API")

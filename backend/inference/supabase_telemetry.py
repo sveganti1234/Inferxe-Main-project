@@ -56,7 +56,9 @@ INFERENCE_REQUEST_COLUMNS = (
     "latency_ms,status,error_message,cost,created_at"
 )
 
-VALID_TELEMETRY_STATUSES = frozenset({"pending", "success", "failed", "timeout"})
+# Must equal the inference_requests status CHECK (pending, success, failed); a timeout is recorded as failed.
+# interrupted / not_started need migration 030 (status check widened); they are written only by wallet billing.
+VALID_TELEMETRY_STATUSES = frozenset({"pending", "success", "failed", "interrupted", "not_started"})
 INT32_MAX = 2_147_483_647
 
 TRUSTED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
@@ -95,6 +97,16 @@ class SupabaseTelemetryValidationError(SupabaseTelemetryError):
 
 class SupabaseTelemetryConflictError(SupabaseTelemetryValidationError):
     """Raised when inserting a duplicate inference telemetry request ID."""
+
+
+class SupabaseTelemetrySchemaError(SupabaseTelemetryValidationError):
+    """Raised when the table lacks a column the payload names (PostgREST PGRST204: a migration is not applied)."""
+
+
+# Migration 023 adds the detail columns below. Until a write proves them missing they are sent; after a PGRST204 the
+# process stops sending them. shortcut: rechecked only on restart, so restart the service after applying 023.
+DETAIL_COLUMNS = ("requested_model", "request_group_id", "attempt_no", "route", "input_cost", "output_cost", "currency", "usd_inr_rate")
+_detail_columns_available = {"value": True}
 
 
 def sanitize_diagnostic_text(text: Any, max_len: int = 240) -> str:
@@ -203,6 +215,52 @@ def calculate_inference_cost(
     if explicit_cost is None:
         return 0.0
     return _coerce_non_negative_cost(explicit_cost)
+
+
+def _validated_detail(
+    *,
+    requested_model: Optional[str],
+    request_group_id: Optional[Union[str, uuid.UUID]],
+    attempt_no: Optional[int],
+    route: Optional[str],
+    input_cost: Any,
+    output_cost: Any,
+    currency: Optional[str],
+    usd_inr_rate: Any,
+) -> Dict[str, Any]:
+    """The migration-023 columns that were given, validated like the columns they sit next to."""
+    detail: Dict[str, Any] = {}
+    if requested_model is not None:
+        clean = sanitize_diagnostic_text(requested_model, max_len=200)
+        if clean:
+            detail["requested_model"] = clean
+    if request_group_id is not None:
+        try:
+            detail["request_group_id"] = str(request_group_id if isinstance(request_group_id, uuid.UUID) else uuid.UUID(str(request_group_id)))
+        except (ValueError, TypeError) as err:
+            raise SupabaseTelemetryValidationError("request_group_id must be a UUID.") from err
+    if attempt_no is not None:
+        if isinstance(attempt_no, bool) or not isinstance(attempt_no, int) or not 1 <= attempt_no <= 32767:
+            raise SupabaseTelemetryValidationError("attempt_no must be a whole number from 1.")
+        detail["attempt_no"] = attempt_no
+    if route is not None:
+        clean = sanitize_diagnostic_text(route, max_len=32)
+        if clean:
+            detail["route"] = clean
+    if input_cost is not None:
+        detail["input_cost"] = _coerce_non_negative_cost(input_cost)
+    if output_cost is not None:
+        detail["output_cost"] = _coerce_non_negative_cost(output_cost)
+    if currency is not None:
+        if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
+            raise SupabaseTelemetryValidationError("currency must be a three-letter ISO code.")
+        detail["currency"] = currency
+    if usd_inr_rate is not None:
+        if isinstance(usd_inr_rate, bool) or not isinstance(usd_inr_rate, (int, float, Decimal)) \
+                or not math.isfinite(float(usd_inr_rate)) or float(usd_inr_rate) <= 0:
+            raise SupabaseTelemetryValidationError("usd_inr_rate must be a positive finite number.")
+        detail["usd_inr_rate"] = round(float(usd_inr_rate), 6)
+    return detail
 
 
 def _default_urllib_transport(
@@ -543,6 +601,8 @@ class SupabaseTelemetryRepository:
                 raise SupabaseTelemetryValidationError(
                     "Telemetry record references a missing prerequisite record."
                 )
+            if pg_code == "PGRST204":
+                raise SupabaseTelemetrySchemaError("Telemetry table is missing a column (a migration is not applied).")
             if pg_code == "23505" or status_code == 409:
                 raise SupabaseTelemetryConflictError(
                     "Inference telemetry record already exists for this request ID."
@@ -588,6 +648,17 @@ class SupabaseTelemetryRepository:
         cost: Optional[Union[int, float, Decimal, str]] = None,
         request_id: Optional[Union[str, uuid.UUID]] = None,
         created_at: Optional[datetime] = None,
+        requested_model: Optional[str] = None,
+        request_group_id: Optional[Union[str, uuid.UUID]] = None,
+        attempt_no: Optional[int] = None,
+        route: Optional[str] = None,
+        input_cost: Optional[Union[int, float, Decimal, str]] = None,
+        output_cost: Optional[Union[int, float, Decimal, str]] = None,
+        currency: Optional[str] = None,
+        usd_inr_rate: Optional[Union[int, float, Decimal]] = None,
+        client_request_id: Optional[str] = None,
+        reservation_id: Optional[Union[str, uuid.UUID]] = None,
+        wallet_transaction_id: Optional[Union[str, uuid.UUID]] = None,
     ) -> SupabaseInferenceTelemetryRecord:
         """
         Persist an inference telemetry record in Supabase `inference_requests`.
@@ -635,6 +706,8 @@ class SupabaseTelemetryRepository:
             key_uuid = _parse_optional_uuid(api_key_id)
             org_uuid = _parse_optional_uuid(organization_id)
             dep_uuid = _parse_optional_uuid(deployment_id)
+            reservation_uuid = _parse_optional_uuid(reservation_id)
+            wallet_tx_uuid = _parse_optional_uuid(wallet_transaction_id)
         except (ValueError, TypeError) as uuid_err:
             raise SupabaseTelemetryValidationError(
                 "Invalid UUID parameter in telemetry payload."
@@ -671,14 +744,42 @@ class SupabaseTelemetryRepository:
             payload["latency_ms"] = validated_latency_ms
         if clean_error is not None:
             payload["error_message"] = clean_error
+        # Wallet billing links (migration 030). Never dropped silently: a debit must stay linked to its request.
+        if client_request_id is not None:
+            if (not isinstance(client_request_id, str) or not 1 <= len(client_request_id) <= 128
+                    or any(ord(c) < 32 or ord(c) == 127 for c in client_request_id)):
+                raise SupabaseTelemetryValidationError("client_request_id must be 1-128 printable characters.")
+            payload["client_request_id"] = client_request_id
+        if reservation_uuid is not None:
+            payload["reservation_id"] = str(reservation_uuid)
+        if wallet_tx_uuid is not None:
+            payload["wallet_transaction_id"] = str(wallet_tx_uuid)
 
-        data = self._request_json(
-            "POST",
-            "inference_requests",
-            query_params={"select": INFERENCE_REQUEST_COLUMNS},
-            payload=payload,
-            prefer="return=representation",
+        detail = _validated_detail(
+            requested_model=requested_model, request_group_id=request_group_id, attempt_no=attempt_no, route=route,
+            input_cost=input_cost, output_cost=output_cost, currency=currency, usd_inr_rate=usd_inr_rate,
         )
+        data = None
+        if detail and _detail_columns_available["value"]:
+            try:
+                data = self._request_json(
+                    "POST",
+                    "inference_requests",
+                    query_params={"select": INFERENCE_REQUEST_COLUMNS},
+                    payload={**payload, **detail},
+                    prefer="return=representation",
+                )
+            except SupabaseTelemetrySchemaError:
+                _detail_columns_available["value"] = False
+                logger.warning("inference_requests has no detail columns (migration 023 not applied); recording without them.")
+        if data is None:
+            data = self._request_json(
+                "POST",
+                "inference_requests",
+                query_params={"select": INFERENCE_REQUEST_COLUMNS},
+                payload=payload,
+                prefer="return=representation",
+            )
 
         if not isinstance(data, list) or len(data) != 1:
             raise SupabaseTelemetryServiceUnavailableError(

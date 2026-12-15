@@ -1,4 +1,4 @@
-﻿"""
+"""
 SQLAlchemy engine, session management, and PostgreSQL database initialization
 for the Inferxe Inference API.
 """
@@ -14,6 +14,7 @@ _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # b
 if _GUARD_DIR not in _sys.path:
     _sys.path.append(_GUARD_DIR)
 from isolation_guard import load_dotenv  # noqa: E402  (tests never load the project .env: isolation_guard.py)
+from production_guard import ProductionGuardError, assert_database_target_allowed, is_active as production_guard_active  # noqa: E402
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from sqlalchemy.engine import make_url, URL
@@ -141,6 +142,17 @@ def get_masked_url(url_str: str) -> str:
 LOCAL_DB_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
+def _assert_engine_url_allowed(url, label: str) -> None:
+    """Production guard on a parsed SQLAlchemy URL: the parameters psycopg2 will receive (query included)."""
+    query = dict(url.query)
+    sslmode = query.get("sslmode")
+    if isinstance(sslmode, (tuple, list)):
+        sslmode = sslmode[-1] if sslmode else None
+    if sslmode is None and (url.host or "").strip("[]").lower() not in LOCAL_DB_HOSTS:
+        sslmode = "require"  # what create_app_engine adds for remote hosts
+    assert_database_target_allowed(url.host, url.username, url.port, url.database, sslmode, query.keys(), label)
+
+
 def create_app_engine(db_url: str = DATABASE_URL):
     effective_url, _ = _normalize_optional_database_url(db_url)
     connect_args = {}
@@ -152,6 +164,7 @@ def create_app_engine(db_url: str = DATABASE_URL):
         connect_args["check_same_thread"] = False
         engine_url = db_url_parsed
     elif db_url_parsed.get_backend_name() == "postgresql":
+        _assert_engine_url_allowed(db_url_parsed, "Inference database")
         # Covers postgresql://, postgresql+psycopg2:// and postgresql+psycopg:// (plain postgresql:// is psycopg2).
         if db_url_parsed.get_driver_name() in ("psycopg2", "psycopg"):
             connect_args["connect_timeout"] = 5  # libpq option; other drivers name it differently
@@ -159,13 +172,15 @@ def create_app_engine(db_url: str = DATABASE_URL):
             # plaintext. An explicit ?sslmode= in the URL still wins (e.g. a local test database).
             if "sslmode" not in db_url_parsed.query and (db_url_parsed.host or "").strip("[]").lower() not in LOCAL_DB_HOSTS:
                 connect_args["sslmode"] = "require"
-        # Legacy path only serves startup checks and /health, and shares the Supavisor
-        # session-mode pool with the notifications service: hold at most one connection.
+        # Hold at most one idle connection to share Supavisor session slots with 8002,
+        # while allowing brief overflow when the background reconciler and a user request overlap.
         engine_kwargs["pool_size"] = 1
-        engine_kwargs["max_overflow"] = 0
+        engine_kwargs["max_overflow"] = 2
         engine_kwargs["pool_timeout"] = 5
         engine_url = db_url_parsed
     else:
+        if production_guard_active():
+            raise ProductionGuardError("[production-guard] Inference database: only PostgreSQL or SQLite is allowed in development.")
         engine_url = db_url_parsed
 
     return create_engine(
@@ -243,6 +258,10 @@ def create_database_if_not_exists(db_url: str = DATABASE_URL) -> bool:
 
         # Connect to default 'postgres' database
         maint_url = url.set(database="postgres")
+        if maint_url.get_backend_name() == "postgresql":
+            _assert_engine_url_allowed(maint_url, "Inference maintenance database")
+        elif production_guard_active():
+            raise ProductionGuardError("[production-guard] Inference maintenance database: only PostgreSQL is allowed in development.")
         maint_engine = create_engine(
             maint_url,
             isolation_level="AUTOCOMMIT",
@@ -269,6 +288,8 @@ def create_database_if_not_exists(db_url: str = DATABASE_URL) -> bool:
         finally:
             maint_engine.dispose()  # also on errors (was skipped when the block raised)
         return True
+    except ProductionGuardError:
+        raise  # never downgrade a refused target to "could not verify"
     except Exception as e:
         logger.error(f"Could not verify/create database: {e}")
         return False

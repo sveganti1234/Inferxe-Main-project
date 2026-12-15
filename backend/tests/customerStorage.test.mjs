@@ -488,3 +488,194 @@ test('Customer Storage — Strict Customer Isolation: Customer B cannot access o
   assert.equal(mockAlphaDelete.res.statusCode, 200)
   assert.equal(mockAlphaDelete.res.body.deleted, true)
 })
+
+// Regression: customer_workspace_files.mime_type is varchar(128). An over-long MIME type used to upload the object
+// first, then fail the row upsert (22001 -> 503), leaving an orphaned object that still counted against the quota.
+const ALPHA = [{ user_id: 'cust_alpha', role: 'customer', status: 'active', organization_id: 'org_1' }]
+const LONG_MIME = `application/${'x'.repeat(130)}`
+
+async function callStorage(fakeSupabase, url, body) {
+  const { req, res } = createHttpMock({ method: 'POST', url, body })
+  const errors = console.error
+  console.error = () => {}
+  try {
+    await handleCustomerApi(req, res, url, { authenticate: async () => ({ sub: 'cust_alpha' }), supabase: fakeSupabase })
+  } finally { console.error = errors }
+  return res
+}
+
+test('Customer Storage — upload rejects a MIME type over 128 characters with 400 before uploading anything', async () => {
+  const fakeSupabase = createFakeSupabase({ profiles: ALPHA })
+  const res = await callStorage(fakeSupabase, '/api/customer/storage/upload',
+    { folder_path: '/', name: 'a.bin', mime_type: LONG_MIME, content: 'hello' })
+  assert.equal(res.statusCode, 400)
+  assert.match(res.body.error, /mime_type/)
+  assert.deepEqual(fakeSupabase._storageObjects, {})
+  assert.equal(fakeSupabase._store.customer_workspace_files.length, 0)
+})
+
+test('Customer Storage — upload removes the new object when its row cannot be saved', async () => {
+  const fakeSupabase = createFakeSupabase({ profiles: ALPHA })
+  const from = fakeSupabase.from
+  fakeSupabase.from = (table) => {
+    const q = from(table)
+    if (table === 'customer_workspace_files') {
+      q.upsert = () => ({ select: () => ({ single: async () => ({ data: null, error: { code: '22001', message: 'value too long' } }) }) })
+    }
+    return q
+  }
+  const res = await callStorage(fakeSupabase, '/api/customer/storage/upload',
+    { folder_path: '/', name: 'a.txt', mime_type: 'text/plain', content: 'hello' })
+  assert.notEqual(res.statusCode, 201)
+  assert.deepEqual(fakeSupabase._storageObjects, {}, 'no orphaned object is left in storage')
+})
+
+test('Customer Storage — register-file with an over-long MIME type returns 400 and discards the unregistered object', async () => {
+  const fakeSupabase = createFakeSupabase({ profiles: ALPHA, storageObjects: { 'workspace-files:cust_alpha/a.bin': Buffer.from('x') } })
+  const storageFrom = fakeSupabase.storage.from
+  fakeSupabase.storage.from = (bucket) => ({ ...storageFrom(bucket), async info() { return { data: { size: 1 }, error: null } } })
+  const res = await callStorage(fakeSupabase, '/api/customer/storage/register-file',
+    { folder_path: '/', name: 'a.bin', mime_type: LONG_MIME, storage_path: 'cust_alpha/a.bin' })
+  assert.equal(res.statusCode, 400)
+  assert.match(res.body.error, /mime_type/)
+  assert.deepEqual(fakeSupabase._storageObjects, {})
+  assert.equal(fakeSupabase._store.customer_workspace_files.length, 0)
+})
+
+test('Customer Storage — register-file keeps an already-registered object when the MIME type is invalid', async () => {
+  const fakeSupabase = createFakeSupabase({
+    profiles: ALPHA,
+    storageObjects: { 'workspace-files:cust_alpha/a.bin': Buffer.from('x') },
+    customer_workspace_files: [{ id: 'f1', user_id: 'cust_alpha', name: 'a.bin', folder_path: '/', is_folder: false, storage_path: 'cust_alpha/a.bin', size_bytes: 1 }],
+  })
+  const storageFrom = fakeSupabase.storage.from
+  fakeSupabase.storage.from = (bucket) => ({ ...storageFrom(bucket), async info() { return { data: { size: 1 }, error: null } } })
+  const res = await callStorage(fakeSupabase, '/api/customer/storage/register-file',
+    { folder_path: '/', name: 'a.bin', mime_type: LONG_MIME, storage_path: 'cust_alpha/a.bin' })
+  assert.equal(res.statusCode, 400)
+  assert.ok(fakeSupabase._storageObjects['workspace-files:cust_alpha/a.bin'], 'the registered file is not deleted')
+})
+
+// D2 regression: register-file / upload when the customer_workspace_files upsert fails.
+// Transient failures are retried (the upsert is idempotent on user_id, folder_path, name); when retries are exhausted
+// an object no row references is removed (no orphans), and an object a row references is never deleted.
+const OBJ = 'workspace-files:cust_alpha/report.csv'
+
+function storageWithInfo(fakeSupabase) {
+  const storageFrom = fakeSupabase.storage.from
+  fakeSupabase.storage.from = (bucket) => ({
+    ...storageFrom(bucket),
+    async info(path) {
+      const obj = fakeSupabase._storageObjects[`${bucket}:${path}`]
+      return obj ? { data: { size: obj.length }, error: null } : { data: null, error: { message: 'Object not found' } }
+    },
+  })
+  // customer_storage_used_bytes (migration 016): bytes of this customer's objects, as Storage reports them
+  fakeSupabase.rpc = async () => ({ data: Object.values(fakeSupabase._storageObjects).reduce((n, o) => n + o.length, 0), error: null })
+  return fakeSupabase
+}
+
+/** The first `codes.length` upserts on customer_workspace_files fail with these error codes, then they succeed. */
+function failUpserts(fakeSupabase, codes) {
+  const from = fakeSupabase.from
+  const calls = { upsert: 0 }
+  fakeSupabase.from = (table) => {
+    const q = from(table)
+    if (table === 'customer_workspace_files') {
+      const real = q.upsert
+      q.upsert = (row, opts) => {
+        calls.upsert += 1
+        const code = codes[calls.upsert - 1]
+        if (code === undefined) return real(row, opts)
+        return { select: () => ({ single: async () => ({ data: null, error: { code, message: 'simulated database failure' } }) }) }
+      }
+    }
+    return q
+  }
+  return calls
+}
+
+const register = (fake) => callStorage(fake, '/api/customer/storage/register-file',
+  { folder_path: '/', name: 'report.csv', mime_type: 'text/csv', storage_path: 'cust_alpha/report.csv' })
+
+test('D2 register-file: success registers the uploaded object and keeps it', async () => {
+  const fake = storageWithInfo(createFakeSupabase({ profiles: ALPHA, storageObjects: { [OBJ]: Buffer.from('a,b') } }))
+  const res = await register(fake)
+  assert.equal(res.statusCode, 201)
+  assert.equal(fake._store.customer_workspace_files.length, 1)
+  assert.equal(fake._store.customer_workspace_files[0].storage_path, 'cust_alpha/report.csv')
+  assert.ok(fake._storageObjects[OBJ])
+})
+
+test('D2 register-file: a transient database failure is retried and the file is registered', async () => {
+  const fake = storageWithInfo(createFakeSupabase({ profiles: ALPHA, storageObjects: { [OBJ]: Buffer.from('a,b') } }))
+  const calls = failUpserts(fake, ['08006'])
+  const res = await register(fake)
+  assert.equal(res.statusCode, 201)
+  assert.equal(calls.upsert, 2)
+  assert.equal(fake._store.customer_workspace_files.length, 1)
+  assert.ok(fake._storageObjects[OBJ])
+})
+
+test('D2 register-file: exhausted retries remove the unregistered object; the client can upload and register again', async () => {
+  const fake = storageWithInfo(createFakeSupabase({ profiles: ALPHA, storageObjects: { [OBJ]: Buffer.from('a,b') } }))
+  const calls = failUpserts(fake, ['', '', ''])
+  const res = await register(fake)
+  assert.notEqual(res.statusCode, 201)
+  assert.equal(calls.upsert, 3)
+  assert.equal(fake._storageObjects[OBJ], undefined, 'no orphaned object')
+  assert.equal(fake._store.customer_workspace_files.length, 0)
+  fake._storageObjects[OBJ] = Buffer.from('a,b')  // the client uploads again through its signed URL
+  assert.equal((await register(fake)).statusCode, 201)
+  assert.equal(fake._store.customer_workspace_files.length, 1)
+})
+
+test('D2 register-file: a data error is not retried and the unregistered object is removed', async () => {
+  const fake = storageWithInfo(createFakeSupabase({ profiles: ALPHA, storageObjects: { [OBJ]: Buffer.from('a,b') } }))
+  const calls = failUpserts(fake, ['22001'])
+  assert.notEqual((await register(fake)).statusCode, 201)
+  assert.equal(calls.upsert, 1)
+  assert.equal(fake._storageObjects[OBJ], undefined)
+})
+
+test('D2 register-file: an object a row already references is never deleted, even when registration fails', async () => {
+  const fake = storageWithInfo(createFakeSupabase({
+    profiles: ALPHA,
+    storageObjects: { [OBJ]: Buffer.from('a,b,c') },
+    customer_workspace_files: [{ id: 'f1', user_id: 'cust_alpha', name: 'report.csv', folder_path: '/', path: '/report.csv', is_folder: false, storage_path: 'cust_alpha/report.csv', size_bytes: 3 }],
+  }))
+  failUpserts(fake, ['', '', ''])
+  assert.notEqual((await register(fake)).statusCode, 201)
+  assert.ok(fake._storageObjects[OBJ], 'the registered file is kept')
+  assert.equal(fake._store.customer_workspace_files.length, 1, 'the existing row is untouched')
+})
+
+test('D2 register-file: duplicate registration updates the same row and keeps the object', async () => {
+  const fake = storageWithInfo(createFakeSupabase({ profiles: ALPHA, storageObjects: { [OBJ]: Buffer.from('a,b') } }))
+  assert.equal((await register(fake)).statusCode, 201)
+  fake._storageObjects[OBJ] = Buffer.from('a,b,c,d')  // re-upload replaced the content
+  assert.equal((await register(fake)).statusCode, 201)
+  assert.equal(fake._store.customer_workspace_files.length, 1)
+  assert.equal(fake._store.customer_workspace_files[0].size_bytes, 7)
+  assert.ok(fake._storageObjects[OBJ])
+})
+
+test('D2 register-file: a size rejection keeps an object a row already references', async () => {
+  const big = { length: 600 * 1024 * 1024 }  // larger than any single-upload limit
+  const fake = storageWithInfo(createFakeSupabase({
+    profiles: ALPHA,
+    storageObjects: { [OBJ]: big },
+    customer_workspace_files: [{ id: 'f1', user_id: 'cust_alpha', name: 'report.csv', folder_path: '/', path: '/report.csv', is_folder: false, storage_path: 'cust_alpha/report.csv', size_bytes: 3 }],
+  }))
+  assert.equal((await register(fake)).statusCode, 413)
+  assert.ok(fake._storageObjects[OBJ], 'not deleted: the existing row points at it')
+})
+
+test('D2 upload: a transient database failure is retried and the upload succeeds', async () => {
+  const fake = createFakeSupabase({ profiles: ALPHA })
+  const calls = failUpserts(fake, ['57P01'])
+  const res = await callStorage(fake, '/api/customer/storage/upload', { folder_path: '/', name: 'a.txt', mime_type: 'text/plain', content: 'hi' })
+  assert.equal(res.statusCode, 201)
+  assert.equal(calls.upsert, 2)
+  assert.ok(fake._storageObjects['workspace-files:cust_alpha/a.txt'])
+})

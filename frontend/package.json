@@ -23,6 +23,8 @@
     "bot-avatars": "^0.2.2",
     "framer-motion": "^12.43.0",
     "lucide-react": "^0.577.0",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-router-dom": "^7.9.0",
