@@ -76,7 +76,8 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             "013_persistent_storage_volumes.sql", "015_persistent_volume_files.sql", "016_api_key_scopes.sql",
             "017_persistent_volume_limits.sql", "018_persistent_volume_download_refund.sql",
             "019_inference_request_cost_precision.sql", "020_llm_model_endpoints.sql",
-            "021_deployments_hourly_rate_precision.sql", "022_fk_indexes_and_numeric_nan_guards.sql",
+            "021_deployment_events.sql", "021_deployments_hourly_rate_precision.sql",
+            "022_fk_indexes_and_numeric_nan_guards.sql",
             "023_inference_billing_detail_and_wallet_integrity.sql",
             # Approved 2026-12-12 (Anjana); 028 (orders) is held for business decisions.
             "024_wallet_balance_floor_and_append_only_ledger.sql", "025_wallet_reservations.sql",
@@ -280,9 +281,9 @@ def recovery(srv, r):
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("49 public tables (31 baseline + 9 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
-         " llm_model_endpoints + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables)",
-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 49)
+    r.ok("50 public tables (31 baseline + 10 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+         " llm_model_endpoints, deployment_events + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables)",
+         one(cur, "select count(*) from pg_tables where schemaname='public'"), 50)
     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "
@@ -541,8 +542,30 @@ def migrate_tool(srv, r):
          one(cur, migrate.PENDING["019_inference_request_cost_precision.sql"][0]), False)
     r.ok("021 marker reads 'not applied' (no crash) before deployments exists",
          one(cur, migrate.PENDING["021_deployments_hourly_rate_precision.sql"][0]), False)
+    r.ok("021 deployment events marker reads 'not applied' before deployment_events exists",
+         one(cur, migrate.PENDING["021_deployment_events.sql"][0]), False)
     r.ok("022 marker reads 'not applied' (no crash) on an empty database",
          one(cur, migrate.PENDING["022_fk_indexes_and_numeric_nan_guards.sql"][0]), False)
+    dep_db = DB_PREFIX + "migration021_dep"
+    dep_conn = srv.fresh_db(dep_db)
+    dep_cur = dep_conn.cursor()
+    rc, err = srv.psql_file(dep_db, MIGRATIONS / "000_baseline_schema.sql")
+    r.ok("throwaway 021 dependency database baseline applies",
+         (rc, err), (0, ""))
+    r.ok("021 dependency registration includes 009 deployment provider instances",
+         migrate.PENDING["021_deployment_events.sql"][1],
+         ["009_deployment_provider_instances.sql"])
+    r.ok("021 is not applied before 009 is applied",
+         one(dep_cur, migrate.PENDING["021_deployment_events.sql"][0]), False)
+    rc, err = srv.psql_file(dep_db, MIGRATIONS / "009_deployment_provider_instances.sql")
+    r.ok("009 dependency applies in the throwaway 021 dependency database",
+         (rc, err == "" or "NOTICE:" in err), (0, True))
+    rc, err = srv.psql_file(dep_db, MIGRATIONS / "021_deployment_events.sql")
+    r.ok("021 deployment events applies after 009",
+         (rc, err), (0, ""))
+    r.ok("021 deployment events marker succeeds after dependency",
+         one(dep_cur, migrate.PENDING["021_deployment_events.sql"][0]), True)
+    dep_conn.close()
     for m in APPLIED:
         if m == "SEED":
             cur.execute(SEED_ADMIN)
@@ -560,8 +583,8 @@ def migrate_tool(srv, r):
 
     rc, out = run("status")
     # 035 reads applied on a server without pg_cron (this local cluster): there is nothing to schedule here.
-    r.ok("status: all 30 pending migrations (both chains, 005, 019-027, 029-034, 036) reported NOT applied; 035 reads "
-         "applied without pg_cron", (rc, out.count("NOT applied"), "applied      035" in out), (0, 30, True))
+    r.ok("status: all 31 pending migrations (both chains, 005, 019-027, 029-034, 036) reported NOT applied; 035 reads "
+         "applied without pg_cron", (rc, out.count("NOT applied"), "applied      035" in out), (0, 31, True))
     rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
     r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
          (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
@@ -577,7 +600,7 @@ def migrate_tool(srv, r):
     r.ok("apply again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
     for name in ("005_admin_permissions.sql", "019_inference_request_cost_precision.sql", "020_llm_model_endpoints.sql",
-                 "021_deployments_hourly_rate_precision.sql"):
+                 "021_deployment_events.sql", "021_deployments_hourly_rate_precision.sql"):
         rc, out = run("apply", name, "--confirm", name)
         r.ok(f"apply {name[:3]}: applied and verified", (rc, "applied and verified" in out), (0, True))
     r.ok("019 applied by the tool: cost is numeric(18,8)",
@@ -594,7 +617,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "023_inference_billing_detail_and_wallet_integrity.sql", "--confirm", "023_inference_billing_detail_and_wallet_integrity.sql")
     r.ok("apply 023 refused while 022 is missing", (rc != 0, "needs 022_fk_indexes_and_numeric_nan_guards.sql" in out), (True, True))
     rc, out = run("status")
-    r.ok("status after: 7 applied (035 without pg_cron), 24 pending", (out.count("NOT applied"), out.count("  applied ")), (24, 7))
+    r.ok("status after: 9 applied (035 and 009; without pg_cron), 24 pending", (out.count("NOT applied"), out.count("  applied ")), (24, 9))
     r.ok("status shows 019's low-traffic warning", "apply at low traffic" in out, True)
     r.ok("status never writes: no new objects from a status run",
          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
@@ -620,7 +643,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "022_fk_indexes_and_numeric_nan_guards.sql", "--confirm", "022_fk_indexes_and_numeric_nan_guards.sql")
     r.ok("apply 022 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 022: 9 applied, 22 pending", (out.count("NOT applied"), out.count("  applied ")), (22, 9))
+    r.ok("status after 022: 11 applied, 22 pending", (out.count("NOT applied"), out.count("  applied ")), (22, 11))
     name = "023_inference_billing_detail_and_wallet_integrity.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 023: applied and verified", (rc, "applied and verified" in out), (0, True))
@@ -656,8 +679,8 @@ def migrate_tool(srv, r):
          ("ok", "23514", "23514", "23514", "23514"))
     cur.execute("rollback")
     rc, out = run("status")
-    r.ok("status after 023: 10 applied, 21 pending; 022 still reads applied (023 names do not match its marker)",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (21, 10, True))
+    r.ok("status after 023: 12 applied, 21 pending; 022 still reads applied (023 names do not match its marker)",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (21, 12, True))
     name = "025_wallet_reservations.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 025 refused while 024 is missing", (rc != 0, "needs 024_wallet_balance_floor_and_append_only_ledger.sql" in out), (True, True))
@@ -679,8 +702,8 @@ def migrate_tool(srv, r):
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 036 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 036: 21 applied, 10 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (10, 21, True, True))
+    r.ok("status after 036: 23 applied, 10 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (10, 23, True, True))
     env.pop("MIGRATION_DATABASE_URL")
     rc, out = run("status")
     r.ok("without MIGRATION_DATABASE_URL the tool stops (it never reads .env)", (rc != 0, "MIGRATION_DATABASE_URL" in out), (True, True))

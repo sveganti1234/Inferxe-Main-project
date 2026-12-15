@@ -1300,7 +1300,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       await insertCustomerNotificationSafe(supabase, {
         userId: claims.sub,
         title: 'API Key Created',
-        message: 'Your new API key was successfully created.',
+        message: `Your new API key "${name}" (${secret.slice(0, 15)}) was successfully created.`,
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {

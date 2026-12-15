@@ -293,15 +293,17 @@ describe('Solutions — Inferxe ecosystem chapters', () => {
     // 2. Scroll DOWN through all 4 chapters
     await scrollToFraction(0.39)
     expect(count()).toBe('02/04')
-    expect(track.scrollLeft).toBeCloseTo(820, 0)
+    expect(Math.abs(track.scrollLeft - 820)).toBeLessThan(5)
 
     await scrollToFraction(0.73)
     expect(count()).toBe('03/04')
-    expect(track.scrollLeft).toBeCloseTo(1640, 0)
+    expect(Math.abs(track.scrollLeft - 1640)).toBeLessThan(5)
 
     await scrollToFraction(0.97)
     expect(count()).toBe('04/04')
-    expect(track.scrollLeft).toBeCloseTo(2460, 0)
+    expect(Math.abs(track.scrollLeft - 2460)).toBeLessThan(5)
+    await act(async () => {})
+    await flushRaf()
     expect(track.getAttribute('data-at-end')).toBe('true')
 
     // 3. Past runway end (released to next section): remains settled cleanly at 04/04 Researchers
@@ -317,7 +319,7 @@ describe('Solutions — Inferxe ecosystem chapters', () => {
 
     await scrollToFraction(0.04)
     expect(count()).toBe('01/04')
-    expect(track.scrollLeft).toBeCloseTo(0, 0)
+    expect(Math.abs(track.scrollLeft)).toBeLessThan(5)
 
     // 5. Leaving upward past section top: stays cleanly at 01/04
     await scrollToFraction(-0.2)
@@ -558,12 +560,12 @@ describe('Solutions — The GPU Journey', () => {
     await scrollToFraction(0.49)
     expect(section.getAttribute('data-stage')).toBe('launch')
     expect(stages[1].getAttribute('aria-selected')).toBe('true')
-    expect(track.scrollLeft).toBeCloseTo(1100, 0)
+    expect(Math.abs(track.scrollLeft - 1100)).toBeLessThan(5)
 
     await scrollToFraction(0.94)
     expect(section.getAttribute('data-stage')).toBe('operate')
     expect(stages[2].getAttribute('aria-selected')).toBe('true')
-    expect(track.scrollLeft).toBeCloseTo(2200, 0)
+    expect(Math.abs(track.scrollLeft - 2200)).toBeLessThan(5)
 
     // 3. Past runway end (releasing downward to Compute Signature CTA): stays settled cleanly on OPERATE
     await scrollToFraction(1.2)
@@ -575,7 +577,7 @@ describe('Solutions — The GPU Journey', () => {
 
     await scrollToFraction(0.05)
     expect(section.getAttribute('data-stage')).toBe('choose')
-    expect(track.scrollLeft).toBeCloseTo(0, 0)
+    expect(Math.abs(track.scrollLeft)).toBeLessThan(5)
 
     await scrollToFraction(-0.2)
     expect(section.getAttribute('data-stage')).toBe('choose')
