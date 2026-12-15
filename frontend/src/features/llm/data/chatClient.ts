@@ -13,8 +13,21 @@ import { apiErrorDetail, INFERENCE_API_BASE } from '../../../lib/apiConfig'
 
 export interface ChatMessage {
   role: 'user' | 'assistant'
-  content: string
+  content: ChatContent
 }
+
+export interface ChatTextPart {
+  type: 'text'
+  text: string
+}
+
+export interface ChatImagePart {
+  type: 'image_url'
+  image_url: { url: string; detail?: 'auto' | 'low' | 'high' }
+}
+
+export type ChatContentPart = ChatTextPart | ChatImagePart
+export type ChatContent = string | ChatContentPart[]
 
 export interface GatewayModel {
   id: string
@@ -81,7 +94,8 @@ export interface UsageSummary {
 
 export const CHAT_MAX_MESSAGE_CHARS = 4000
 export const CHAT_MAX_MESSAGES = 20
-export const CHAT_MAX_TOTAL_CHARS = 16000
+export const CHAT_MAX_TOTAL_CHARS = 100000
+export const CHAT_MAX_TOTAL_IMAGE_CHARS = Math.ceil((8 * 1024 * 1024 * 4) / 3) + 256
 /** Output budget per reply (the gateway accepts 1..4096). */
 export const CHAT_MAX_TOKENS = 1024
 
@@ -155,10 +169,24 @@ export async function fetchChatAvailability(signal?: AbortSignal): Promise<ChatA
 export function trimHistory(messages: ChatMessage[]): ChatMessage[] {
   const kept: ChatMessage[] = []
   let total = 0
+  let imageChars = 0
   for (let i = messages.length - 1; i >= 0 && kept.length < CHAT_MAX_MESSAGES; i--) {
-    const m = { ...messages[i], content: messages[i].content.slice(0, CHAT_MAX_MESSAGE_CHARS) }
-    if (total + m.content.length > CHAT_MAX_TOTAL_CHARS) break
-    total += m.content.length
+    const source = messages[i]
+    const m = {
+      ...source,
+      content: typeof source.content === 'string'
+        ? source.content.slice(0, CHAT_MAX_MESSAGE_CHARS)
+        : source.content,
+    }
+    const textLength = typeof m.content === 'string'
+      ? m.content.length
+      : m.content.reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0)
+    const messageImageChars = typeof m.content === 'string'
+      ? 0
+      : m.content.reduce((sum, part) => sum + (part.type === 'image_url' ? part.image_url.url.length : 0), 0)
+    if (total + textLength > CHAT_MAX_TOTAL_CHARS || imageChars + messageImageChars > CHAT_MAX_TOTAL_IMAGE_CHARS) break
+    total += textLength
+    imageChars += messageImageChars
     kept.unshift(m)
   }
   while (kept.length && kept[0].role !== 'user') kept.shift()

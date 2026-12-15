@@ -8,10 +8,12 @@ import {
   Check,
   ChevronDown,
   Copy,
+  FileText,
   Globe2,
   Loader2,
   Mic,
   Plus,
+  RotateCcw,
   Search,
   Send,
   Square,
@@ -19,6 +21,7 @@ import {
   TriangleAlert,
   User,
   Wrench,
+  X,
 } from 'lucide-react'
 import {
   CHAT_MAX_MESSAGE_CHARS,
@@ -29,6 +32,7 @@ import {
   groupBySpeciality,
   modelName,
   sendChat,
+  type ChatContent,
   type ChatAvailability,
   type ChatMessage,
   type ChatReply,
@@ -36,6 +40,14 @@ import {
   type RoutedModel,
 } from '../data/chatClient'
 import { announceNotificationsChanged } from '../../customer/data/serviceClients'
+import {
+  attachmentContentParts,
+  attachmentPromptText,
+  CHAT_MAX_ATTACHMENTS,
+  CHAT_MAX_TOTAL_IMAGE_BYTES,
+  processChatAttachment,
+  type ChatAttachment,
+} from '../data/chatAttachments'
 import { LLM_PATHS } from '../paths'
 
 function shortModel(id: string) {
@@ -43,7 +55,11 @@ function shortModel(id: string) {
   return slash >= 0 ? id.slice(slash + 1) : id
 }
 
-type Turn = ChatMessage & { meta?: Omit<ChatReply, 'reply'> }
+type Turn = ChatMessage & {
+  meta?: Omit<ChatReply, 'reply'>
+  displayText?: string
+  attachments?: ChatAttachment[]
+}
 
 const SUGGESTIONS: { icon: typeof Globe2; tone: string; text: string }[] = [
   { icon: Globe2, tone: 'travel', text: '7-day Japan trip itinerary with key highlights' },
@@ -82,6 +98,8 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   const [routed, setRouted] = useState<RoutedModel[]>([])
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+  const [processingFiles, setProcessingFiles] = useState(false)
   const [sending, setSending] = useState(false)
   const [streamed, setStreamed] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -92,6 +110,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   const abortRef = useRef<AbortController | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const autoBtnRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -217,19 +236,80 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
       </li>
     )
   }
-  const canSend = !sending && !unavailable && !!targetModel && draft.trim().length > 0
+  const hasImages = attachments.some((attachment) => attachment.kind === 'image')
+  const visionModelAvailable = chosen
+    ? availability?.models.some((m) => m.id === chosen && m.enabled && m.tags.includes('vision')) === true
+    : availability?.models.some((m) => m.enabled && m.tags.includes('vision')) === true
+  const attachmentModelError = hasImages && !visionModelAvailable
+    ? chosen
+      ? 'This model does not support images. Choose a vision-capable model or Auto.'
+      : 'No vision-capable model is available right now.'
+    : null
+  const canSend =
+    !sending &&
+    !processingFiles &&
+    !unavailable &&
+    !attachmentModelError &&
+    !!targetModel &&
+    (draft.trim().length > 0 || attachments.length > 0)
   const placeholder = unavailable
     ? 'Chat is unavailable'
     : turns.length
       ? 'Send follow-up'
       : `Message ${modelLabel}`
 
+  const addAttachments = async (files: File[]) => {
+    if (!files.length) return
+    const room = CHAT_MAX_ATTACHMENTS - attachments.length
+    const selected = files.slice(0, room)
+    const errors: string[] = []
+    if (files.length > room) errors.push(`You can attach up to ${CHAT_MAX_ATTACHMENTS} files per message.`)
+    if (!selected.length) {
+      setError(errors.join(' '))
+      return
+    }
+
+    setProcessingFiles(true)
+    const accepted: ChatAttachment[] = []
+    let imageBytes = attachments.reduce((sum, attachment) => sum + (attachment.kind === 'image' ? attachment.size : 0), 0)
+    try {
+      for (const file of selected) {
+        try {
+          const attachment = await processChatAttachment(file)
+          if (attachment.kind === 'image' && imageBytes + attachment.size > CHAT_MAX_TOTAL_IMAGE_BYTES) {
+            throw new Error(`Images must total no more than ${Math.floor(CHAT_MAX_TOTAL_IMAGE_BYTES / 1024 / 1024)} MB per message.`)
+          }
+          if (attachment.kind === 'image') imageBytes += attachment.size
+          accepted.push(attachment)
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : `Could not read ${file.name}.`)
+        }
+      }
+      if (accepted.length) setAttachments((current) => [...current, ...accepted])
+      setError(errors.length ? errors.join(' ') : null)
+    } finally {
+      setProcessingFiles(false)
+    }
+  }
+
   const send = async (text = draft) => {
-    const content = text.trim()
-    if (!content || sending || unavailable || !targetModel) return
-    const history: Turn[] = [...turns, { role: 'user', content }]
+    const prompt = text.trim()
+    const selectedAttachments = attachments
+    if ((!prompt && !selectedAttachments.length) || !canSend || !targetModel) return
+    const displayText = prompt || 'Please analyze the attached file(s).'
+    const documentText = attachmentPromptText(selectedAttachments)
+    const textContent = [displayText, documentText].filter(Boolean).join('\n\n')
+    const imageParts = attachmentContentParts(selectedAttachments)
+    const content: ChatContent = selectedAttachments.length
+      ? [{ type: 'text', text: textContent }, ...imageParts]
+      : textContent
+    const history: Turn[] = [
+      ...turns,
+      { role: 'user', content, displayText: prompt || displayText, attachments: selectedAttachments },
+    ]
     setTurns(history)
     setDraft('')
+    setAttachments([])
     setError(null)
     setStreamed('')
     setSending(true)
@@ -238,7 +318,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
     try {
       const { reply, ...meta } = await sendChat(
         history.map(({ role, content: c }) => ({ role, content: c })),
-        targetModel.id,
+        hasImages && !chosen ? 'vision' : targetModel.id,
         controller.signal,
         { route: 'cheapest', onText: setStreamed },
       )
@@ -263,6 +343,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
     setTurns([])
     setError(null)
     setDraft('')
+    setAttachments([])
     inputRef.current?.focus()
   }
 
@@ -282,6 +363,17 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
             {' · '}
             {modelLabel}
           </span>
+          <button
+            type="button"
+            className="chat-composer__new-chat"
+            onClick={newChat}
+            disabled={processingFiles || (!turns.length && !draft && !attachments.length)}
+            aria-label="New chat"
+            title="New chat"
+          >
+            <RotateCcw aria-hidden size={14} />
+            New chat
+          </button>
         </div>
 
         {availability?.demo && (!chosen || chosen === availability.defaultModel) && (
@@ -331,20 +423,34 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                   <span className="sr-only">{t.role === 'user' ? 'You' : 'Inferxe'}:</span>
                   {t.role === 'assistant' && t.content ? (
                     <div className="chat-msg__text chat-msg__text--md">
-                      <Markdown text={t.content} />
+                      <Markdown text={typeof t.content === 'string' ? t.content : ''} />
                     </div>
                   ) : (
                     <p className="chat-msg__text">
-                      {t.content || (
+                      {(t.role === 'user'
+                        ? t.displayText ?? (typeof t.content === 'string' ? t.content : '')
+                        : typeof t.content === 'string' ? t.content : '') || (
                         <span className="dim">
                           The model returned no text (reasoning models can spend the whole token budget thinking). Try again or pick another model.
                         </span>
                       )}
                     </p>
                   )}
+                  {t.role === 'user' && t.attachments?.length ? (
+                    <div className="chat-msg__attachments" aria-label="Attached files">
+                      {t.attachments.map((attachment) => (
+                        <span className="chat-attachment chat-attachment--sent" key={attachment.id}>
+                          {attachment.imageUrl
+                            ? <img src={attachment.imageUrl} alt={attachment.name} />
+                            : <FileText aria-hidden size={15} />}
+                          <span>{attachment.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                   {t.meta && (
                     <p className="chat-msg__meta">
-                      {t.content && <CopyReply text={t.content} />}
+                      {typeof t.content === 'string' && t.content && <CopyReply text={t.content} />}
                       {t.meta.provider && <span className="tag">{t.meta.provider}</span>}
                       <span>
                         Answered by <code>{t.meta.model}</code>
@@ -394,16 +500,52 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
             void send()
           }}
         >
+          <input
+            ref={fileInputRef}
+            className="sr-only"
+            type="file"
+            multiple
+            accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.txt,.md,.csv"
+            onChange={(event) => {
+              const files = Array.from(event.currentTarget.files ?? [])
+              event.currentTarget.value = ''
+              void addAttachments(files)
+            }}
+          />
+          {attachments.length > 0 && (
+            <div className="chat-composer__attachments" aria-label="Files to send">
+              {attachments.map((attachment) => (
+                <span className="chat-attachment" key={attachment.id}>
+                  {attachment.imageUrl
+                    ? <img src={attachment.imageUrl} alt="" />
+                    : <FileText aria-hidden size={15} />}
+                  <span className="chat-attachment__name" title={attachment.name}>{attachment.name}</span>
+                  <button
+                    type="button"
+                    className="chat-attachment__remove"
+                    onClick={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}
+                    aria-label={`Remove ${attachment.name}`}
+                    disabled={sending}
+                  >
+                    <X aria-hidden size={14} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {attachmentModelError && <p className="chat-notice chat-notice--bad" role="alert">{attachmentModelError}</p>}
           <div className="chat-composer__shell">
             <button
               type="button"
-              className="chat-composer__new"
-              onClick={newChat}
-              disabled={!turns.length && !draft}
-              aria-label="New chat"
-              title="New chat"
+              className="chat-composer__attach"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={sending || processingFiles || attachments.length >= CHAT_MAX_ATTACHMENTS}
+              aria-label={processingFiles ? 'Processing attachments' : 'Add attachments'}
+              title="Add images or documents"
             >
-              <Plus aria-hidden size={18} strokeWidth={2.25} />
+              {processingFiles
+                ? <Loader2 className="spin" aria-hidden size={17} />
+                : <Plus aria-hidden size={18} strokeWidth={2.25} />}
             </button>
             <label htmlFor="chat-input" className="sr-only">
               Message
@@ -418,7 +560,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={onKeyDown}
               placeholder={placeholder}
-              disabled={!!unavailable}
+              disabled={!!unavailable || processingFiles}
             />
             <div className="chat-composer__tools">
               <button
@@ -522,7 +664,11 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
               autoBtnRef.current?.closest('.llm-app') ?? document.body,
             )}
         </form>
-        <p className="chat-fine dim">Conversations are not saved. Do not share passwords or personal data.</p>
+        <p className="chat-fine dim">
+          Files are read in your browser and sent with your prompt to the selected model provider. Chats are not saved.
+          Up to 4 files: PNG, JPG, WebP (4 MB each, 8 MB total); PDF (25 pages max), DOCX, TXT, MD, CSV (10 MB).
+          Scanned PDFs are not supported.
+        </p>
       </section>
     </div>
   )

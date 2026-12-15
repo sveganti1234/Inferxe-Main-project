@@ -94,6 +94,42 @@ def test_tags_never_route_to_free_capacity(monkeypatch):
     assert router.route_candidates("openrouter/recursive/flint-v1.1:free") == ["openrouter/recursive/flint-v1.1:free"]
 
 
+def test_image_requests_only_route_to_vision_capable_endpoints(monkeypatch):
+    adapters(monkeypatch)
+    monkeypatch.setitem(
+        router.DEFAULT_MODEL_TAGS,
+        "openrouter/openai/gpt-oss-20b",
+        ("vision",),
+    )
+
+    endpoints = gw._endpoints("auto", "cheapest", requires_vision=True)
+
+    assert [endpoint[0] for endpoint in endpoints] == ["openrouter/openai/gpt-oss-20b"]
+
+
+def test_image_requests_reject_models_without_vision_capability(monkeypatch):
+    adapters(monkeypatch)
+    with pytest.raises(gw.ChatGatewayError) as err:
+        gw._endpoints("groq/openai/gpt-oss-20b", "cheapest", requires_vision=True)
+    assert err.value.status_code == 422
+    assert "vision-capable" in err.value.message
+
+
+def test_openai_adapter_preserves_multimodal_content_parts():
+    content = [
+        {"type": "text", "text": "Describe this."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,c21hbGw="}},
+    ]
+
+    assert router.OpenAICompatibleChatAdapter._chat_messages(
+        [{"role": "user", "content": content}], None
+    ) == [{"role": "user", "content": content}]
+
+    assert router.OpenAICompatibleChatAdapter._chat_messages(
+        [{"role": "user", "content": [{"type": "text", "text": "Read this."}]}], None
+    ) == [{"role": "user", "content": "Read this."}]
+
+
 def test_model_name_wins_over_a_tag(monkeypatch):
     """A model named like a tag must not hijack capability routing, nor be shadowed by it."""
     adapters(monkeypatch)
