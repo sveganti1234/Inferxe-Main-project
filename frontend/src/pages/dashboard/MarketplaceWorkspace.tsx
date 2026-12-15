@@ -19,7 +19,7 @@ import {
   createBackendApiKey,
   revokeBackendApiKey,
 } from '../../lib/apiKeyService'
-import { fetchWalletBalance, fetchWalletTransactionHistory, topUpWallet } from '../../lib/walletService'
+import { clearLegacyLocalWalletBalance, fetchWalletBalance, fetchWalletTransactionHistory, topUpWallet } from '../../lib/walletService'
 import { runInference } from '../../lib/inferenceService'
 import {
   fetchBackendSshKeys,
@@ -121,7 +121,6 @@ const STORE = {
   orders: 'inferxe_demo_orders_v1',
   wishlist: 'inferxe_demo_wishlist_v1',
   notifications: 'inferxe_demo_notifications_v3',
-  wallet: 'inferxe_demo_wallet_balance_v1',
   transactions: 'inferxe_demo_transactions_v2',
   announcementDismissed: 'inferxe_dismissed_gpu_announcement_v1',
   payouts: 'inferxe_demo_provider_payouts_v1',
@@ -291,7 +290,6 @@ export default function MarketplaceWorkspace() {
   const session = getSession()
   const sessionUser = session?.user as ({ fullName: string; email: string; organization?: string }) | undefined
   const cognitoSub = session?.user?.id || ''
-  const walletStorageKey = cognitoSub ? `inferxe_demo_wallet_balance_v1_${cognitoSub}` : STORE.wallet
   const transactionsStorageKey = cognitoSub ? `inferxe_demo_transactions_v2_${cognitoSub}` : STORE.transactions
 
   // Global Workspace State
@@ -302,11 +300,8 @@ export default function MarketplaceWorkspace() {
   const [sshKeys, setSshKeys] = useState<SshKey[]>([])
   const [orders, setOrders] = useState<OrderItem[]>(() => readStore(STORE.orders, initialOrders))
   const [wishlist, setWishlist] = useState<string[]>(() => readStore(STORE.wishlist, ['gpu-101', 'gpu-104']))
-  // null = not yet loaded from the wallet backend. The cache only ever holds backend values, and 0 is a real balance.
-  const [walletBalance, setWalletBalance] = useState<number | null>(() => {
-    const stored = readStore(walletStorageKey, null)
-    return typeof stored === 'number' && stored >= 0 ? stored : null
-  })
+  // null until GET /api/wallet/balance returns. Never seeded from localStorage: that copy exists only on the device that wrote it.
+  const [walletBalance, setWalletBalance] = useState<number | null>(null)
   const [walletBalanceError, setWalletBalanceError] = useState<string | null>(null)
   const [transactions, setTransactions] = useState<TransactionItem[]>(() => readStore(transactionsStorageKey, []))
   const [txHistoryLoading, setTxHistoryLoading] = useState<boolean>(true)
@@ -348,22 +343,21 @@ export default function MarketplaceWorkspace() {
     return () => clearInterval(interval)
   }, [])
 
-  // Sync wallet balance and transaction history from backend (source of truth) on mount
+  // Balance and history always come from the wallet service (central wallets table), including when
+  // this tab becomes visible again after a top-up on another device.
   useEffect(() => {
+    clearLegacyLocalWalletBalance()
     let mounted = true
     const syncWalletData = async () => {
-      // Sync balance
       const balRes = await fetchWalletBalance()
       if (!mounted) return
-      if (balRes.ok && balRes.balance) {
+      if (balRes.ok && balRes.balance && typeof balRes.balance.balance === 'number') {
         setWalletBalance(balRes.balance.balance)
-        saveStore(walletStorageKey, balRes.balance.balance)
         setWalletBalanceError(null)
       } else {
         setWalletBalanceError(balRes.error || 'Wallet balance could not be loaded.')
       }
 
-      // Sync transaction history
       try {
         const histRes = await fetchWalletTransactionHistory(50, 0)
         if (!mounted) return
@@ -387,26 +381,18 @@ export default function MarketplaceWorkspace() {
         if (mounted) setTxHistoryLoading(false)
       }
     }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void syncWalletData()
+    }
     void syncWalletData()
+    window.addEventListener('inferxe_wallet_change', syncWalletData)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       mounted = false
+      window.removeEventListener('inferxe_wallet_change', syncWalletData)
+      document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [])
-
-  useEffect(() => {
-    const handleWalletSync = () => {
-      try {
-        const val = readStore(walletStorageKey, 0)
-        setWalletBalance(val)
-      } catch {}
-    }
-    window.addEventListener('inferxe_wallet_change', handleWalletSync)
-    window.addEventListener('storage', handleWalletSync)
-    return () => {
-      window.removeEventListener('inferxe_wallet_change', handleWalletSync)
-      window.removeEventListener('storage', handleWalletSync)
-    }
-  }, [walletStorageKey])
+  }, [transactionsStorageKey])
 
   const startTrial = () => {
     localStorage.setItem('inferxe_demo_trial_active', 'true')
@@ -1040,10 +1026,9 @@ type ToastNotice = {
       /* keep the existing history; the balance above is still authoritative */
     }
 
-    setWalletBalance(newBalance)
-    if (newBalance !== null) {
+    setWalletBalance(typeof newBalance === 'number' ? newBalance : null)
+    if (typeof newBalance === 'number') {
       setWalletBalanceError(null)
-      saveStore(walletStorageKey, newBalance)  // same Cognito-scoped key the dashboard and bot read
     }
 
     if (result.result.status === 'skipped') {
@@ -1061,9 +1046,8 @@ type ToastNotice = {
     flash(`₹${amountNum.toLocaleString('en-IN')} added to your wallet! Balance is now ${money(newBalance)}.`)
 
     try {
+      // Same-tab listeners refetch from the backend. A storage event used to reload a per-browser balance and showed ₹0 where that key was missing.
       window.dispatchEvent(new CustomEvent('inferxe_wallet_change', { detail: newBalance }))
-      window.dispatchEvent(new Event('inferxe_wallet_change'))
-      window.dispatchEvent(new Event('storage'))
     } catch {
       /* ignore */
     }

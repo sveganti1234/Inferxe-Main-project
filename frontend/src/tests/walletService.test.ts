@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fetchWalletBalance, fetchWalletTransactionHistory, topUpWallet } from '../lib/walletService'
+import { clearLegacyLocalWalletBalance, fetchWalletBalance, fetchWalletTransactionHistory, topUpWallet } from '../lib/walletService'
 import { getSession } from '../lib/authStore'
 
 vi.mock('../lib/authStore', () => {
@@ -88,6 +88,7 @@ describe('walletService', () => {
         expect.stringContaining('/api/wallet/balance'),
         expect.objectContaining({
           method: 'GET',
+          cache: 'no-store',
           headers: expect.objectContaining({ Authorization: expect.any(String) }),
         })
       )
@@ -310,9 +311,18 @@ describe('walletService', () => {
       const result = await fetchWalletBalance()
       expect(result.ok).toBe(true)
       expect(result.balance?.balance).toBe(450) // backend value, not stale localStorage
+      expect(localStorage.getItem('inferxe_demo_wallet_balance_v1_user-123')).toBeNull()
+    })
 
-      // Clean up
-      localStorage.removeItem('inferxe_demo_wallet_balance_v1_user-123')
+    it('clears every legacy per-device balance key', () => {
+      localStorage.setItem('inferxe_demo_wallet_balance_v1', JSON.stringify(10))
+      localStorage.setItem('inferxe_demo_wallet_balance_v1_other-user', JSON.stringify(20))
+      localStorage.setItem('inferxe_demo_budget', JSON.stringify(10000))
+      clearLegacyLocalWalletBalance()
+      expect(localStorage.getItem('inferxe_demo_wallet_balance_v1')).toBeNull()
+      expect(localStorage.getItem('inferxe_demo_wallet_balance_v1_other-user')).toBeNull()
+      expect(localStorage.getItem('inferxe_demo_budget')).toBe(JSON.stringify(10000))
+      localStorage.removeItem('inferxe_demo_budget')
     })
   })
 

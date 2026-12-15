@@ -29,10 +29,22 @@ export default function OverviewPage() {
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchWalletBalance(controller.signal)
-      .then((value) => setWallet({ state: 'ready', value }))
-      .catch(() => !controller.signal.aborted && setWallet({ state: 'error' }))
-    return () => controller.abort()
+    const load = () => {
+      fetchWalletBalance(controller.signal)
+        .then((value) => {
+          if (!controller.signal.aborted) setWallet({ state: 'ready', value })
+        })
+        .catch(() => !controller.signal.aborted && setWallet({ state: 'error' }))
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') load()
+    }
+    load()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      controller.abort()
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [])
 
   return (

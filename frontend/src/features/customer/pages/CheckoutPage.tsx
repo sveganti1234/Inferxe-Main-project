@@ -33,7 +33,8 @@ import {
 } from '../data/marketplace'
 import { CustomerApiError } from '../data/http'
 import { newOrderNumber } from '../data/orderNumber'
-import { createOrder } from '../data/serviceClients'
+import { createOrder, fetchWalletBalance } from '../data/serviceClients'
+import { useAsyncResource, useRefreshWhenVisible } from '../data/useAsyncResource'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
 import { Button, ButtonLink, Card, StatusPill } from '../ui/primitives'
@@ -96,14 +97,20 @@ export default function CheckoutPage() {
     return calculateCheckoutCost(hourlyRate, duration, appliedCoupon)
   }, [hourlyRate, duration, appliedCoupon])
 
-  // Wallet balance
+  // Live balance from GET /api/wallet/balance. wallet_accounts is only a fallback when that
+  // request has not answered; it is not a second, device-local balance.
+  const liveWallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
+  useRefreshWhenVisible(liveWallet.refresh)
   const walletBalance = useMemo(() => {
+    const live = liveWallet.state.status !== 'error' ? liveWallet.state.data : null
+    if (live) return live.balance
     const account = workspace?.wallet_accounts?.[0]
     if (account?.balance !== null && account?.balance !== undefined) {
-      return Number(account.balance) || 0
+      const parsed = Number(account.balance)
+      if (Number.isFinite(parsed)) return parsed
     }
     return 10000
-  }, [workspace?.wallet_accounts])
+  }, [liveWallet.state, workspace?.wallet_accounts])
 
   // Apply Coupon Handler
   const handleApplyCoupon = (e: FormEvent) => {

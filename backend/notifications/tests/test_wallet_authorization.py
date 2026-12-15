@@ -70,6 +70,33 @@ def test_an_administrator_refunds_the_named_customer(wallet):
     assert (call["user_id"], call["original_transaction_id"], call["idempotency_key"]) == ("cust-a", "tx-1", "user:admin-1:refund:r1")
 
 
+def test_balance_is_the_authenticated_users_database_row_and_is_not_cacheable(wallet, monkeypatch):
+    """Each caller reads only their own wallet, and the response must not be reused as a stale ₹0."""
+    balances = {"cust-a": 2500.0, "cust-b": 0.0}
+
+    def fake_balance(user_id):
+        amount = balances[user_id]
+        return {
+            "user_id": user_id,
+            "balance": amount,
+            "available_balance": amount,
+            "held_amount": 0.0,
+            "currency": "INR",
+            "low_balance_alert_level": "NORMAL",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+
+    monkeypatch.setattr(NotificationService, "get_wallet_balance", staticmethod(fake_balance))
+    as_user, _calls = wallet
+    first = as_user("cust-a").get("/api/wallet/balance")
+    second = as_user("cust-b").get("/api/wallet/balance")
+    assert first.status_code == 200 and first.json()["balance"] == 2500.0 and first.json()["user_id"] == "cust-a"
+    assert second.status_code == 200 and second.json()["balance"] == 0.0 and second.json()["user_id"] == "cust-b"
+    for response in (first, second):
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["pragma"] == "no-cache"
+
+
 def test_a_refund_must_name_the_customer(wallet):
     as_user, calls = wallet
     body = {k: v for k, v in REFUND.items() if k != "target_user_id"}

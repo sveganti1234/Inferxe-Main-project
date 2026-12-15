@@ -8,6 +8,7 @@
  */
 import { INFERENCE_API_BASE } from '../../../lib/apiConfig'
 import { convertToInr, type CurrencyCode } from '../../../lib/currency'
+import { clearLegacyLocalWalletBalance } from '../../../lib/walletService'
 import { isNotificationVisibleInPortal } from './notificationPortal'
 import { CustomerApiError, customerRequest, defaultMessage, kindForStatus } from './http'
 import type {
@@ -128,6 +129,7 @@ export async function unsaveGpuListing(listingId: string): Promise<void> {
 /* ── Wallet balance (8002, table `wallets`) ── */
 
 export async function fetchWalletBalance(signal?: AbortSignal): Promise<WalletBalance> {
+  clearLegacyLocalWalletBalance()
   const body = await customerRequest<Record<string, unknown>>('/api/wallet/balance', { signal })
   const balance = toNumber(body?.balance)
   if (balance === null) throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))

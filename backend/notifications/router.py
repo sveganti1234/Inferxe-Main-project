@@ -643,15 +643,24 @@ def admin_get_customer_wallet_and_payments(
     """Admin-only: Returns customer wallet balance, transactions (including failed/refunds/top-ups), and payment orders."""
     return NotificationService.get_customer_wallet_and_payments_admin(customer_id, limit=limit)
 
+def _wallet_response_must_not_be_cached(response: Response) -> None:
+    """Balance and ledger reads are per-account and change on every top-up. A cached ₹0 must not be reused."""
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Pragma"] = "no-cache"
+
+
 @router.get("/wallet/balance")
 def get_wallet_balance(
+    response: Response,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Returns the wallet balance for the authenticated user."""
+    """Returns the wallet balance for the authenticated user from the central wallets table."""
+    _wallet_response_must_not_be_cached(response)
     return NotificationService.get_wallet_balance(user_id=user.user_id)
 
 @router.get("/wallet/transactions/history")
 def get_wallet_transaction_history(
+    response: Response,
     limit: int = Query(50, ge=1, le=200, description="Page limit"),
     offset: int = Query(0, ge=0, description="Page offset"),
     user: AuthenticatedUser = Depends(get_current_user),
@@ -661,6 +670,7 @@ def get_wallet_transaction_history(
     Customer A can NEVER view Customer B's transactions.
     Supports pagination (limit/offset) and newest-first sorting.
     """
+    _wallet_response_must_not_be_cached(response)
     return NotificationService.fetch_wallet_transaction_history(
         user_id=user.user_id,
         limit=limit,

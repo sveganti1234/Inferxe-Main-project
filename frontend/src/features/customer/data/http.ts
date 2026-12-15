@@ -119,6 +119,7 @@ export async function customerRequest<T>(path: string, options: CustomerRequestO
     throw new CustomerApiError('unauthenticated', defaultMessage('unauthenticated'))
   }
 
+  const method = options.method ?? 'GET'
   const headers: Record<string, string> = {
     Accept: 'application/json',
     ...sessionAuthHeaders(token),
@@ -128,10 +129,12 @@ export async function customerRequest<T>(path: string, options: CustomerRequestO
   let response: Response
   try {
     response = await fetch(buildUrl(path, options.query), {
-      method: options.method ?? 'GET',
+      method,
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: options.signal,
+      // Wallet reads must not be satisfied from a browser or CDN cache of an older ₹0 response.
+      cache: method === 'GET' && path.startsWith('/api/wallet') ? 'no-store' : undefined,
     })
   } catch (err) {
     if ((err as { name?: string })?.name === 'AbortError') throw err
