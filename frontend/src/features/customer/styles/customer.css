@@ -5177,13 +5177,13 @@
   border-top-right-radius: var(--cx-r-md);
 }
 .cx-orders-col-id { width: 9%; }
-.cx-orders-col-workload { width: 21%; }
-.cx-orders-col-facility { width: 15%; }
+.cx-orders-col-workload { width: 19%; }
+.cx-orders-col-facility { width: 14%; }
 .cx-orders-col-date { width: 10%; }
-.cx-orders-col-duration { width: 12%; }
+.cx-orders-col-duration { width: 11%; }
 .cx-orders-col-cost { width: 10%; }
-.cx-orders-col-status { width: 11%; }
-.cx-orders-col-action { width: 12%; }
+.cx-orders-col-status { width: 10%; }
+.cx-orders-col-action { width: 17%; }
 .cx-orders-table th,
 .cx-orders-table td {
   vertical-align: middle;
@@ -8012,7 +8012,8 @@
   padding: 0 16px;
 }
 
-.cx-profile-page--embedded {
+.cx-profile-page--embedded,
+.cx-faq-page--embedded {
   gap: 20px;
 }
 

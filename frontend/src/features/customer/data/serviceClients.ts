@@ -17,6 +17,7 @@ import type {
   NotificationPortal,
   StorageListingResponse,
   WalletBalance,
+  WalletTransaction,
   WorkspaceBudget,
   WorkspaceFile,
 } from './types'
@@ -137,6 +138,39 @@ export async function fetchWalletBalance(signal?: AbortSignal): Promise<WalletBa
     lowBalanceAlertLevel: typeof body.low_balance_alert_level === 'string' ? body.low_balance_alert_level : null,
     updatedAt: typeof body.updated_at === 'string' ? body.updated_at : null,
   }
+}
+
+/** GET /api/wallet/transactions/history (8002) — authoritative ledger entries owned by the wallet service. */
+export async function fetchWalletTransactionHistory(signal?: AbortSignal, limit = 200): Promise<WalletTransaction[]> {
+  const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 200)
+  const body = await customerRequest<{ transactions?: unknown }>('/api/wallet/transactions/history', {
+    query: { limit: safeLimit, offset: 0 },
+    signal,
+  })
+  if (!body || !Array.isArray(body.transactions)) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+  return body.transactions
+    .filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object' && typeof (row as { id?: unknown }).id === 'string'))
+    .map((row) => ({
+      id: String(row.id),
+      wallet_id: null,
+      user_id: typeof row.user_id === 'string' ? row.user_id : '',
+      order_id: null,
+      transaction_reference: null,
+      transaction_type:
+        typeof row.transaction_type === 'string'
+          ? row.transaction_type
+          : typeof row.type === 'string'
+            ? row.type
+            : null,
+      direction: typeof row.direction === 'string' ? row.direction : null,
+      amount: typeof row.amount === 'number' || typeof row.amount === 'string' ? row.amount : null,
+      currency: typeof row.currency === 'string' && row.currency ? row.currency : 'INR',
+      status: typeof row.status === 'string' ? row.status : null,
+      description: typeof row.description === 'string' && row.description.trim() ? row.description : null,
+      created_at: typeof row.created_at === 'string' ? row.created_at : null,
+    }))
 }
 
 /** Largest single demo top-up the wallet service accepts (MAX_DEMO_TOPUP in the notifications router). */

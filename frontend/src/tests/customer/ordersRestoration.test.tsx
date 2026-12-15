@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import OrdersPage from '../../features/customer/pages/OrdersPage'
+import { buildOrderDetailsSvg, renderOrderDetailsCanvas } from '../../features/customer/ui/orderDetailsImage'
 import { WorkspaceProvider } from '../../features/customer/data/WorkspaceContext'
 import type { CustomerWorkspace, Order } from '../../features/customer/data/types'
 import { ensureFreshSession, getSession } from '../../lib/authStore'
@@ -458,5 +459,165 @@ describe('Customer Orders & Purchase History Restoration', () => {
     expect(text).toContain('Total Paid (INR)')
     expect(text).toContain('₹1,200')
     expect(text).toContain('INV-2026-08431')
+  })
+
+  it('downloads website-styled order details image from both the table row and View Details modal', async () => {
+    const blobs: Blob[] = []
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      blobs.push(blob)
+      return 'blob:order-details-image'
+    })
+    URL.revokeObjectURL = vi.fn()
+    const downloadedNames: string[] = []
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloadedNames.push(this.download)
+    })
+
+    // Mock 2D Canvas + toBlob so we exercise the primary PNG rendering pipeline inside jsdom
+    const drawnTexts: string[] = []
+    const origGetContext = HTMLCanvasElement.prototype.getContext
+    const origToBlob = HTMLCanvasElement.prototype.toBlob
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+      scale: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      arcTo: vi.fn(),
+      closePath: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      measureText: (t: string) => ({ width: t.length * 8 }),
+      fillText: (t: string) => {
+        drawnTexts.push(t)
+      },
+      createLinearGradient: () => ({ addColorStop: vi.fn() }),
+      createRadialGradient: () => ({ addColorStop: vi.fn() }),
+    })) as unknown as typeof HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.toBlob = vi.fn((cb: BlobCallback) => {
+      cb(new Blob(['png-bytes'], { type: 'image/png' }))
+    })
+
+    try {
+      await renderOrders(MOCK_WORKSPACE)
+
+      const rowDownloadBtn = document.querySelector('button[aria-label="Download Details for ORD-8492"]') as HTMLButtonElement
+      expect(rowDownloadBtn).toBeTruthy()
+      await act(async () => {
+        rowDownloadBtn.click()
+      })
+      await flush(2)
+
+      expect(clickSpy).toHaveBeenCalledTimes(1)
+      expect(downloadedNames[0]).toBe('inferxe-order-ORD-8492-details.png')
+      expect(blobs[0].type).toBe('image/png')
+      expect(document.body.textContent).toContain('Downloaded order details image (inferxe-order-ORD-8492-details.png).')
+      expect(drawnTexts).toContain('ORD-8492')
+      expect(drawnTexts).toContain('Qwen 2.5 7B · 1x NVIDIA L4')
+      expect(drawnTexts).toContain('Yotta NM1 (Mumbai)')
+      expect(drawnTexts).toContain('TX-1048')
+      expect(drawnTexts).toContain('INV-2026-08492')
+      expect(drawnTexts.some((t) => t.includes('Manya Sri'))).toBe(true)
+
+      // Open View Details modal and click Download Details button inside the modal
+      const viewBtn = document.querySelector('button[aria-label="View Details for ORD-8492"]') as HTMLButtonElement
+      await act(async () => {
+        viewBtn.click()
+      })
+      await flush(1)
+
+      const modalDownloadBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Download Details'),
+      ) as HTMLButtonElement
+      expect(modalDownloadBtn).toBeTruthy()
+      await act(async () => {
+        modalDownloadBtn.click()
+      })
+      await flush(2)
+
+      expect(clickSpy).toHaveBeenCalledTimes(2)
+      expect(downloadedNames[1]).toBe('inferxe-order-ORD-8492-details.png')
+
+      // Verify SVG image builder includes branded order details cleanly
+      const svg = buildOrderDetailsSvg(
+        {
+          id: MOCK_ORDERS[0].id,
+          orderNumber: 'ORD-8492',
+          workload: 'Qwen 2.5 7B',
+          hardware: '1x NVIDIA L4',
+          workloadHardware: 'Qwen 2.5 7B · 1x NVIDIA L4',
+          datacenterFacility: 'Yotta NM1 (Mumbai)',
+          orderDate: '10 Oct 2026',
+          orderDateIso: '2026-10-10T14:30:00Z',
+          duration: '24 hours',
+          durationMinutes: 1440,
+          estimatedCost: '₹1,440',
+          estimatedCostNum: 1440,
+          actualCost: '₹1,440',
+          actualCostNum: 1440,
+          currency: 'INR',
+          status: 'running',
+          deploymentId: 'dep_1',
+          details: MOCK_ORDERS[0].details ?? {},
+          createdAt: MOCK_ORDERS[0].created_at,
+          updatedAt: MOCK_ORDERS[0].updated_at,
+        },
+        MOCK_WORKSPACE.profile,
+      )
+      expect(svg).toContain('ORD-8492')
+      expect(svg).toContain('COMPUTE ORDER DETAILS')
+      expect(svg).toContain('24GB VRAM · 300 GB/s · PCIe Gen 4')
+
+      // Verify renderOrderDetailsCanvas creates high-res canvas
+      const canvas = renderOrderDetailsCanvas(
+        {
+          id: MOCK_ORDERS[0].id,
+          orderNumber: 'ORD-8492',
+          workload: 'Qwen 2.5 7B',
+          hardware: '1x NVIDIA L4',
+          workloadHardware: 'Qwen 2.5 7B · 1x NVIDIA L4',
+          datacenterFacility: 'Yotta NM1 (Mumbai)',
+          orderDate: '10 Oct 2026',
+          orderDateIso: '2026-10-10T14:30:00Z',
+          duration: '24 hours',
+          durationMinutes: 1440,
+          estimatedCost: '₹1,440',
+          estimatedCostNum: 1440,
+          actualCost: '₹1,440',
+          actualCostNum: 1440,
+          currency: 'INR',
+          status: 'running',
+          deploymentId: 'dep_1',
+          details: MOCK_ORDERS[0].details ?? {},
+          createdAt: MOCK_ORDERS[0].created_at,
+          updatedAt: MOCK_ORDERS[0].updated_at,
+        },
+        MOCK_WORKSPACE.profile,
+      )
+      expect(canvas?.width).toBe(2160)
+
+      // Test Download Orders CSV in header
+      const csvBtn = document.querySelector('button[aria-label="Download orders CSV"]') as HTMLButtonElement
+      expect(csvBtn).toBeTruthy()
+      await act(async () => {
+        csvBtn.click()
+      })
+      await flush(1)
+
+      expect(clickSpy).toHaveBeenCalledTimes(3)
+      expect(downloadedNames[2]).toMatch(/^inferxe-orders-.*\.csv$/)
+      expect(document.body.textContent).toContain('Downloaded 5 order records as CSV.')
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext
+      HTMLCanvasElement.prototype.toBlob = origToBlob
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+      clickSpy.mockRestore()
+    }
   })
 })

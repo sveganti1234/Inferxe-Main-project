@@ -82,9 +82,12 @@ function FaqCardItem({
   )
 }
 
-export default function HelpPage() {
+export default function HelpPage({ embedded = false }: { embedded?: boolean } = {}) {
   const section = getSection('help')
-  usePageMeta('FAQ & Support Hub · Inferxe', section.description)
+  usePageMeta(
+    embedded ? 'Settings · Inferxe' : 'FAQ & Support Hub · Inferxe',
+    embedded ? getSection('settings').description : section.description,
+  )
 
   const [query, setQuery] = useState('')
   const [selectedCategory, setSelectedCategory] = useState<string>('All Categories')
@@ -105,28 +108,32 @@ export default function HelpPage() {
   const searching = query.trim().length > 0
 
   return (
-    <div className="cx-faq-page">
-      {/* ── Breadcrumb ── */}
-      <div className="cx-page-breadcrumb">
-        <span>Customer Portal</span>
-        <span className="cx-page-breadcrumb__sep">/</span>
-        <span className="cx-page-breadcrumb__curr">FAQ &amp; Support Hub</span>
-      </div>
+    <div className={embedded ? 'cx-faq-page cx-faq-page--embedded' : 'cx-faq-page'}>
+      {!embedded && (
+        <>
+          {/* ── Breadcrumb ── */}
+          <div className="cx-page-breadcrumb">
+            <span>Customer Portal</span>
+            <span className="cx-page-breadcrumb__sep">/</span>
+            <span className="cx-page-breadcrumb__curr">FAQ &amp; Support Hub</span>
+          </div>
 
-      {/* ── Page Header ── */}
-      <div className="cx-page-header">
-        <div className="cx-page-header__main">
-          <h1>FAQ &amp; Support Hub</h1>
-          <p className="cx-page-header__desc">
-            Frequently asked questions, architecture guidelines, and support.
-          </p>
-        </div>
-        <div className="cx-page-header__actions">
-          <ButtonLink to={CONSOLE_BASE} variant="ghost" size="sm">
-            <ArrowLeft size={15} /> Back to overview
-          </ButtonLink>
-        </div>
-      </div>
+          {/* ── Page Header ── */}
+          <div className="cx-page-header">
+            <div className="cx-page-header__main">
+              <h1>FAQ &amp; Support Hub</h1>
+              <p className="cx-page-header__desc">
+                Frequently asked questions, architecture guidelines, and support.
+              </p>
+            </div>
+            <div className="cx-page-header__actions">
+              <ButtonLink to={CONSOLE_BASE} variant="ghost" size="sm">
+                <ArrowLeft size={15} /> Back to overview
+              </ButtonLink>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* ── Section Toolbar ── */}
       <div className="cx-section-toolbar cx-faq-toolbar">

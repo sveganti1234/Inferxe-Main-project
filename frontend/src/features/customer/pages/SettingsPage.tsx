@@ -4,7 +4,7 @@
  */
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Building2, Check, LogOut, ShieldCheck, SlidersHorizontal, UserRound } from 'lucide-react'
+import { ArrowLeft, Building2, Check, HelpCircle, LogOut, ShieldCheck, SlidersHorizontal, UserRound } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { formatDate, formatInteger, humaniseCode, selectProfileSummary, toFiniteNumber } from '../data/selectors'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
@@ -12,6 +12,7 @@ import { CONSOLE_BASE, getSection } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
 import { Button, ButtonLink, Card, CardHeader, StatusPill } from '../ui/primitives'
 import { ErrorState, LoadingBlock } from '../ui/states'
+import HelpPage from './HelpPage'
 import ProfilePage from './ProfilePage'
 
 export const SETTINGS_STORAGE_KEY = 'inferxe_workspace_settings_v1'
@@ -47,16 +48,19 @@ export function saveLocalWorkspaceSettings(settings: WorkspaceSettingsData): voi
   } catch {}
 }
 
-export type SettingsTab = 'account' | 'workspace'
+export type SettingsTab = 'account' | 'workspace' | 'help'
 
 function resolveSettingsTab(searchParams: URLSearchParams, pathname: string, hash: string): SettingsTab {
   const param = (searchParams.get('section') || searchParams.get('tab') || '').trim().toLowerCase()
+  if (param === 'help' || param === 'chatbot' || param === 'faq' || param === 'support') return 'help'
   if (param === 'workspace' || param === 'organization' || param === 'quotas') return 'workspace'
   if (param === 'account' || param === 'profile') return 'account'
   const cleanHash = hash.replace(/^#/, '').trim().toLowerCase()
+  if (cleanHash === 'help' || cleanHash === 'chatbot' || cleanHash === 'faq') return 'help'
   if (cleanHash === 'workspace') return 'workspace'
   if (cleanHash === 'account') return 'account'
   const tail = pathname.replace(/\/+$/, '').split('/').pop()?.toLowerCase()
+  if (tail === 'help' || tail === 'chatbot' || tail === 'faq') return 'help'
   if (tail === 'workspace' || tail === 'quotas') return 'workspace'
   return 'account'
 }
@@ -265,7 +269,12 @@ export default function SettingsPage() {
     setSearchParams(nextParams, { replace: true })
   }
 
-  const activeLabel = activeTab === 'account' ? 'Account Settings' : 'Workspace Settings'
+  const activeLabel =
+    activeTab === 'account'
+      ? 'Account Settings'
+      : activeTab === 'workspace'
+        ? 'Workspace Settings'
+        : 'Chatbot & Help'
 
   return (
     <div className="cx-settings-page">
@@ -320,6 +329,18 @@ export default function SettingsPage() {
             <Building2 size={15} aria-hidden="true" />
             <span>Workspace Settings</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            id="cx-settings-tab-help"
+            aria-selected={activeTab === 'help'}
+            aria-controls="cx-settings-panel-help"
+            className={`cx-seg__opt cx-settings-tab${activeTab === 'help' ? ' is-active' : ''}`}
+            onClick={() => selectTab('help')}
+          >
+            <HelpCircle size={15} aria-hidden="true" />
+            <span>Chatbot &amp; Help</span>
+          </button>
         </div>
       </div>
 
@@ -331,13 +352,21 @@ export default function SettingsPage() {
         >
           <ProfilePage embedded />
         </div>
-      ) : (
+      ) : activeTab === 'workspace' ? (
         <div
           id="cx-settings-panel-workspace"
           role="tabpanel"
           aria-labelledby="cx-settings-tab-workspace"
         >
           <WorkspaceSettingsSection />
+        </div>
+      ) : (
+        <div
+          id="cx-settings-panel-help"
+          role="tabpanel"
+          aria-labelledby="cx-settings-tab-help"
+        >
+          <HelpPage embedded />
         </div>
       )}
     </div>

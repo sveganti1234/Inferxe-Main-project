@@ -2065,16 +2065,29 @@ class NotificationService:
 
             transactions = []
             for row in rows:
+                created_at = row["created_at"]
+                if hasattr(created_at, "isoformat"):
+                    created_at = created_at.isoformat()
+                amount_val = float(row["amount"]) if row["amount"] is not None else 0.0
+                direction = row["direction"]
+                if not direction and row["amount"] is not None:
+                    direction = "debit" if amount_val < 0 else "credit"
+                tx_type = row["transaction_type"]
+                if not tx_type:
+                    tx_type = "usage_charge" if direction == "debit" else "top_up"
+                normalized_amount = abs(amount_val) if direction == "debit" and amount_val < 0 else amount_val
                 transactions.append({
-                    "id": row["id"],
-                    "type": row["transaction_type"],
-                    "direction": row["direction"],
-                    "amount": float(row["amount"]) if row["amount"] is not None else 0.0,
-                    "currency": row["currency"],
+                    "id": str(row["id"]),
+                    "user_id": row["user_id"],
+                    "type": tx_type,
+                    "transaction_type": tx_type,
+                    "direction": direction,
+                    "amount": normalized_amount,
+                    "currency": row["currency"] or "INR",
                     "status": row["status"],
                     "description": row["description"] or "",
                     "balance_after": float(row["balance_after"]) if row["balance_after"] is not None else None,
-                    "created_at": row["created_at"],
+                    "created_at": created_at,
                 })
 
             return {

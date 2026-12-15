@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Activity,
+  AlertTriangle,
   Check,
   ChevronLeft,
   Clock,
@@ -44,6 +45,7 @@ import {
   fetchGpuDeployments,
   fetchGpuOfferings,
   fetchGpuProviders,
+  fetchWalletBalance,
   runGpuDeploymentAction,
   type GpuDeploymentAction,
   type GpuDeploymentEvent,
@@ -137,10 +139,15 @@ export default function DeploymentsPage() {
   }>({ items: [], loading: false, loadingMore: false, error: null, hasMore: false })
   const [eventsRefreshTick, setEventsRefreshTick] = useState(0)
 
-  // Create form: offerings, providers and SSH keys load only while the dialog is open.
+  // Create form: offerings, providers, SSH keys, and wallet balance load only while the dialog is open.
   const offerings = useAsyncResource(fetchGpuOfferings, { cacheKey: 'gpu-offerings', enabled: createOpen })
   const providersRes = useAsyncResource(fetchGpuProviders, { cacheKey: 'gpu-providers', enabled: createOpen })
   const sshKeys = useAsyncResource(listSshKeys, { cacheKey: 'ssh-keys', enabled: createOpen })
+  const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet', enabled: createOpen })
+  const refreshWallet = wallet.refresh
+  const walletData = wallet.state.data
+  const walletLoading = wallet.state.status === 'loading'
+  const hasInsufficientBalance = walletData !== null && walletData.balance <= 0
   const allOfferings = useMemo(() => offerings.state.data ?? [], [offerings.state.data])
   const offers = useMemo(
     () => allOfferings.filter((o) => o.is_available && o.available_quantity > 0),
@@ -233,6 +240,7 @@ export default function DeploymentsPage() {
     setFormData((f) => ({ ...f, offerKey: '' }))
     if (offerings.state.data) refreshOfferings()
     if (providersRes.state.data) refreshProviders()
+    if (wallet.state.data) refreshWallet()
     setCreateOpen(true)
   }
 
@@ -453,6 +461,11 @@ export default function DeploymentsPage() {
       refreshOfferings()
       return
     }
+    const liveWallet = wallet.state.data ?? (await fetchWalletBalance().catch(() => null))
+    if (liveWallet && liveWallet.balance <= 0) {
+      setCreateError('Insufficient wallet balance. Please add funds to your wallet before deploying a GPU.')
+      return
+    }
     setCreateSubmitting(true)
     setCreateError(null)
     setActionError(null)
@@ -506,6 +519,9 @@ export default function DeploymentsPage() {
         setIdempotencyKey(newIdempotencyKey())
         if (err.status === 404 || err.status === 409 || err.status === 422) {
           refreshOfferings()
+        }
+        if (err.status === 402) {
+          refreshWallet()
         }
       }
       setCreateError(err instanceof Error ? err.message : 'Failed to create deployment.')
@@ -895,7 +911,7 @@ export default function DeploymentsPage() {
             <Button
               variant="primary"
               onClick={handleCreateSubmit}
-              disabled={createSubmitting || !formData.name.trim() || !selectedOffer}
+              disabled={createSubmitting || !formData.name.trim() || !selectedOffer || hasInsufficientBalance}
             >
               {createSubmitting ? (
                 <>
@@ -912,6 +928,20 @@ export default function DeploymentsPage() {
           {createError ? (
             <Notice tone="danger" icon={<X size={16} />}>
               {createError}
+            </Notice>
+          ) : null}
+          {hasInsufficientBalance && walletData ? (
+            <Notice tone="warning" icon={<AlertTriangle size={16} />}>
+              <span>
+                Insufficient wallet balance ({formatCurrency(walletData.balance, walletData.currency)}).{' '}
+                <Link
+                  to={`${sectionHref(getSection('billing'))}?add=money`}
+                  style={{ color: 'inherit', fontWeight: 600, textDecoration: 'underline' }}
+                >
+                  Add money in Billing &amp; Wallet
+                </Link>{' '}
+                before deploying a GPU.
+              </span>
             </Notice>
           ) : null}
           <div className="cx-form-group">
@@ -1103,6 +1133,16 @@ export default function DeploymentsPage() {
                 ) : (
                   <span className="cx-muted">—</span>
                 )}
+              </span>
+            </div>
+            <div className="cx-deploy-calc-row">
+              <span className="cx-muted">Wallet Balance:</span>
+              <span className="cx-mono">
+                {walletData
+                  ? formatCurrency(walletData.balance, walletData.currency)
+                  : walletLoading
+                    ? 'Checking…'
+                    : '—'}
               </span>
             </div>
             <div className="cx-deploy-calc-row">

@@ -86,6 +86,11 @@ let providersResponse: GpuProviderStatus[] = [
 let createResponse: { status: number; body: unknown } = { status: 201, body: DEPLOYMENTS[1] }
 let terminateHandler: ((id: string) => Promise<Response> | Response) | null = null
 let eventsResponse: { events: GpuDeploymentEvent[]; has_more: boolean } = { events: [], has_more: false }
+let walletBalanceResponse: { balance: number; currency: string; updated_at: string | null } = {
+  balance: 1000,
+  currency: 'INR',
+  updated_at: null,
+}
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -108,6 +113,7 @@ beforeEach(() => {
   createResponse = { status: 201, body: DEPLOYMENTS[1] }
   terminateHandler = null
   eventsResponse = { events: [], has_more: false }
+  walletBalanceResponse = { balance: 1000, currency: 'INR', updated_at: null }
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -117,6 +123,7 @@ beforeEach(() => {
       if (url.endsWith('/api/v1/gpu/offerings')) return json(200, { success: true, offerings: offeringsResponse })
       if (url.endsWith('/api/v1/gpu/providers')) return json(200, { success: true, providers: providersResponse })
       if (url.endsWith('/api/v1/ssh-keys')) return json(200, { success: true, keys: SSH_KEYS })
+      if (url.endsWith('/api/wallet/balance')) return json(200, walletBalanceResponse)
       if (url.endsWith('/api/v1/gpu/deployments') && method === 'GET') return json(200, { success: true, deployments: deploymentsResponse })
       if (url.endsWith('/api/v1/gpu/deployments') && method === 'POST') return json(createResponse.status, createResponse.body)
       const evMatch = url.match(/\/api\/v1\/gpu\/deployments\/([^/?]+)\/events/)
@@ -523,5 +530,31 @@ describe('Customer Deployments (GPU provider API)', () => {
     await click(buttonByText('Deploy Endpoint'))
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))).toBe(false)
     expect(document.body.textContent).toContain('is no longer available')
+  })
+
+  it('blocks GPU deployment and links to Billing & Wallet when wallet balance is zero', async () => {
+    walletBalanceResponse = { balance: 0, currency: 'INR', updated_at: null }
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L40S&provider=mock&region=in-south-1')
+    expect(document.body.textContent).toContain('Wallet Balance:')
+    expect(document.body.textContent).toContain('Insufficient wallet balance')
+    const addMoneyLink = document.querySelector<HTMLAnchorElement>('a[href="/dashboard/app/billing?add=money"]')
+    expect(addMoneyLink?.textContent).toContain('Add money in Billing & Wallet')
+    const deployBtn = buttonByText('Deploy Endpoint') as HTMLButtonElement | null
+    expect(deployBtn?.disabled).toBe(true)
+
+    await click(deployBtn)
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))).toBe(false)
+  })
+
+  it('surfaces HTTP 402 wallet balance refusal when backend rejects deployment', async () => {
+    walletBalanceResponse = { balance: 500, currency: 'INR', updated_at: null }
+    createResponse = {
+      status: 402,
+      body: { detail: 'Insufficient wallet balance. Please add funds to your wallet before deploying a GPU.' },
+    }
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L40S&provider=mock&region=in-south-1')
+    await click(buttonByText('Deploy Endpoint'))
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))).toBe(true)
+    expect(document.body.textContent).toContain('Insufficient wallet balance. Please add funds to your wallet before deploying a GPU.')
   })
 })

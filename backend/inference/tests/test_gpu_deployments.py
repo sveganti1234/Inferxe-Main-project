@@ -33,6 +33,7 @@ from inference.gpu_deployment_service import (  # noqa: E402
     DeploymentRequestError,
     DeploymentStateError,
     GpuDeploymentService,
+    InsufficientWalletBalanceError,
 )
 from inference.main import app  # noqa: E402
 from inference.routes import get_gpu_deployment_service  # noqa: E402
@@ -158,10 +159,16 @@ def _mock(registry: ProviderRegistry) -> MockGpuProvider:
     return cast(MockGpuProvider, registry.get("mock"))
 
 
-def make_service(enabled=("mock",), timeout=5.0):
+def make_service(enabled=("mock",), timeout=5.0, wallet_checker=None):
     registry = ProviderRegistry(enabled=list(enabled))
     repo, ssh = InMemoryDeploymentRepo(), FakeSshRepo()
-    return GpuDeploymentService(repo=cast(Any, repo), ssh_repo=cast(Any, ssh), registry=registry, provider_timeout=timeout), repo, ssh, registry
+    return GpuDeploymentService(
+        repo=cast(Any, repo),
+        ssh_repo=cast(Any, ssh),
+        registry=registry,
+        provider_timeout=timeout,
+        wallet_checker=wallet_checker,
+    ), repo, ssh, registry
 
 
 def _make_secondary_provider():
@@ -284,6 +291,45 @@ class TestProvisioning(unittest.TestCase):
             service.create("alice", name="x", model_name="m", gpu_id="l4", ssh_key_ids=[bobs_key])
         self.assertEqual(repo.rows, {})
         self.assertEqual(_mock(registry)._instances, {})
+
+    def test_create_blocked_without_positive_wallet_balance(self):
+        for bad_balance in (0.0, -25.0, None):
+            service, repo, _, registry = make_service(wallet_checker=lambda _uid, val=bad_balance: val)
+            with self.assertRaises(InsufficientWalletBalanceError):
+                service.create("alice", name="x", model_name="m", gpu_id="l4")
+            self.assertEqual(repo.rows, {})
+            self.assertEqual(_mock(registry)._instances, {})
+
+        ok_service, ok_repo, _, ok_registry = make_service(wallet_checker=lambda _uid: 50.0)
+        row = ok_service.create("alice", name="x", model_name="m", gpu_id="l4")
+        self.assertEqual(row["status"], "running")
+        self.assertEqual(len(ok_repo.rows), 1)
+        self.assertEqual(len(_mock(ok_registry)._instances), 1)
+
+    def test_resume_blocked_without_positive_wallet_balance(self):
+        balance = [100.0]
+        service, repo, _, _ = make_service(wallet_checker=lambda _uid: balance[0])
+        row = service.create("alice", name="x", model_name="m", gpu_id="l4")
+        stopped = service.stop("alice", row["id"])
+        self.assertEqual(stopped["status"], "stopped")
+
+        balance[0] = 0.0
+        with self.assertRaises(InsufficientWalletBalanceError):
+            service.resume("alice", row["id"])
+        self.assertEqual(repo.rows[row["id"]]["status"], "stopped")
+
+        balance[0] = 15.0
+        resumed = service.resume("alice", row["id"])
+        self.assertEqual(resumed["status"], "running")
+
+    def test_idempotency_replay_still_returns_existing_deployment_when_balance_is_zero(self):
+        balance = [100.0]
+        service, _, _, registry = make_service(wallet_checker=lambda _uid: balance[0])
+        first = service.create("alice", name="x", model_name="m", gpu_id="l4", idempotency_key="idem-wallet-1")
+        balance[0] = 0.0
+        second = service.create("alice", name="x", model_name="m", gpu_id="l4", idempotency_key="idem-wallet-1")
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(len(_mock(registry)._instances), 1)
 
     def test_ssh_keys_refused_for_provider_without_support(self):
         service, repo, ssh, registry = make_service(enabled=("stubcloud",))
@@ -806,6 +852,34 @@ class TestApi(unittest.TestCase):
         detail = resp.json()["detail"]
         self.assertEqual(detail["deployment"]["status"], "failed")
         self.assertNotIn("secret upstream detail", detail["message"])
+
+    def test_create_and_resume_return_402_when_wallet_balance_is_not_positive(self):
+        balance = [0.0]
+        gated_service, _, _, _ = make_service(wallet_checker=lambda _uid: balance[0])
+        app.dependency_overrides[get_gpu_deployment_service] = lambda: gated_service
+
+        blocked = self.client.post("/api/v1/gpu/deployments", headers=self.auth, json={"name": "x", "model_name": "m", "gpu_id": "l4"})
+        self.assertEqual(blocked.status_code, 402, blocked.text)
+        self.assertIn("wallet balance", blocked.json()["detail"].lower())
+
+        balance[0] = 250.0
+        created = self.client.post("/api/v1/gpu/deployments", headers=self.auth, json={"name": "x", "model_name": "m", "gpu_id": "l4"})
+        self.assertEqual(created.status_code, 201, created.text)
+        dep_id = created.json()["id"]
+        self.assertEqual(self.client.post(f"/api/v1/gpu/deployments/{dep_id}/stop", headers=self.auth).json()["status"], "stopped")
+
+        balance[0] = 0.0
+        resume_blocked = self.client.post(f"/api/v1/gpu/deployments/{dep_id}/resume", headers=self.auth)
+        self.assertEqual(resume_blocked.status_code, 402, resume_blocked.text)
+
+    def test_wallet_checker_unavailable_returns_503(self):
+        def _broken_wallet(_uid: str):
+            raise DeploymentStoreUnavailableError("wallet lookup unavailable")
+
+        broken_service, _, _, _ = make_service(wallet_checker=_broken_wallet)
+        app.dependency_overrides[get_gpu_deployment_service] = lambda: broken_service
+        resp = self.client.post("/api/v1/gpu/deployments", headers=self.auth, json={"name": "x", "model_name": "m", "gpu_id": "l4"})
+        self.assertEqual(resp.status_code, 503, resp.text)
 
 
 class TestSupabaseRepository(unittest.TestCase):

@@ -307,6 +307,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
       'Account password management and JWT session inspection',
       'Monthly spending limits, API CORS origins and telemetry alerts',
       'Workspace organization details, account status and limits',
+      'Frequently asked questions, support hub and AI chatbot assistance',
     ],
   },
   {
@@ -315,6 +316,8 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     path: 'help',
     icon: HelpCircle,
     group: 'Settings & Support',
+    // Accessible inside Settings (?section=help) beside Workspace Settings; hidden from the sidebar while /dashboard/app/help stays routable.
+    hideInNav: true,
     availability: 'reference',
     description: 'Frequently asked questions, architecture guidelines, and support.',
     availabilityNote: 'Technical architecture, pricing guarantees, hardware specifications, and API documentation.',

@@ -16,7 +16,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from inference.supabase_deployments import (
     DeploymentConflictError,
@@ -56,6 +56,10 @@ class DeploymentRequestError(Exception):
 
 class DeploymentStateError(Exception):
     """The action is not allowed in the deployment's current state (HTTP 409)."""
+
+
+class InsufficientWalletBalanceError(Exception):
+    """The customer does not have positive wallet balance to start or resume a GPU deployment (HTTP 402)."""
 
 
 class DeploymentProvisioningError(Exception):
@@ -209,11 +213,23 @@ class GpuDeploymentService:
         ssh_repo: Any,
         registry: Optional[ProviderRegistry] = None,
         provider_timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
+        wallet_checker: Optional[Callable[[str], Optional[float]]] = None,
     ):
         self.repo = repo
         self.ssh_repo = ssh_repo
         self.registry = registry or get_registry()
         self.provider_timeout = provider_timeout
+        self.wallet_checker = wallet_checker
+
+    def _require_positive_wallet_balance(self, user_id: str) -> None:
+        """Fail closed unless a wallet balance > 0 is confirmed when a wallet checker is wired."""
+        if self.wallet_checker is None:
+            return
+        balance = self.wallet_checker(user_id)
+        if balance is None or float(balance) <= 0:
+            raise InsufficientWalletBalanceError(
+                "Insufficient wallet balance. Please add funds to your wallet before deploying a GPU."
+            )
 
     # Adapters are async; routes are sync (they run in Starlette's threadpool, which has no running event loop),
     # so each provider call gets its own short-lived loop.
@@ -370,6 +386,8 @@ class GpuDeploymentService:
             keys.append(record)
         if keys and not provider.supports_ssh_keys:
             raise DeploymentRequestError(f"Provider '{provider.provider_id}' does not support SSH keys yet.")
+
+        self._require_positive_wallet_balance(user_id)
 
         deployment_id = str(uuid.UUID(deployment_id)) if deployment_id else str(uuid.uuid4())
         req_provider = provider_id.strip().lower() if isinstance(provider_id, str) and provider_id.strip() else None
@@ -960,6 +978,7 @@ class GpuDeploymentService:
         row = self._get_row(user_id, deployment_id)
         if row["status"] != "stopped":
             raise DeploymentStateError(f"Only stopped deployments can be resumed (current: {row['status']}).")
+        self._require_positive_wallet_balance(user_id)
         provider = self.registry.get(row["provider_id"])
         # Stamped before the provider call: the reconciler times out 'provisioning' from this, not created_at,
         # so a resumed instance is never released as stuck. Increment lifecycle_seq so post-resume transitions

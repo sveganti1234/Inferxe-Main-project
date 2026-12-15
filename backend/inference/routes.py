@@ -12,17 +12,20 @@ import logging
 import os
 import re
 import threading
+import urllib.parse
 import uuid
 import asyncio
 import httpx2
 from typing import Any, Dict, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from inference import chat_gateway
 
-from inference.database import check_database_connection, engine
+from inference.database import LEGACY_SQL_CONFIGURED, check_database_connection, engine
 from inference.supabase_config import SupabaseConfigurationError, get_supabase_settings
 from inference.supabase_notifications import (
     emit_llm_high_latency_notification,
@@ -77,6 +80,7 @@ from inference.gpu_deployment_service import (
     DeploymentRequestError,
     DeploymentStateError,
     GpuDeploymentService,
+    InsufficientWalletBalanceError,
 )
 from providers.base import ProviderCapacityUnavailableError, ProviderError, ProviderTimeoutError
 from inference.schemas import (
@@ -1032,11 +1036,65 @@ def remove_ssh_key(
 
 # --- Notebook Management Endpoints ---
 
+def _check_wallet_balance(user_id: str, *, authorization: Optional[str] = None) -> float:
+    """
+    Resolve the customer's authoritative wallet balance (fail closed when unreachable).
+    Checks the shared Postgres `wallets` table when SQL is configured, otherwise queries the
+    notifications/wallet service on NOTIFICATIONS_PORT or Supabase REST.
+    """
+    if LEGACY_SQL_CONFIGURED and engine is not None:
+        is_pg = getattr(getattr(engine, "dialect", None), "name", "") == "postgresql"
+        tbl = "public.wallets" if is_pg else "wallets"
+        try:
+            with engine.connect() as conn:
+                row = conn.execute(
+                    text(f"SELECT balance FROM {tbl} WHERE user_id = :user_id LIMIT 1"),
+                    {"user_id": user_id},
+                ).first()
+            return float(row[0]) if row and row[0] is not None else 0.0
+        except SQLAlchemyError as err:
+            logger.warning("Wallet SQL balance lookup failed (%s); trying HTTP fallback.", type(err).__name__)
+
+    if authorization:
+        notifications_port = (os.environ.get("NOTIFICATIONS_PORT") or "8002").strip() or "8002"
+        url = f"http://127.0.0.1:{notifications_port}/api/wallet/balance"
+        try:
+            resp = httpx2.get(url, headers={"Authorization": authorization}, timeout=3.0)
+            if resp.status_code == 200:
+                payload = resp.json()
+                return float((payload or {}).get("balance") or 0.0)
+        except Exception as err:
+            logger.warning("Wallet HTTP balance lookup failed (%s).", type(err).__name__)
+
+    try:
+        sb_settings = get_supabase_settings()
+        rest_url = f"{sb_settings.rest_url('wallets')}?select=balance&user_id=eq.{urllib.parse.quote(user_id, safe='')}&limit=1"
+        resp = httpx2.get(rest_url, headers=sb_settings.auth_headers(), timeout=3.0)
+        if resp.status_code == 200:
+            rows = resp.json()
+            if isinstance(rows, list):
+                if not rows:
+                    return 0.0
+                return float((rows[0] or {}).get("balance") or 0.0)
+    except SupabaseConfigurationError:
+        pass
+    except Exception as err:
+        logger.warning("Wallet Supabase REST lookup failed (%s).", type(err).__name__)
+
+    raise DeploymentStoreUnavailableError("Wallet balance could not be verified right now. Please try again.")
+
+
 def get_gpu_deployment_service(
+    request: Request,
     repo: SupabaseDeploymentRepository = Depends(get_deployment_repository),
     ssh_repo: SupabaseSSHKeyRepository = Depends(get_ssh_key_repository),
 ) -> GpuDeploymentService:
-    return GpuDeploymentService(repo=repo, ssh_repo=ssh_repo)
+    auth_header = request.headers.get("authorization") if request else None
+    return GpuDeploymentService(
+        repo=repo,
+        ssh_repo=ssh_repo,
+        wallet_checker=lambda uid: _check_wallet_balance(uid, authorization=auth_header),
+    )
 
 
 @router.post(
@@ -1892,6 +1950,8 @@ def _gpu_http_error(err: Exception) -> HTTPException:
         return HTTPException(status.HTTP_400_BAD_REQUEST, str(err))
     if isinstance(err, DeploymentStateError):
         return HTTPException(status.HTTP_409_CONFLICT, str(err))
+    if isinstance(err, InsufficientWalletBalanceError):
+        return HTTPException(status.HTTP_402_PAYMENT_REQUIRED, str(err))
     if isinstance(err, ProviderTimeoutError):
         return HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, "The GPU provider did not respond in time.")
     if isinstance(err, ProviderCapacityUnavailableError):
@@ -1908,7 +1968,7 @@ def _gpu_http_error(err: Exception) -> HTTPException:
     return HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "GPU deployment request failed.")
 
 
-_GPU_ERRORS = (DeploymentNotFoundError, DeploymentRequestError, DeploymentStateError, ProviderError,
+_GPU_ERRORS = (DeploymentNotFoundError, DeploymentRequestError, DeploymentStateError, InsufficientWalletBalanceError, ProviderError,
                DeploymentStoreError, SupabaseSSHKeyError, SSHKeyValidationError)
 
 

@@ -31,6 +31,7 @@ import {
   fetchPaymentOrders,
   fetchPaytmPaymentConfig,
   fetchWalletBalance,
+  fetchWalletTransactionHistory,
   type PaymentOrderSummary,
   type PaytmPaymentConfigStatus,
 } from '../data/serviceClients'
@@ -103,6 +104,9 @@ export default function BillingPage() {
   usePageMeta(section.label, section.description)
   const { state, workspace, refresh } = useCustomerWorkspace()
   const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
+  const txHistory = useAsyncResource(fetchWalletTransactionHistory, { cacheKey: 'wallet-transactions' })
+  const refreshWallet = wallet.refresh
+  const refreshTxHistory = txHistory.refresh
   const [filter, setFilter] = useState<Filter>('all')
   const [visible, setVisible] = useState(PAGE_SIZE)
 
@@ -158,7 +162,8 @@ export default function BillingPage() {
           setPaytmError(null)
           setActivePaytmOrderId(null)
           refresh()
-          wallet.refresh()
+          refreshWallet()
+          refreshTxHistory()
         } else if (updated.status === 'failed') {
           setPaytmError(updated.result_message || `Payment ${updated.order_id} failed. No funds were added.`)
           setPaytmNotice(null)
@@ -170,7 +175,7 @@ export default function BillingPage() {
         setPaytmError(err instanceof CustomerApiError ? err.message : 'Could not check payment status.')
       }
     },
-    [refresh, wallet],
+    [refresh, refreshWallet, refreshTxHistory],
   )
 
   const startPaytmCheckout = async (amount: number) => {
@@ -278,6 +283,7 @@ export default function BillingPage() {
       announceNotificationsChanged()
       refresh()
       wallet.refresh()
+      txHistory.refresh()
     } catch (err) {
       setAddError(err instanceof CustomerApiError ? err.message : 'The money could not be added. Please try again.')
     } finally {
@@ -285,7 +291,21 @@ export default function BillingPage() {
     }
   }
 
-  const entries = useMemo(() => (workspace ? selectLedger(workspace) : []), [workspace])
+  const hasLedgerSource = Boolean(workspace) || txHistory.state.status === 'ready'
+  const mergedTransactions = useMemo(() => {
+    const byId = new Map<string, NonNullable<typeof workspace>['wallet_transactions'][number]>()
+    for (const row of workspace?.wallet_transactions ?? []) {
+      if (row?.id) byId.set(row.id, row)
+    }
+    for (const row of txHistory.state.data ?? []) {
+      if (row?.id) byId.set(row.id, row)
+    }
+    return [...byId.values()]
+  }, [workspace?.wallet_transactions, txHistory.state.data])
+  const entries = useMemo(
+    () => (hasLedgerSource ? selectLedger({ wallet_transactions: mergedTransactions } as NonNullable<typeof workspace>) : []),
+    [hasLedgerSource, mergedTransactions],
+  )
   const totals = useMemo(() => selectLedgerTotals(entries), [entries])
   const primary = totals[0] ?? null
   const otherCurrencies = totals.length > 1 ? totals.slice(1).map((t) => t.currency).join(', ') : null
@@ -298,6 +318,7 @@ export default function BillingPage() {
   const refreshAll = () => {
     refresh()
     wallet.refresh()
+    txHistory.refresh()
     void loadGatewayState()
   }
 
@@ -349,10 +370,10 @@ export default function BillingPage() {
   ]
 
   const historyBody = () => {
-    if (state.status === 'error' && !workspace) {
-      return <ErrorState error={state.error} onRetry={refresh} onSignIn={() => void signOutToLogin()} what="your transaction history" />
+    if (state.status === 'error' && !workspace && txHistory.state.status !== 'ready') {
+      return <ErrorState error={state.error} onRetry={refreshAll} onSignIn={() => void signOutToLogin()} what="your transaction history" />
     }
-    if (!workspace) {
+    if (!hasLedgerSource) {
       return <div className="cx-card__pad"><LoadingBlock lines={5} label="Loading transactions" /></div>
     }
     return (
@@ -460,7 +481,7 @@ export default function BillingPage() {
         </Card>
         <Card as="div">
           <div role="listitem">
-            {!workspace ? (
+            {!hasLedgerSource ? (
               <Skeleton height={64} />
             ) : (
               <Stat
@@ -473,7 +494,7 @@ export default function BillingPage() {
         </Card>
         <Card as="div">
           <div role="listitem">
-            {!workspace ? (
+            {!hasLedgerSource ? (
               <Skeleton height={64} />
             ) : (
               <Stat
@@ -486,7 +507,7 @@ export default function BillingPage() {
         </Card>
         <Card as="div">
           <div role="listitem">
-            {!workspace ? (
+            {!hasLedgerSource ? (
               <Skeleton height={64} />
             ) : (
               <Stat
