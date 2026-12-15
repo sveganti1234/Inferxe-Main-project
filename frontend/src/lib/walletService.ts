@@ -29,7 +29,8 @@ export function clearLegacyLocalWalletBalance(): void {
     const stale: string[] = []
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i)
-      if (key === LEGACY_WALLET_BALANCE_KEY || (key?.startsWith(`${LEGACY_WALLET_BALANCE_KEY}_`) ?? false)) {
+      if (!key) continue
+      if (key === LEGACY_WALLET_BALANCE_KEY || key.startsWith(`${LEGACY_WALLET_BALANCE_KEY}_`)) {
         stale.push(key)
       }
     }
