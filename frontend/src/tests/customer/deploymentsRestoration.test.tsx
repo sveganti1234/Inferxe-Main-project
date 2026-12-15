@@ -1,8 +1,11 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import DeploymentsPage from '../../features/customer/pages/DeploymentsPage'
+import WishlistPage from '../../features/customer/pages/WishlistPage'
+import { WorkspaceProvider } from '../../features/customer/data/WorkspaceContext'
+import type { CustomerWorkspace } from '../../features/customer/data/types'
 import { clearResourceCache } from '../../features/customer/data/resourceCache'
 import type { GpuDeployment, GpuDeploymentEvent, GpuOffering, GpuProviderStatus } from '../../features/customer/data/serviceClients'
 import { formatDate, formatDeploymentTimestamp, formatTime } from '../../features/customer/data/selectors'
@@ -84,6 +87,9 @@ let providersResponse: GpuProviderStatus[] = [
   { provider_id: 'runpod', display_name: 'RunPod Cloud', status: 'disabled', enabled: false, configured: false, is_mock: false, message: 'Provider is disabled.' },
 ]
 let createResponse: { status: number; body: unknown } = { status: 201, body: DEPLOYMENTS[1] }
+let walletAvailableInr = 25000
+let quoteHandler: ((req: Record<string, unknown>) => Response) | null = null
+let createHandler: ((req: Record<string, unknown>) => Promise<Response> | Response) | null = null
 let terminateHandler: ((id: string) => Promise<Response> | Response) | null = null
 let eventsResponse: { events: GpuDeploymentEvent[]; has_more: boolean } = { events: [], has_more: false }
 
@@ -106,6 +112,9 @@ beforeEach(() => {
   deploymentsResponse = DEPLOYMENTS
   offeringsResponse = OFFERINGS
   createResponse = { status: 201, body: DEPLOYMENTS[1] }
+  walletAvailableInr = 25000
+  quoteHandler = null
+  createHandler = null
   terminateHandler = null
   eventsResponse = { events: [], has_more: false }
   vi.stubGlobal(
@@ -113,12 +122,61 @@ beforeEach(() => {
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const method = init?.method ?? 'GET'
-      calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null })
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : null
+      calls.push({ method, url, body: parsedBody })
       if (url.endsWith('/api/v1/gpu/offerings')) return json(200, { success: true, offerings: offeringsResponse })
       if (url.endsWith('/api/v1/gpu/providers')) return json(200, { success: true, providers: providersResponse })
       if (url.endsWith('/api/v1/ssh-keys')) return json(200, { success: true, keys: SSH_KEYS })
+      if (url.endsWith('/api/v1/gpu/deployments/quote') && method === 'POST') {
+        const req = (parsedBody ?? {}) as Record<string, unknown>
+        if (quoteHandler) return quoteHandler(req)
+        const matching = offeringsResponse.find(
+          (o) =>
+            o.gpu_id === req.gpu_id &&
+            (!req.provider_id || o.provider_id === req.provider_id) &&
+            (!req.region || o.region === req.region),
+        ) ?? offeringsResponse[0]
+        const rate = Number(matching?.hourly_price_inr ?? 41)
+        const hours = Number(req.duration_hours ?? 24)
+        const base = Number((rate * hours).toFixed(2))
+        const couponCode = typeof req.coupon_code === 'string' ? req.coupon_code.trim().toUpperCase() : ''
+        if (couponCode && couponCode !== 'INFERXE10' && couponCode !== 'FRIEND15') {
+          return json(400, { detail: `Invalid or expired coupon code '${couponCode}'.` })
+        }
+        const discount = couponCode === 'INFERXE10' ? Number((base * 0.1).toFixed(2)) : couponCode === 'FRIEND15' ? Number((base * 0.15).toFixed(2)) : 0
+        const taxable = Number(Math.max(0, base - discount).toFixed(2))
+        const tax = Number((taxable * 0.18).toFixed(2))
+        const total = Number((taxable + tax).toFixed(2))
+        return json(200, {
+          success: true,
+          offer_id: String(req.offer_id || `${matching?.provider_id}:${matching?.gpu_id}:${matching?.region}:on_demand`),
+          gpu_id: String(matching?.gpu_id || req.gpu_id || 'l4'),
+          gpu_model: String(matching?.name || 'NVIDIA L4 Tensor Core'),
+          provider_id: String(matching?.provider_id || 'mock'),
+          provider_name: 'Inferxe Mock Provider',
+          region: String(matching?.region || 'in-south-1'),
+          pricing_type: 'on_demand',
+          hourly_rate_inr: rate,
+          currency: 'INR',
+          duration_hours: hours,
+          base_cost_inr: base,
+          discount_inr: discount,
+          coupon: couponCode ? { code: couponCode, discount_type: 'percent', discount_value: couponCode === 'INFERXE10' ? 10 : 15, description: '10% promotional compute discount' } : null,
+          taxable_inr: taxable,
+          tax_rate: 0.18,
+          tax_inr: tax,
+          total_inr: total,
+          wallet_balance_inr: walletAvailableInr,
+          available_balance_inr: walletAvailableInr,
+          held_amount_inr: 0,
+          sufficient_balance: walletAvailableInr >= total,
+        })
+      }
       if (url.endsWith('/api/v1/gpu/deployments') && method === 'GET') return json(200, { success: true, deployments: deploymentsResponse })
-      if (url.endsWith('/api/v1/gpu/deployments') && method === 'POST') return json(createResponse.status, createResponse.body)
+      if (url.endsWith('/api/v1/gpu/deployments') && method === 'POST') {
+        if (createHandler) return await createHandler((parsedBody ?? {}) as Record<string, unknown>)
+        return json(createResponse.status, createResponse.body)
+      }
       const evMatch = url.match(/\/api\/v1\/gpu\/deployments\/([^/?]+)\/events/)
       if (evMatch && method === 'GET') {
         return json(200, {
@@ -269,10 +327,10 @@ describe('Customer Deployments (GPU provider API)', () => {
     ])
 
     await click(document.querySelector('.cx-check input[type="checkbox"]'))
-    await click(buttonByText('Deploy Endpoint'))
+    await click(buttonByText('Confirm & Deploy'))
 
     const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))!
-    expect(post.body).toMatchObject({ gpu_id: 'l40s', provider_id: 'mock', ssh_key_ids: ['key-1'] })
+    expect(post.body).toMatchObject({ gpu_id: 'l40s', provider_id: 'mock', duration_hours: 24, ssh_key_ids: ['key-1'] })
     expect((post.body as Record<string, unknown>).idempotency_key).toEqual(expect.any(String))
     expect(post.body).not.toHaveProperty('hourly_rate')
     expect(document.body.textContent).toContain('launched')
@@ -286,7 +344,7 @@ describe('Customer Deployments (GPU provider API)', () => {
     expect(gpuInput?.value).toBe('NVIDIA H200')
     expect(document.body.textContent).toContain('NVIDIA H200 is not available right now.')
     expect(document.body.textContent).not.toContain('NVIDIA L4 Tensor Core')
-    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(true)
+    expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(true)
   })
 
   it('allows selecting GPUs when opened via New Deployment after closing a marketplace-selected popup', async () => {
@@ -302,7 +360,7 @@ describe('Customer Deployments (GPU provider API)', () => {
   it('shows the provider failure message and keeps the dialog open', async () => {
     createResponse = { status: 502, body: { detail: { message: 'The GPU provider returned an error.', deployment: DEPLOYMENTS[2] } } }
     await renderDeployments('/dashboard/app/deployments?action=new')
-    await click(buttonByText('Deploy Endpoint'))
+    await click(buttonByText('Confirm & Deploy'))
     expect(document.body.textContent).toContain('The GPU provider returned an error.')
     expect(document.body.textContent).toContain('Deploy New Model Endpoint')
   })
@@ -314,11 +372,11 @@ describe('Customer Deployments (GPU provider API)', () => {
         .map((c) => (c.body as Record<string, unknown>).idempotency_key)
     createResponse = { status: 504, body: { detail: 'The GPU provider did not respond in time.' } }
     await renderDeployments('/dashboard/app/deployments?action=new')
-    await click(buttonByText('Deploy Endpoint'))
-    await click(buttonByText('Deploy Endpoint'))
+    await click(buttonByText('Confirm & Deploy'))
+    await click(buttonByText('Confirm & Deploy'))
     createResponse = { status: 409, body: { detail: 'The requested GPU is not available right now.' } }
-    await click(buttonByText('Deploy Endpoint'))
-    await click(buttonByText('Deploy Endpoint'))
+    await click(buttonByText('Confirm & Deploy'))
+    await click(buttonByText('Confirm & Deploy'))
     const [first, retry, refused, afterRefusal] = keys()
     expect(retry).toBe(first)
     expect(refused).toBe(first)
@@ -328,7 +386,7 @@ describe('Customer Deployments (GPU provider API)', () => {
   it('reports a retried launch that returns a failed record as an error', async () => {
     createResponse = { status: 201, body: { ...DEPLOYMENTS[2], status: 'failed' } }
     await renderDeployments('/dashboard/app/deployments?action=new')
-    await click(buttonByText('Deploy Endpoint'))
+    await click(buttonByText('Confirm & Deploy'))
     expect(document.body.textContent).toContain('could not be launched')
     expect(document.body.textContent).toContain('Deploy New Model Endpoint')
   })
@@ -371,24 +429,24 @@ describe('Customer Deployments (GPU provider API)', () => {
     expect(document.body.textContent).toContain('rtx-4090')
     expect(document.body.textContent).toContain('mock · in-west-1')
     expect(document.body.textContent).toContain('₹32/hr')
-    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(false)
+    expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(false)
 
-    await click(buttonByText('Deploy Endpoint'))
+    await click(buttonByText('Confirm & Deploy'))
     const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))!
     expect(post.body).toMatchObject({ gpu_id: 'rtx-4090', provider_id: 'mock', region: 'in-west-1' })
   })
 
   it('unlocks GPU chooser from unavailable state when user clicks Choose another available GPU and refreshes stale 409 offers', async () => {
     await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20H200')
-    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(true)
+    expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(true)
     await click(buttonByText('Choose another available GPU'))
     const select = document.querySelector<HTMLSelectElement>('select#cx-deploy-gpu')
     expect(select).toBeTruthy()
-    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(false)
+    expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(false)
 
     createResponse = { status: 409, body: { detail: 'Offer just sold out.' } }
     const offeringsBefore = calls.filter((c) => c.url.endsWith('/api/v1/gpu/offerings')).length
-    await click(buttonByText('Deploy Endpoint'))
+    await click(buttonByText('Confirm & Deploy'))
     expect(document.body.textContent).toContain('Offer just sold out.')
     const offeringsAfter = calls.filter((c) => c.url.endsWith('/api/v1/gpu/offerings')).length
     expect(offeringsAfter).toBeGreaterThan(offeringsBefore)
@@ -500,7 +558,7 @@ describe('Customer Deployments (GPU provider API)', () => {
     ]
     await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20A30%20Tensor%20Core%2024GB&provider=prov_azure&region=India%20(Noida)&vram_gb=24')
     expect(document.body.textContent).toContain("Provider 'prov_azure' has no active backend adapter/integration")
-    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(true)
+    expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(true)
 
     act(() => root!.unmount())
     root = null
@@ -509,19 +567,138 @@ describe('Customer Deployments (GPU provider API)', () => {
 
     await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20A100%2040GB&provider=prov_lambda&region=US%20East%20(Virginia)&vram_gb=40')
     expect(document.body.textContent).toContain("Provider 'prov_lambda' has no active backend adapter/integration")
-    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(true)
+    expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(true)
   })
 
   it('revalidates live offering availability before calling POST create', async () => {
     await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L40S&provider=mock&region=in-south-1')
-    expect((buttonByText('Deploy Endpoint') as HTMLButtonElement | null)?.disabled).toBe(false)
+    expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(false)
 
     // Offer disappears between modal open and submit
     offeringsResponse = [
       { ...OFFERINGS[1], is_available: false, available_quantity: 0 },
     ]
-    await click(buttonByText('Deploy Endpoint'))
+    await click(buttonByText('Confirm & Deploy'))
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))).toBe(false)
     expect(document.body.textContent).toContain('is no longer available')
+  })
+
+  it('supports duration selection, promotional coupon application/removal, and authoritative quote breakdown', async () => {
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L4&provider=mock&region=in-south-1')
+    expect(document.body.textContent).toContain('24 Hours')
+    await click(buttonByText('72 Hours'))
+    await setValue(document.querySelector('input#cx-deploy-coupon') as HTMLInputElement, 'INFERXE10')
+    await click(buttonByText('Apply'))
+    expect(document.body.textContent).toContain('INFERXE10 applied')
+    expect(document.body.textContent).toContain('GST (18%)')
+    await click(buttonByText('Confirm & Deploy'))
+    const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))!
+    expect(post.body).toMatchObject({ gpu_id: 'l4', duration_hours: 72, coupon_code: 'INFERXE10' })
+  })
+
+  it('blocks Confirm & Deploy when wallet balance is insufficient and shows shortfall link to Billing & Wallet', async () => {
+    walletAvailableInr = 200
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L40S&provider=mock&region=in-south-1')
+    expect(document.body.textContent).toContain('Insufficient wallet balance')
+    expect(document.body.textContent).toContain('Add Money in Billing & Wallet')
+    expect(document.querySelector('a[href="/dashboard/app/billing"]')).toBeTruthy()
+    expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(true)
+  })
+
+  it('prevents duplicate POST /api/v1/gpu/deployments on double-click and supports invalid coupon removal + custom duration', async () => {
+    await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L4&provider=mock&region=in-south-1')
+    await click(buttonByText('Custom'))
+    await setValue(document.querySelector('input#cx-deploy-custom-duration') as HTMLInputElement, '10')
+    await flush()
+    expect(document.body.textContent).toContain('10 Hours')
+
+    await setValue(document.querySelector('input#cx-deploy-coupon') as HTMLInputElement, 'EXPIRED99')
+    await click(buttonByText('Apply'))
+    expect(document.body.textContent).toContain("Invalid or expired coupon code 'EXPIRED99'")
+    await setValue(document.querySelector('input#cx-deploy-coupon') as HTMLInputElement, '')
+    await click(buttonByText('4 Hours'))
+    await flush()
+
+    let resolveCreate: ((res: Response) => void) | null = null
+    createHandler = () =>
+      new Promise<Response>((resolve) => {
+        resolveCreate = resolve
+      })
+
+    await act(async () => {
+      buttonByText('Confirm & Deploy')?.click()
+      buttonByText('Confirm & Deploy')?.click()
+    })
+    await flush(3)
+    expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments')).length).toBe(1)
+
+    await act(async () => {
+      resolveCreate!(json(201, DEPLOYMENTS[1]))
+    })
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('forwards exact offer_id, gpu_id, provider, region, vram_gb, and listing_id from Wishlist Select & Deploy', async () => {
+    function LocationProbe() {
+      const loc = useLocation()
+      return <div data-testid="dest-search">{`${loc.pathname}${loc.search}`}</div>
+    }
+    const workspace: CustomerWorkspace = {
+      customer: { id: 'cust-1', name: 'Manya', email: 'manya@inferxe.com', status: 'active' },
+      profile: { id: 'prof-1', customer_id: 'cust-1', user_id: 'usr-1', full_name: 'Manya', email: 'manya@inferxe.com', avatar_url: null, is_active: true, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' },
+      organizations: [{ id: 'org-1', name: 'WS', slug: 'ws', status: 'active', billing_email: 'manya@inferxe.com', created_at: '2026-01-01T00:00:00Z' }],
+      wallet_accounts: [{ id: 'w-1', balance: 25000, currency: 'INR' }],
+      deployments: [],
+      instances: [],
+      user_access_policies: [],
+      gpu_providers: [{ id: 'mock', name: 'Inferxe Mock', slug: 'mock', status: 'active' } as never],
+      saved_gpu_listings: [{ id: 'save-1', listing_id: 'listing-l40s', customer_id: 'cust-1', created_at: '2026-01-01T00:00:00Z' } as never],
+      gpu_listings: [
+        {
+          id: 'listing-l40s',
+          provider_id: 'mock',
+          gpu_id: 'l40s',
+          offer_id: 'mock:l40s:in-south-1:on_demand',
+          name: 'NVIDIA L40S Tensor Core',
+          gpu_model: 'NVIDIA L40S Tensor Core',
+          vram: '48 GB',
+          region: 'in-south-1',
+          hourly_price: 118,
+          currency: 'INR',
+          quantity: 12,
+          status: 'Available',
+        } as never,
+      ],
+    }
+
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    await act(async () => {
+      root = createRoot(host)
+      root.render(
+        <MemoryRouter initialEntries={['/dashboard/app/wishlist']}>
+          <WorkspaceProvider loader={async () => workspace}>
+            <Routes>
+              <Route path="/dashboard/app/wishlist" element={<WishlistPage />} />
+              <Route path="/dashboard/app/deployments" element={<LocationProbe />} />
+            </Routes>
+          </WorkspaceProvider>
+        </MemoryRouter>,
+      )
+    })
+    await flush()
+
+    await click(buttonByText('Select & Deploy'))
+    const dest = document.querySelector('[data-testid="dest-search"]')?.textContent ?? ''
+    expect(dest).toContain('/dashboard/app/deployments?')
+    const params = new URLSearchParams(dest.split('?')[1] ?? '')
+    expect(params.get('gpu')).toBe('NVIDIA L40S Tensor Core')
+    expect(params.get('offer_id')).toBe('mock:l40s:in-south-1:on_demand')
+    expect(params.get('gpu_id')).toBe('l40s')
+    expect(params.get('provider')).toBe('mock')
+    expect(params.get('region')).toBe('in-south-1')
+    expect(params.get('vram_gb')).toBe('48')
+    expect(params.get('listing_id')).toBe('listing-l40s')
   })
 })

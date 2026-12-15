@@ -2,6 +2,8 @@
  * GET /api/customer/workspace — the primary, read-only data source for the customer dashboard.
  * The backend scopes every collection to the authenticated Cognito identity.
  */
+import * as authStore from '../../../lib/authStore'
+import { ADMIN_COOKIE_SESSION } from '../../../lib/sessionAuth'
 import { CustomerApiError, customerRequest, defaultMessage } from './http'
 import { WORKSPACE_COLLECTIONS, type CustomerWorkspace, type WorkspaceProfile } from './types'
 
@@ -47,6 +49,25 @@ export function normaliseWorkspace(envelope: unknown): CustomerWorkspace {
 }
 
 export async function fetchCustomerWorkspace(signal?: AbortSignal): Promise<CustomerWorkspace> {
-  const envelope = await customerRequest<unknown>('/api/customer/workspace', { signal })
-  return normaliseWorkspace(envelope)
+  try {
+    const envelope = await customerRequest<unknown>('/api/customer/workspace', { signal })
+    return normaliseWorkspace(envelope)
+  } catch (err) {
+    if (
+      err instanceof CustomerApiError &&
+      err.status === 403 &&
+      /not been synchronized/i.test(err.message) &&
+      Object.prototype.hasOwnProperty.call(authStore, 'syncCustomerProfile') &&
+      typeof authStore.syncCustomerProfile === 'function'
+    ) {
+      const session = await authStore.ensureFreshSession()
+      const token = session?.token?.trim()
+      if (token && token !== ADMIN_COOKIE_SESSION) {
+        await authStore.syncCustomerProfile(token)
+        const retried = await customerRequest<unknown>('/api/customer/workspace', { signal })
+        return normaliseWorkspace(retried)
+      }
+    }
+    throw err
+  }
 }

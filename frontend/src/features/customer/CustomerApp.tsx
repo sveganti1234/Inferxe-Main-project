@@ -30,7 +30,6 @@ const StoragePage = lazy(() => import('./pages/StoragePage'))
 const SshKeysPage = lazy(() => import('./pages/SshKeysPage'))
 const OrdersPage = lazy(() => import('./pages/OrdersPage'))
 const CheckoutPage = lazy(() => import('./pages/CheckoutPage'))
-const RewardsPage = lazy(() => import('./pages/RewardsPage'))
 const HelpPage = lazy(() => import('./pages/HelpPage'))
 const SectionPreview = lazy(() => import('./pages/SectionPreview'))
 import type { SectionId } from './navigation'
@@ -52,7 +51,7 @@ const IMPLEMENTED: Partial<Record<SectionId, () => ReactElement>> = {
   'ssh-keys': () => <SshKeysPage />,
   orders: () => <OrdersPage />,
   checkout: () => <CheckoutPage />,
-  rewards: () => <RewardsPage />,
+  rewards: () => <Navigate to={`${CONSOLE_BASE}/billing#rewards-discounts`} replace />,
   profile: () => <Navigate to={`${CONSOLE_BASE}/settings?section=account`} replace />,
   help: () => <HelpPage />,
 }

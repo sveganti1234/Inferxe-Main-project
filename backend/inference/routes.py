@@ -86,6 +86,8 @@ from inference.schemas import (
     GpuDeploymentCreateRequest,
     GpuDeploymentEventResponse,
     GpuDeploymentEventsResponse,
+    GpuDeploymentQuoteRequest,
+    GpuDeploymentQuoteResponse,
     GpuDeploymentResponse,
     InferenceRequest,
     InferenceResponse,
@@ -1980,6 +1982,8 @@ def usage_summary(
 
 def _gpu_http_error(err: Exception) -> HTTPException:
     """Map service, provider and store errors to HTTP. Provider messages are not echoed (they can carry upstream text)."""
+    if isinstance(err, wallet_billing.BillingError):
+        return HTTPException(err.status_code, err.message)
     if isinstance(err, DeploymentNotFoundError):
         return HTTPException(status.HTTP_404_NOT_FOUND, "Deployment not found.")
     if isinstance(err, (DeploymentRequestError, SupabaseSSHKeyValidationError, SSHKeyValidationError)):
@@ -2002,8 +2006,8 @@ def _gpu_http_error(err: Exception) -> HTTPException:
     return HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "GPU deployment request failed.")
 
 
-_GPU_ERRORS = (DeploymentNotFoundError, DeploymentRequestError, DeploymentStateError, ProviderError,
-               DeploymentStoreError, SupabaseSSHKeyError, SSHKeyValidationError)
+_GPU_ERRORS = (wallet_billing.BillingError, DeploymentNotFoundError, DeploymentRequestError, DeploymentStateError,
+               ProviderError, DeploymentStoreError, SupabaseSSHKeyError, SSHKeyValidationError)
 
 
 @router.get("/gpu/offerings", summary="GPU offerings from enabled providers",
@@ -2044,6 +2048,29 @@ def check_gpu_providers_health(service: GpuDeploymentService = Depends(get_gpu_d
     return {"success": True, "count": len(results), "providers": results}
 
 
+@router.post("/gpu/deployments/quote", response_model=GpuDeploymentQuoteResponse,
+             summary="Quote GPU deployment cost, coupon discount, GST and wallet balance")
+def quote_gpu_deployment(
+    req: GpuDeploymentQuoteRequest,
+    user_id: str = Depends(require_cognito_user),
+    service: GpuDeploymentService = Depends(get_gpu_deployment_service),
+):
+    try:
+        quote = service.quote(
+            user_id=user_id,
+            gpu_id=req.gpu_id,
+            offer_id=req.offer_id,
+            provider_id=req.provider_id,
+            region=req.region,
+            pricing_type=req.pricing_type,
+            duration_hours=req.duration_hours,
+            coupon_code=req.coupon_code,
+        )
+    except _GPU_ERRORS as err:
+        raise _gpu_http_error(err)
+    return GpuDeploymentQuoteResponse(**quote)
+
+
 @router.post("/gpu/deployments", response_model=GpuDeploymentResponse, status_code=status.HTTP_201_CREATED,
              summary="Launch a GPU instance")
 def create_gpu_deployment(
@@ -2054,7 +2081,9 @@ def create_gpu_deployment(
     try:
         row = service.create(user_id=user_id, name=req.name, model_name=req.model_name, gpu_id=req.gpu_id,
                              provider_id=req.provider_id, region=req.region, ssh_key_ids=req.ssh_key_ids,
-                             idempotency_key=req.idempotency_key, source_portal=req.source_portal)
+                             idempotency_key=req.idempotency_key, source_portal=req.source_portal,
+                             offer_id=req.offer_id, pricing_type=req.pricing_type,
+                             duration_hours=req.duration_hours, coupon_code=req.coupon_code)
     except DeploymentProvisioningError as err:
         http = _gpu_http_error(err.cause)
         # The failed deployment is kept so the customer can see it; return it with the error.

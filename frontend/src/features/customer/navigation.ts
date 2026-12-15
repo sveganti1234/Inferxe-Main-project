@@ -240,9 +240,9 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     icon: Wallet,
     group: 'Orders & Billing',
     availability: 'live',
-    description: 'Wallet balance and transaction history.',
-    availabilityNote: 'Real balance and transactions. Adding funds is not available yet.',
-    capabilities: ['Wallet balance', 'Transaction ledger'],
+    description: 'Wallet balance, transaction history, referral rewards, creator trials and coupon codes.',
+    availabilityNote: 'Real balance and transactions, plus referral discounts and promotional coupon codes.',
+    capabilities: ['Wallet balance', 'Transaction ledger', 'Referral discounts & creator trial codes', 'Promotional coupon codes'],
   },
   {
     id: 'checkout',
@@ -250,6 +250,8 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     path: 'checkout',
     icon: CreditCard,
     group: 'Orders & Billing',
+    // GPU duration, coupon, and wallet payment are integrated directly into the GPU deployment flow.
+    hideInNav: true,
     availability: 'live',
     description: 'Simulated payment processing with demo coupon discounts.',
     availabilityNote: 'Simulated payment processing with demo coupon discounts and sovereign GPU capacity reservation.',
@@ -266,6 +268,8 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     path: 'rewards',
     icon: Gift,
     group: 'Orders & Billing',
+    // Embedded inside Billing & Wallet (/dashboard/app/billing#rewards-discounts); hidden from sidebar while keeping legacy redirects working.
+    hideInNav: true,
     availability: 'live',
     description: 'Referral discounts, coupon codes and creator trial codes.',
     availabilityNote: 'Referral tracking, promotional discount coupons, and 1-hour creator trials.',

@@ -328,13 +328,67 @@ class PricingEstimateRequest(BaseModel):
 
 
 
+class GpuDeploymentQuoteRequest(BaseModel):
+    """Server-authoritative pricing, coupon, GST and wallet balance quote for a GPU deployment."""
+    gpu_id: str = Field(..., min_length=1, max_length=64, description="GPU id from GET /api/v1/gpu/offerings")
+    offer_id: Optional[str] = Field(default=None, max_length=160)
+    provider_id: Optional[str] = Field(default=None, max_length=64)
+    region: Optional[str] = Field(default=None, max_length=64)
+    pricing_type: Optional[Literal["on_demand", "spot"]] = None
+    duration_hours: int = Field(default=24, ge=1, le=168, description="Requested reservation duration in integer hours (1..168)")
+    coupon_code: Optional[str] = Field(default=None, max_length=40)
+
+    @field_validator("gpu_id")
+    @classmethod
+    def strip_quote_gpu_id(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("must not be blank")
+        return v.strip()
+
+
+class AppliedCouponSummary(BaseModel):
+    code: str
+    discount_type: str
+    discount_value: float
+    description: Optional[str] = None
+
+
+class GpuDeploymentQuoteResponse(BaseModel):
+    success: bool = True
+    offer_id: str
+    gpu_id: str
+    gpu_model: str
+    provider_id: str
+    provider_name: Optional[str] = None
+    region: str
+    pricing_type: str
+    hourly_rate_inr: float
+    currency: str = "INR"
+    duration_hours: int
+    base_cost_inr: float
+    discount_inr: float
+    coupon: Optional[AppliedCouponSummary] = None
+    taxable_inr: float
+    tax_rate: float = 0.18
+    tax_inr: float
+    total_inr: float
+    wallet_balance_inr: Optional[float] = None
+    available_balance_inr: Optional[float] = None
+    held_amount_inr: Optional[float] = None
+    sufficient_balance: Optional[bool] = None
+
+
 class GpuDeploymentCreateRequest(BaseModel):
     """Launch a GPU instance. Price and provider details are decided by the server, never the client."""
     name: str = Field(..., min_length=1, max_length=100)
     model_name: str = Field(..., min_length=1, max_length=255, description="Model to serve on the instance")
     gpu_id: str = Field(..., min_length=1, max_length=64, description="GPU id from GET /api/v1/gpu/offerings")
+    offer_id: Optional[str] = Field(default=None, max_length=160)
     provider_id: Optional[str] = Field(default=None, max_length=64, description="Omit to pick the cheapest enabled provider")
     region: Optional[str] = Field(default=None, max_length=64)
+    pricing_type: Optional[Literal["on_demand", "spot"]] = None
+    duration_hours: Optional[int] = Field(default=None, ge=1, le=168, description="Prepaid reservation duration in hours (1..168)")
+    coupon_code: Optional[str] = Field(default=None, max_length=40)
     ssh_key_ids: List[uuid.UUID] = Field(default_factory=list, max_length=10, description="IDs of the customer's registered SSH keys")
     idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=128,
                                            description="Retries with the same key return the same deployment")
@@ -379,6 +433,13 @@ class GpuDeploymentResponse(BaseModel):
     last_status_sync_at: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    duration_hours: Optional[int] = None
+    reserved_until: Optional[str] = None
+    wallet_reservation_id: Optional[str] = None
+    order_id: Optional[str] = None
+    coupon_code: Optional[str] = None
+    billing_mode: Optional[str] = None
+    quote_summary: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_row(cls, row: Dict[str, Any]) -> "GpuDeploymentResponse":
@@ -397,6 +458,9 @@ class GpuDeploymentResponse(BaseModel):
             ssh = GpuDeploymentSsh(host=row["ssh_host"], port=row["ssh_port"], username=user,
                                    command=f"ssh -p {row['ssh_port']} {target}")
         text = lambda k: str(row[k]) if row.get(k) is not None else None  # noqa: E731
+        raw_dur = row.get("duration_hours") if row.get("duration_hours") is not None else meta.get("duration_hours")
+        duration_hours = int(raw_dur) if raw_dur is not None else None
+        quote_meta = meta.get("quote") if isinstance(meta.get("quote"), dict) else None
         return cls(
             id=str(row["id"]), name=row["name"], model_name=row["model_name"], gpu_id=meta.get("gpu_id"),
             gpu_model=row["gpu_model"], provider_id=row.get("provider_id"),
@@ -406,6 +470,13 @@ class GpuDeploymentResponse(BaseModel):
             ssh_key_ids=[k["id"] for k in meta.get("ssh_keys", [])], error_message=row.get("error_message"),
             started_at=text("started_at"), stopped_at=text("stopped_at"),
             last_status_sync_at=text("last_status_sync_at"), created_at=text("created_at"), updated_at=text("updated_at"),
+            duration_hours=duration_hours,
+            reserved_until=text("reserved_until") or meta.get("reserved_until"),
+            wallet_reservation_id=text("wallet_reservation_id") or meta.get("wallet_reservation_id"),
+            order_id=text("order_id") or meta.get("order_id"),
+            coupon_code=row.get("coupon_code") or meta.get("coupon_code"),
+            billing_mode=row.get("billing_mode") or meta.get("billing_mode"),
+            quote_summary=quote_meta,
         )
 
 
