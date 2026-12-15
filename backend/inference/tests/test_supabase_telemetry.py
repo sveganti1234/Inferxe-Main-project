@@ -360,6 +360,8 @@ class TestSupabaseTelemetryRepository(unittest.TestCase):
             {"user_id": "u1", "model_name": ""},
             {"user_id": "u1", "model_name": "m", "provider_name": " "},
             {"user_id": "u1", "model_name": "m", "status": "bogus"},
+            # Not in the inference_requests status CHECK; the database would reject it (timeouts are recorded as failed).
+            {"user_id": "u1", "model_name": "m", "status": "timeout"},
             {"user_id": "u1", "model_name": "m", "input_tokens": -1},
             {"user_id": "u1", "model_name": "m", "output_tokens": True},
             {"user_id": "u1", "model_name": "m", "latency_ms": -5},
@@ -961,7 +963,7 @@ class TestSupabaseTelemetryFastAPIIntegration(unittest.TestCase):
             (
                 APITimeoutError(request=mock_http_req),
                 504,
-                "timeout",
+                "failed",  # DB CHECK has no "timeout" status
                 "Upstream request timed out.",
             ),
             (

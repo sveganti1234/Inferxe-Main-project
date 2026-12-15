@@ -202,7 +202,8 @@ def test_invalid_commission_entry_falls_back(monkeypatch, bad):
 
 def test_unpriced_model_costs_zero():
     bill = price_usage("nvidia/nemotron-3.5-bolt-e4b", 1000, 1000)
-    assert bill == {"currency": "INR", "priced": False, "provider_cost": 0.0, "commission": 0.0, "customer_cost": 0.0}
+    assert bill == {"currency": "INR", "priced": False, "provider_cost": 0.0, "commission": 0.0, "customer_cost": 0.0,
+                    "input_cost": 0.0, "output_cost": 0.0, "usd_inr_rate": None}  # no USD conversion for an unpriced model
 
 
 def test_free_model_costs_zero():
@@ -277,7 +278,7 @@ _REQ = httpx.Request("POST", "https://upstream.test/v1/chat/completions")
     "error, status_code, telemetry_status",
     [
         (RateLimitError("slow down", response=httpx.Response(429, request=_REQ), body=None), 429, "failed"),
-        (APITimeoutError(request=_REQ), 504, "timeout"),
+        (APITimeoutError(request=_REQ), 504, "failed"),  # DB CHECK has no "timeout" status
         (AuthenticationError("bad key", response=httpx.Response(401, request=_REQ), body=None), 502, "failed"),
         (httpx.ConnectError("down", request=_REQ), 502, "failed"),
     ],

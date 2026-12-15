@@ -1,6 +1,6 @@
 """
 Status and one-at-a-time application of the pending migrations (005_admin_permissions, 007, 008, 013-018 in both chains,
-019, 020), for the operator who has the
+019, 020, 021, 022, 023, 024, 025, 026, 027, 029, 030, 031, 032, 033, 034, 035, 036; 028 is held for business decisions), for the operator who has the
 approvals. It never reads .env files: the target is MIGRATION_DATABASE_URL, set by hand for the session.
 
   status                       read-only session (refused writes): which migrations are applied, and what each needs
@@ -69,6 +69,73 @@ PENDING = {
         "and table_name = 'inference_requests' and column_name = 'cost'), false)", [], "Anjana and divyateja2219"),
     "020_llm_model_endpoints.sql": ("select to_regclass('public.llm_model_endpoints') is not null", [],
                                     "Anjana and divyateja2219"),
+    # Added 2026-12-11. coalesce: a missing deployments table reads as "not applied" instead of crashing status.
+    "021_deployments_hourly_rate_precision.sql": (
+        "select coalesce((select numeric_scale = 4 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'deployments' and column_name = 'hourly_rate'), false)", [], "Anjana"),
+    # Added 2026-12-11. Names only (pg_catalog), so it never fails when a table is missing; applied = all 19 + 23 exist.
+    "022_fk_indexes_and_numeric_nan_guards.sql": (
+        r"select (select count(*) from pg_constraint where connamespace = 'public'::regnamespace "
+        r"and conname like '%\_not\_nan') = 19 and (select count(*) from pg_class where relkind = 'i' "
+        r"and relnamespace = 'public'::regnamespace and relname like 'idx\_%\_fk') = 23",
+        ["008_routing_decisions.sql", "018_payment_orders.sql", "020_llm_model_endpoints.sql"], "Anjana"),
+    # Added 2026-12-11. All three parts (columns, unique index, wallet foreign key) must exist.
+    "023_inference_billing_detail_and_wallet_integrity.sql": (
+        "select exists (select 1 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'inference_requests' and column_name = 'usd_inr_rate') "
+        "and to_regclass('public.wallet_transactions_idempotency_key_unique') is not null "
+        "and exists (select 1 from pg_constraint where conname = 'wallets_user_id_fkey')",
+        ["019_inference_request_cost_precision.sql", "022_fk_indexes_and_numeric_nan_guards.sql"], "Anjana"),
+    # Added 2026-12-12 (approved by Anjana). Markers use catalog names only, so they never fail on a missing table.
+    "024_wallet_balance_floor_and_append_only_ledger.sql": (
+        "select exists (select 1 from pg_constraint where conname = 'wallets_balance_non_negative') "
+        "and exists (select 1 from pg_trigger where tgname = 'wallet_transactions_append_only')",
+        ["023_inference_billing_detail_and_wallet_integrity.sql"], "Anjana"),
+    "025_wallet_reservations.sql": (
+        "select to_regclass('public.wallet_reservation_events') is not null "
+        "and to_regprocedure('public.wallet_expire_reservations(integer)') is not null",
+        ["024_wallet_balance_floor_and_append_only_ledger.sql"], "Anjana"),
+    "026_model_free_flag_and_positive_gpu_prices.sql": (
+        "select exists (select 1 from pg_constraint where conname = 'llm_model_endpoints_is_free_valid') "
+        "and exists (select 1 from pg_constraint where conname = 'gpu_listings_hourly_price_positive')",
+        ["020_llm_model_endpoints.sql", "022_fk_indexes_and_numeric_nan_guards.sql"], "Anjana"),
+    "027_gpu_usage_billing.sql": (
+        "select to_regprocedure('public.usage_charge(uuid)') is not null "
+        "and exists (select 1 from pg_trigger where tgname = 'usage_records_derive_billing')",
+        ["024_wallet_balance_floor_and_append_only_ledger.sql", "025_wallet_reservations.sql"], "Anjana"),
+    "029_wallet_transaction_currency_audit.sql": (
+        "select exists (select 1 from pg_constraint where conname = 'wallet_transactions_conversion_valid')",
+        ["024_wallet_balance_floor_and_append_only_ledger.sql"], "Anjana"),
+    "030_llm_request_billing_links.sql": (
+        "select to_regclass('public.inference_requests_client_request_key') is not null "
+        "and exists (select 1 from pg_trigger where tgname = 'inference_requests_billing_links')",
+        ["023_inference_billing_detail_and_wallet_integrity.sql", "025_wallet_reservations.sql"], "Anjana"),
+    "031_notebook_usage_integrity.sql": (
+        "select to_regclass('public.usage_records_notebook_run_key') is not null "
+        "and exists (select 1 from pg_constraint where conname = 'notebook_sessions_run_window_valid')",
+        ["027_gpu_usage_billing.sql"], "Anjana"),
+    "032_wallet_hold_protection.sql": (
+        "select exists (select 1 from pg_trigger where tgrelid = 'public.wallets'::regclass and tgname = 'wallets_protect_holds')",
+        ["025_wallet_reservations.sql"], "Anjana"),
+    "033_financial_integrity_hardening.sql": (
+        "select exists (select 1 from pg_constraint where conname = 'wallet_transactions_currency_valid') "
+        "and exists (select 1 from pg_trigger where tgname = 'wallet_transactions_refund_link')",
+        ["018_payment_orders.sql", "024_wallet_balance_floor_and_append_only_ledger.sql"], "Anjana"),
+    "034_api_key_hash_format.sql": (
+        "select exists (select 1 from pg_constraint where conname = 'api_keys_secret_hash_valid')",
+        [], "Anjana"),
+    # Reads applied on a server without pg_cron (nothing to schedule there); otherwise exactly one active job.
+    # query_to_xml keeps cron.job out of the parsed statement, so the marker runs where the schema does not exist.
+    "035_wallet_reservation_expiry_schedule.sql": (
+        "select case when not exists (select 1 from pg_available_extensions where name = 'pg_cron') then true "
+        "when to_regclass('cron.job') is null then false "
+        "else (xpath('/row/n/text()', query_to_xml('select count(*) as n from cron.job where jobname = "
+        "''inferxe-wallet-expire-reservations'' and active', false, true, '')))[1]::text::int = 1 end",
+        ["025_wallet_reservations.sql"], "Anjana"),
+    "036_refund_link_counts_only_effective_credits.sql": (
+        "select coalesce((select pg_get_functiondef(f::oid) like '%NOT IN (''failed'', ''reversed'')%' "
+        "from to_regprocedure('public.wallet_transactions_refund_link()') f where f is not null), false)",
+        ["033_financial_integrity_hardening.sql"], "Anjana"),
 }
 NEEDED_BY = {
     "008_routing_decisions.sql": "GET /api/v1/recommend/decisions (502 without it); POST /recommend records decisions",
@@ -80,6 +147,39 @@ NEEDED_BY = {
     "019_inference_request_cost_precision.sql": "LLM costs to 8 decimals (rounded to 4 without it); REWRITES "
                                                 "inference_requests under an ACCESS EXCLUSIVE lock: apply at low traffic",
     "020_llm_model_endpoints.sql": "LLM catalogue prices from the database (the built-in price table without it)",
+    "021_deployments_hourly_rate_precision.sql": "sub-cent USD deployment rates (0.165 stored as 0.17, 0.004 as 0 without "
+                                                 "it); REWRITES deployments under an ACCESS EXCLUSIVE lock: apply at low traffic",
+    "022_fk_indexes_and_numeric_nan_guards.sql": "nothing (defence in depth): indexes for 23 foreign keys and a NaN guard "
+                                                 "on all 19 numeric columns; short locks, no table rewrite",
+    "023_inference_billing_detail_and_wallet_integrity.sql": "requested model, linked failover attempts, route and the "
+                                                             "input/output cost split with currency and exchange rate "
+                                                             "in LLM telemetry (written without them until applied); "
+                                                             "unique wallet idempotency keys; wallets tied to profiles",
+    "024_wallet_balance_floor_and_append_only_ledger.sql": "nothing in the code (database safeguard): wallet balance >= 0 "
+                                                           "and an append-only ledger (refund updates still allowed)",
+    "025_wallet_reservations.sql": "wallet holds before inference and settlement of the actual cost (LLM inference "
+                                   "billing calls them when WALLET_BILLING_ENABLED is on)",
+    "026_model_free_flag_and_positive_gpu_prices.sql": "is_free on the LLM catalogue (sets it on the one free model; "
+                                                       "prices unchanged) and GPU prices above 0",
+    "027_gpu_usage_billing.sql": "one-hour-minimum GPU billing figures, verification and reconciliation of usage, notebook "
+                                 "link (GPU runs charged when WALLET_BILLING_ENABLED is on; notebook charging refused)",
+    "029_wallet_transaction_currency_audit.sql": "original amount, currency, rate and time of converted top-ups (the "
+                                                 "notifications code does not write them yet)",
+    "030_llm_request_billing_links.sql": "LLM request -> wallet hold and ledger debit links, per-user client request ids "
+                                         "and the interrupted / not_started statuses (written by the inference "
+                                         "telemetry; links set when WALLET_BILLING_ENABLED is on)",
+    "031_notebook_usage_integrity.sql": "one usage row per notebook run and finished notebook sessions stopping after "
+                                        "they start (notebook charging stays refused)",
+    "032_wallet_hold_protection.sql": "money held by an active wallet reservation cannot be spent by another debit (a debit "
+                                      "that would leave less than the active holds fails at commit with IXW06)",
+    "033_financial_integrity_hardening.sql": "currency codes on wallet tables, payments tied to profiles, refunds that "
+                                             "cannot exceed or cross their original debit (IXL05), no DELETE/TRUNCATE "
+                                             "of balances or usage for service_role, fixed search_path on 2 functions",
+    "034_api_key_hash_format.sql": "api_keys.secret_hash must be a 64-character hex digest (no plaintext key can be stored)",
+    "035_wallet_reservation_expiry_schedule.sql": "expired wallet holds released every minute by pg_cron "
+                                                  "(wallet_expire_reservations), so they stop reducing available balance",
+    "036_refund_link_counts_only_effective_credits.sql": "failed refund attempts recorded against a debit (the refund route's "
+                                                         "failure record) without using up its refundable amount (033 counted them)",
 }
 
 

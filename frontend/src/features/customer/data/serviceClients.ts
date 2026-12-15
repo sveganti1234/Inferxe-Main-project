@@ -133,6 +133,8 @@ export async function fetchWalletBalance(signal?: AbortSignal): Promise<WalletBa
   if (balance === null) throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   return {
     balance,
+    availableBalance: toNumber(body?.available_balance),
+    heldAmount: toNumber(body?.held_amount),
     currency: typeof body.currency === 'string' && body.currency ? body.currency : 'INR',
     lowBalanceAlertLevel: typeof body.low_balance_alert_level === 'string' ? body.low_balance_alert_level : null,
     updatedAt: typeof body.updated_at === 'string' ? body.updated_at : null,

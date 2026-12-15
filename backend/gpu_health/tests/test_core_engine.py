@@ -7,6 +7,7 @@ healthy/warning/critical states, health score calculation, and timeouts.
 
 import unittest
 import asyncio
+import time
 from typing import List
 
 from gpu_health.core.engine import GpuHealthEngine
@@ -199,6 +200,7 @@ class TestGpuHealthEngineCore(unittest.IsolatedAsyncioTestCase):
             capabilities=[MetricCapability.ACCESSIBILITY, MetricCapability.MEMORY_INFO],
         )
         collector._cached_devices["nvidia-gpu-0"] = fake_dev
+        collector._last_detect_monotonic = time.monotonic()  # cache is TTL-checked (a727026); keep the fake device fresh
         with patch.object(NvidiaGpuCollector, "_has_cuda_execution", return_value=False):
             alloc_ok = await collector.test_memory_allocation("nvidia-gpu-0", 1024, 1.0)
             compute_ok = await collector.test_compute("nvidia-gpu-0", 1.0)

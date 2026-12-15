@@ -82,6 +82,9 @@ class APIKeyCreateRequest(BaseModel):
     """Request payload to generate a new customer API key."""
     name: Optional[str] = Field(default="Default Key", max_length=100)
     environment: Optional[str] = Field(default="live", pattern="^(live|test)$")
+    # Optional: what the key may do (default: inference only) and when it stops working. Volume scopes need an expiry.
+    scopes: Optional[List[str]] = Field(default=None, min_length=1, max_length=3)
+    expires_in_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
 class APIKeyCreateResponse(BaseModel):

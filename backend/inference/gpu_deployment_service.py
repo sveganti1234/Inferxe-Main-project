@@ -12,10 +12,12 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import math
 import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
 from inference.supabase_deployments import (
@@ -24,6 +26,7 @@ from inference.supabase_deployments import (
     SupabaseDeploymentRepository,
 )
 from inference.supabase_notifications import emit_deployment_lifecycle_notification
+from inference import wallet_billing
 from providers.base import BaseGpuProvider, ProviderError, ProviderInstanceNotFoundError, ProviderTimeoutError
 from providers.registry import ProviderRegistry, get_registry
 from providers.types import DEFAULT_SERVING_IMAGE, ContainerConfig, GpuOffering, InstanceStatusEnum, ProvisionRequest
@@ -44,6 +47,22 @@ STATUS_FROM_PROVIDER = {
     InstanceStatusEnum.FAILED: "failed",
 }
 ACTIVE_STATUSES = {"provisioning", "running", "stopped"}
+# deployments.hourly_rate is numeric(14,4) (migration 021); larger values overflow the column.
+MAX_HOURLY_RATE = 9_999_999_999.9999
+
+
+def offer_hourly_rate(offer: GpuOffering) -> float:
+    """The rate stored for a deployment: INR price, else USD, else the provider's original price (0 when none).
+    NaN, infinite, negative or out-of-range prices are refused before anything is written."""
+    rate = (
+        offer.hourly_price_inr
+        if offer.hourly_price_inr is not None
+        else (offer.hourly_price_usd if offer.hourly_price_usd is not None else (offer.original_price or 0.0))
+    )
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) \
+            or not 0 <= rate <= MAX_HOURLY_RATE:
+        raise DeploymentRequestError("The provider returned an invalid hourly price for this offer.")
+    return float(rate)
 
 
 class DeploymentNotFoundError(Exception):
@@ -71,10 +90,64 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+RUN_USAGE_NAMESPACE = uuid.UUID("6f1d0c2e-9a8b-4c3d-8e7f-0a1b2c3d4e5f")  # usage id = uuid5(deployment id + run start)
+
+
+def run_usage_row(prior_status: Optional[str], saved: Optional[Dict[str, Any]], *, verified: bool = True) -> Optional[Dict[str, Any]]:
+    """The usage_records row for a run that has just closed: the deployment was 'running' and the saved row now has a
+    stopped_at. Runtime = stopped_at - started_at; amount = hourly_rate x hours, pro rata to the second (recorded,
+    not charged: billing_status 'unbilled'). verified=False when the provider could not confirm the stop time."""
+    if prior_status != "running" or not saved or saved.get("status") == "running":
+        return None
+    try:
+        started = datetime.fromisoformat(str(saved["started_at"]).replace("Z", "+00:00"))
+        stopped = datetime.fromisoformat(str(saved["stopped_at"]).replace("Z", "+00:00"))
+        rate = Decimal(str(saved.get("hourly_rate") or 0))
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return None
+    seconds = max(Decimal(0), Decimal(str((stopped - started).total_seconds())))
+    return {
+        "id": str(uuid.uuid5(RUN_USAGE_NAMESPACE, f"{saved['id']}:{saved['started_at']}")),
+        "user_id": saved["user_id"],
+        "organization_id": saved.get("organization_id"),
+        "deployment_id": saved["id"],
+        "gpu_model": saved.get("gpu_model"),
+        "duration_seconds": float(seconds.quantize(Decimal("0.001"))),
+        "amount": float((rate * seconds / 3600).quantize(Decimal("0.0001"))),
+        "currency": saved.get("currency") or "INR",
+        "recorded_at": saved["stopped_at"],
+        "metadata": {
+            "kind": "gpu_runtime", "billing_status": "unbilled", "verified": verified,
+            "provider_id": saved.get("provider_id"), "provider_instance_id": saved.get("provider_instance_id"),
+            "started_at": saved["started_at"], "stopped_at": saved["stopped_at"], "hourly_rate": float(rate),
+            "end_status": saved.get("status"),
+        },
+    }
+
+
+def record_run_usage(repo: Any, prior_status: Optional[str], saved: Optional[Dict[str, Any]], *, verified: bool = True) -> None:
+    """Persist the closed run's usage. Never fails the lifecycle call: an error is logged with the deployment id."""
+    row = run_usage_row(prior_status, saved, verified=verified)
+    recorder = getattr(repo, "record_usage", None)
+    if row is None or not callable(recorder):
+        return
+    try:
+        recorder(row)
+    except Exception as err:  # noqa: BLE001
+        logger.error("GPU usage for deployment %s (run from %s) was not recorded (%s).", row["deployment_id"],
+                     row["metadata"]["started_at"], type(err).__name__)
+        return
+    if verified and wallet_billing.billing_enabled():
+        # Charged once by the database (usage_charge: one-hour minimum, then pro rata). Unverified runs, notebook GPU
+        # usage, zero amounts and an insufficient balance are refused and stay unbilled for reconciliation.
+        wallet_billing.charge_gpu_usage(row["id"])
+
+
 def _status_fields(new_status: str, row: Dict[str, Any]) -> Dict[str, Any]:
     fields: Dict[str, Any] = {"status": new_status, "last_status_sync_at": _now()}
     if new_status == "running" and row.get("status") != "running":
         fields["started_at"] = _now()
+        fields["stopped_at"] = None  # a new run: the previous run's stop time no longer applies
     if new_status in ("stopped", "terminated", "failed") and row.get("status") not in ("stopped", "terminated", "failed"):
         fields["stopped_at"] = _now()
     return fields
@@ -307,11 +380,7 @@ class GpuDeploymentService:
             "gpu_model": offer.name,
             "region": offer.region,
             "status": "provisioning",
-            "hourly_rate": (
-                offer.hourly_price_inr
-                if offer.hourly_price_inr is not None
-                else (offer.hourly_price_usd if offer.hourly_price_usd is not None else (offer.original_price or 0.0))
-            ),
+            "hourly_rate": offer_hourly_rate(offer),
             "currency": "INR" if offer.hourly_price_inr is not None else (offer.original_currency or "USD"),
             "provider_id": provider.provider_id,
             "idempotency_key": idempotency_key,
@@ -523,16 +592,22 @@ class GpuDeploymentService:
         deployment_id: str,
         expected_statuses: Tuple[str, ...],
         fields: Dict[str, Any],
+        *,
+        verified: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        """Atomically update a row only if its status still matches `expected_statuses`."""
+        """Atomically update a row only if its status still matches `expected_statuses`. A closed run's usage is
+        recorded; verified=False when the provider could not confirm when the instance stopped."""
         updater = getattr(self.repo, "update_if_status", None)
         if callable(updater):
             res = updater(user_id, deployment_id, expected_statuses, fields)
-            return res  # type: ignore[return-value]
-        current = self.repo.get(user_id, deployment_id)
-        if current is None or current.get("status") not in expected_statuses:
-            return None
-        return self.repo.update(user_id, deployment_id, fields)
+        else:
+            current = self.repo.get(user_id, deployment_id)
+            if current is None or current.get("status") not in expected_statuses:
+                return None
+            res = self.repo.update(user_id, deployment_id, fields)
+        if fields.get("stopped_at") and len(expected_statuses) == 1:
+            record_run_usage(self.repo, expected_statuses[0], res, verified=verified)
+        return res  # type: ignore[return-value]
 
     def _mark_failed(
         self,
@@ -729,15 +804,18 @@ class GpuDeploymentService:
     ) -> Dict[str, Any]:
         """Refresh status and connection details from the provider. Provider errors keep the stored state."""
         prev_status = row.get("status")
+        verified = True
         try:
             provider = self.registry.get(row["provider_id"])  # inside try: an unregistered provider keeps the stored row
             status = self._run(provider.get_instance_status(row["provider_instance_id"]), row["provider_id"])
         except ProviderInstanceNotFoundError:
+            verified = False  # gone at the provider: when it stopped is unknown, so the run is not charged unreconciled
             fields = {**_status_fields("terminated", row), "error_message": "Instance no longer exists at the provider."}
         except ProviderError as err:
             logger.warning("Status sync failed for deployment %s (%s).", row["id"], type(err).__name__)
             if fallback_status is None:
                 return row
+            verified = False  # the provider did not confirm the new state: the stop time is ours, not charged unreconciled
             fields = _status_fields(fallback_status, row)
         else:
             fields = _status_fields(STATUS_FROM_PROVIDER[status.status], row)
@@ -753,7 +831,7 @@ class GpuDeploymentService:
 
         new_status = fields.get("status")
         if new_status and new_status != prev_status and prev_status is not None:
-            updated = self._update_if_status(row["user_id"], row["id"], (prev_status,), fields)
+            updated = self._update_if_status(row["user_id"], row["id"], (prev_status,), fields, verified=verified)
             if updated is None:
                 return self.repo.get(row["user_id"], row["id"]) or row
             if emit_notification:
@@ -828,14 +906,15 @@ class GpuDeploymentService:
         prev_status = row["status"]
         if prev_status == "terminated":
             return row  # idempotent
+        verified = True
         if row.get("provider_instance_id"):
             provider = self.registry.get(row["provider_id"])
             try:
                 self._run(provider.terminate_instance(row["provider_instance_id"]), provider.provider_id)
             except ProviderInstanceNotFoundError:
-                pass  # already gone at the provider: record it as terminated
+                verified = False  # already gone at the provider: record it as terminated, stop time unconfirmed
         fields = _status_fields("terminated", row)
-        updated = self._update_if_status(user_id, deployment_id, (prev_status,), fields)
+        updated = self._update_if_status(user_id, deployment_id, (prev_status,), fields, verified=verified)
         if updated is None:
             return self.repo.get(user_id, deployment_id) or {**row, **fields}
         emit_deployment_lifecycle_notification(

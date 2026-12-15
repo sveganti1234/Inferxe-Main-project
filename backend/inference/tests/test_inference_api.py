@@ -552,8 +552,14 @@ class TestInferenceAPI(unittest.TestCase):
             self.assertEqual(self.db.query(InferenceRequestRecord).all(), [])
             self.assertEqual(len(self.mock_telemetry.rows), 1)
             record = next(iter(self.mock_telemetry.rows.values()))
-            self.assertEqual(record["status"], "timeout")
+            # Regression: inference_requests CHECK allows only pending/success/failed; "timeout" was rejected (23514)
+            # and timed-out requests were never recorded. The timeout is kept in the error message.
+            self.assertIn(record["status"], {"pending", "success", "failed"})
+            self.assertEqual(record["status"], "failed")
+            self.assertEqual(record["error_message"], "Upstream request timed out.")
             self.assertEqual(record["api_key_id"], self.valid_key_record["id"])
+            self.assertEqual(record["input_tokens"], 0)
+            self.assertGreaterEqual(record["latency_ms"], 0)
 
     # 14. Key Generation Utility Test
     def test_api_key_generation(self):

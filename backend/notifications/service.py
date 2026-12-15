@@ -3,6 +3,7 @@ Notification Business Logic & Event Outbox Service for Inferxe.
 Enforces multi-user isolation, idempotency, wallet thresholds, and deployment lifecycle tracking.
 """
 
+import contextlib
 import json
 import uuid
 import logging
@@ -135,6 +136,40 @@ def now_iso() -> str:
 
 
 _CENT = Decimal("0.01")
+
+# Wallet rules the database enforces (migrations 025, 032, 033), as messages a customer or administrator can act on.
+# The database rolls the whole transaction back, so no balance, ledger row, outbox event or notification is written.
+_WALLET_RULE_MESSAGES: Dict[str, str] = {
+    "IXW01": "Insufficient available wallet balance for this transaction.",
+    "IXW06": "Insufficient available wallet balance: part of the balance is reserved for requests in progress.",
+    "IXL05": "Refund rejected: a refund must credit the same customer's original charge and cannot exceed it.",
+}
+
+
+@contextlib.contextmanager
+def _wallet_rules():
+    """Turn a wallet rule raised by the database (SQLSTATE IXW01/IXW06/IXL05) into a ValueError (HTTP 400)
+    without exposing SQL; any other database error propagates unchanged."""
+    try:
+        yield
+    except psycopg2.Error as exc:
+        message = _WALLET_RULE_MESSAGES.get(getattr(exc, "pgcode", None) or "")
+        if message is None:
+            raise
+        logger.info("Wallet operation refused by the database (%s).", exc.pgcode)
+        raise ValueError(message) from None
+
+
+def _available_balance(cur, user_id: str, balance: Decimal) -> Decimal:
+    """Balance minus money held by active reservations (wallet_available_balance, migration 025). Before 025 there
+    are no reservations, so the balance itself is available."""
+    cur.execute("SELECT to_regprocedure('public.wallet_available_balance(text)') IS NOT NULL AS ok;")
+    row = cur.fetchone()
+    if not row or not row.get("ok"):
+        return balance
+    cur.execute("SELECT public.wallet_available_balance(%s) AS available;", (user_id,))
+    row = cur.fetchone()
+    return Decimal(str(row["available"])) if row and row.get("available") is not None else balance
 
 # Supported display & top-up currencies -> INR per 1 unit (canonical wallet balance is stored in INR).
 SUPPORTED_WALLET_CURRENCIES: Dict[str, Decimal] = {
@@ -1513,6 +1548,8 @@ class NotificationService:
             tx_now = now_iso()
             if admin_credit:
                 tx_description = f"Administrator credit: {admin_credit['reason']}"[:500]
+            elif (idempotency_key or "").startswith("paytm:"):  # a verified Paytm payment (payments.credit_wallet)
+                tx_description = f"Paytm top-up (order {idempotency_key[6:]})"[:500]
             elif norm_currency != "INR":
                 tx_description = f"Demo top-up ({original_amount:,.2f} {norm_currency} → ₹{amount:,.2f} INR, no payment collected)"
             else:
@@ -1662,7 +1699,7 @@ class NotificationService:
         # Fallback key uses the exact amount: int(amount) made different amounts collide.
         idem_key = idempotency_key or f"wallet_debit_{user_id}_{amount}_{int(datetime.now().timestamp())}"
 
-        with DBConnection(autocommit=False) as conn:
+        with _wallet_rules(), DBConnection(autocommit=False) as conn:
             cur = conn.cursor(cursor_factory=RealDictCursor)
 
             # Outbox idempotency check + insert in SAME transaction as wallet update
@@ -1682,6 +1719,11 @@ class NotificationService:
             if not wallet or Decimal(str(wallet["balance"])) < amount:
                 conn.rollback()
                 raise ValueError("Insufficient wallet balance for this transaction")
+            # Money held for requests in progress is not spendable (the wallet row is locked, so this is exact;
+            # migration 032 re-checks at commit and raises IXW06, mapped by _wallet_rules).
+            if _available_balance(cur, user_id, Decimal(str(wallet["balance"]))) < amount:
+                conn.rollback()
+                raise ValueError(_WALLET_RULE_MESSAGES["IXW06"])
 
             curr_balance = Decimal(str(wallet["balance"]))
             new_balance = curr_balance - amount
@@ -1823,7 +1865,7 @@ class NotificationService:
 
         idem_key = idempotency_key or f"wallet_refund_{user_id}_{original_transaction_id}_{int(datetime.now().timestamp())}"
 
-        with DBConnection(autocommit=False) as conn:
+        with _wallet_rules(), DBConnection(autocommit=False) as conn:
             cur = conn.cursor(cursor_factory=RealDictCursor)
 
             # Outbox idempotency check + insert in SAME transaction as wallet update
@@ -2019,13 +2061,20 @@ class NotificationService:
                 return {
                     "user_id": user_id,
                     "balance": 0.0,
+                    "available_balance": 0.0,
+                    "held_amount": 0.0,
                     "currency": "INR",
                     "low_balance_alert_level": "NORMAL",
                     "updated_at": None,
                 }
+            balance = Decimal(str(row["balance"]))
+            available = min(balance, _available_balance(cur, user_id, balance))
             return {
                 "user_id": user_id,
-                "balance": float(row["balance"]),
+                "balance": float(balance),
+                # Spendable now: the balance minus money held for requests in progress.
+                "available_balance": float(available),
+                "held_amount": float(balance - available),
                 "currency": row["currency"],
                 "low_balance_alert_level": row["low_balance_alert_level"],
                 "updated_at": row["updated_at"],

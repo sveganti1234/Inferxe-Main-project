@@ -53,8 +53,12 @@ _NVIDIA = OpenAICompatibleChatAdapter("nvidia", "NVIDIA_API_KEY", "NVIDIA_BASE_U
 # before any provider is called, so a provider 4xx here is about that provider (key, quota, model, limits).
 _ENDPOINT_ERRORS = (APIError, httpx.HTTPError, TimeoutError, ConnectionError, OSError, ValueError)
 
-# record(provider, model, status, prompt_tokens, completion_tokens, latency_ms, error_message)
-Recorder = Callable[[str, str, str, int, int, int, Optional[str]], None]
+# record(provider, model, status, prompt_tokens, completion_tokens, latency_ms, error_message, usage_verified)
+# usage_verified is False when the token counts are an estimate (the provider reported no usage): never billed.
+# status "interrupted": the reply broke after text was sent (the recorder stores it as "failed" without billing).
+Recorder = Callable[[str, str, str, int, int, int, Optional[str], bool], None]
+# reserve(gateway ids that may answer, in order): called once, before any provider call (wallet billing).
+Reserver = Callable[[List[str]], None]
 
 
 class ChatGatewayError(Exception):
@@ -116,11 +120,15 @@ def _billing(model_id: str, usage: Dict[str, int]) -> Dict[str, Any]:
     return {"cost": price_usage(model_id, usage["prompt_tokens"], usage["completion_tokens"])["customer_cost"], "currency": "INR"}
 
 
-def complete(*, model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float, route: str, record: Recorder) -> Dict[str, Any]:
+def complete(*, model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float, route: str, record: Recorder,
+             reserve: Optional[Reserver] = None) -> Dict[str, Any]:
     """One chat completion as an OpenAI `chat.completion` object, plus provider, cost, currency and attempts."""
     attempts: List[Dict[str, Any]] = []
     last: Optional[BaseException] = None
-    for model_id, adapter, upstream in _endpoints(model, route):
+    endpoints = _endpoints(model, route)
+    if reserve is not None:
+        reserve([model_id for model_id, _adapter, _upstream in endpoints])
+    for model_id, adapter, upstream in endpoints:
         start = time.perf_counter()
         try:
             result = adapter.chat_complete(messages=messages, max_tokens=max_tokens, temperature=temperature, model=upstream)
@@ -128,11 +136,11 @@ def complete(*, model: str, messages: List[Dict[str, str]], max_tokens: int, tem
             last = exc
             attempts.append({"model": model_id, "provider": adapter.provider_id, "status": "failed", "error": type(exc).__name__})
             logger.warning("chat endpoint %s failed (%s): %s", model_id, type(exc).__name__, sanitize_diagnostic_text(exc))
-            record(adapter.provider_id, model_id, "failed", 0, 0, _ms(start), f"Upstream error: {type(exc).__name__}")
+            record(adapter.provider_id, model_id, "failed", 0, 0, _ms(start), f"Upstream error: {type(exc).__name__}", True)
             continue
         latency = _ms(start)
         usage = result["usage"]
-        record(adapter.provider_id, model_id, "success", usage["prompt_tokens"], usage["completion_tokens"], latency, None)
+        record(adapter.provider_id, model_id, "success", usage["prompt_tokens"], usage["completion_tokens"], latency, None, True)
         attempts.append({"model": model_id, "provider": adapter.provider_id, "status": "success"})
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex}",
@@ -161,6 +169,7 @@ def stream(
     temperature: float,
     route: str,
     record: Recorder,
+    reserve: Optional[Reserver] = None,
     on_complete: Optional[Callable[[Dict[str, Any]], None]] = None,
     on_stream_error: Optional[Callable[[BaseException, str, str, int], None]] = None,
 ) -> Iterator[str]:
@@ -171,6 +180,8 @@ def stream(
     still return an ordinary HTTP error.
     """
     endpoints = _endpoints(model, route)
+    if reserve is not None:
+        reserve([model_id for model_id, _adapter, _upstream in endpoints])
     attempts: List[Dict[str, Any]] = []
     last: Optional[BaseException] = None
     for model_id, adapter, upstream in endpoints:
@@ -182,7 +193,7 @@ def stream(
             last = exc
             attempts.append({"model": model_id, "provider": adapter.provider_id, "status": "failed", "error": type(exc).__name__})
             logger.warning("chat stream %s failed (%s): %s", model_id, type(exc).__name__, sanitize_diagnostic_text(exc))
-            record(adapter.provider_id, model_id, "failed", 0, 0, _ms(start), f"Upstream error: {type(exc).__name__}")
+            record(adapter.provider_id, model_id, "failed", 0, 0, _ms(start), f"Upstream error: {type(exc).__name__}", True)
             continue
         attempts.append({"model": model_id, "provider": adapter.provider_id, "status": "success"})
         return _relay(
@@ -233,11 +244,12 @@ def _relay(
             elif kind == "usage":
                 usage = value
             event = next(events, None)
+        verified = usage is not None
         if usage is None:
             usage = _estimated_usage(messages, out_chars, model_id)
         latency = _ms(start)
         recorded = True
-        record(provider, model_id, "success", usage["prompt_tokens"], usage["completion_tokens"], latency, None)
+        record(provider, model_id, "success", usage["prompt_tokens"], usage["completion_tokens"], latency, None, verified)
         if on_complete is not None:
             try:
                 on_complete({
@@ -263,9 +275,12 @@ def _relay(
         yield "data: [DONE]\n\n"
     finally:
         if not recorded:
-            # Mid-reply failure or the client went away: the provider still billed what it generated.
-            estimate = _estimated_usage(messages, out_chars, model_id)
-            record(provider, model_id, "failed", estimate["prompt_tokens"], estimate["completion_tokens"], _ms(start), "Stream ended before completion.")
+            # Mid-reply failure or the client went away: the provider still billed what it generated. Charged only
+            # when the provider reported that usage; an estimate is recorded but never billed.
+            verified = usage is not None
+            done = usage if verified else _estimated_usage(messages, out_chars, model_id)
+            record(provider, model_id, "interrupted", done["prompt_tokens"], done["completion_tokens"], _ms(start),
+                   "Stream ended before completion.", verified)
 
 
 def _estimated_usage(messages: List[Dict[str, str]], out_chars: int, model_id: str) -> Dict[str, int]:
@@ -325,6 +340,8 @@ def compute_stats(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """Per gateway id: requests, success rate, median latency and output tokens per second (successful requests)."""
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     for row in rows:
+        if row.get("status") == "not_started":
+            continue  # refused before any provider call (e.g. wallet balance): says nothing about the provider
         model_id = str(row.get("model_name") or "")
         if model_id.partition("/")[0] in GATEWAY_PROVIDERS:
             grouped.setdefault(model_id, []).append(row)

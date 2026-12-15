@@ -81,7 +81,7 @@ class WalletTransactionRequest(BaseModel):
     status: Optional[str] = "completed"
     type: Optional[str] = None
     description: Optional[str] = "Wallet Transaction"
-    idempotency_key: Optional[str] = None
+    idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=100)
     # Administrators only: the customer whose wallet is credited (defaults to the caller).
     target_user_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     # Required for administrator credits; recorded in the transaction and the audit history.
@@ -96,7 +96,9 @@ class WalletRefundRequest(BaseModel):
     original_transaction_id: str = Field(..., min_length=1, description="ID of the original debit transaction to refund")
     amount: Decimal = Field(..., gt=0, description="Refund amount (max 2 decimal places)")
     description: Optional[str] = "Wallet refund"
-    idempotency_key: Optional[str] = None
+    idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    # The customer whose debit is refunded (refunds are administrator-only).
+    target_user_id: str = Field(..., min_length=1, max_length=128)
 
 class DeploymentStatusRequest(BaseModel):
     deployment_id: str = Field(..., min_length=1)
@@ -487,6 +489,12 @@ def schedule_maintenance(
 
 # ── Integrated Workflow Triggers (Wallet & Deployments) ──
 
+def _scoped_idempotency_key(user: AuthenticatedUser, operation: str, key: Optional[str]) -> Optional[str]:
+    """A client-chosen key, namespaced to the caller and the operation: one caller can no longer pre-claim or collide
+    with another caller's key, or with a server key such as "paytm:<order>". None keeps the service's own fallback."""
+    return f"user:{user.user_id}:{operation}:{key}" if key else None
+
+
 def _self_recharge_enabled() -> bool:
     """Demo "Add money": customers credit their own wallet with no payment taken (off unless set)."""
     return os.environ.get("WALLET_SELF_RECHARGE_ENABLED", "").strip().lower() in ("1", "true", "yes")
@@ -563,7 +571,7 @@ def process_wallet_transaction(
             recharge_kwargs = {
                 "user_id": req.target_user_id or user.user_id,
                 "amount": req.amount,
-                "idempotency_key": req.idempotency_key,
+                "idempotency_key": _scoped_idempotency_key(user, "credit", req.idempotency_key),
                 "admin_credit": admin_credit,
             }
             if req_currency != "INR":
@@ -575,7 +583,7 @@ def process_wallet_transaction(
                 user_id=user.user_id,
                 amount=debit_amount,
                 description=req.description or "GPU Compute Usage",
-                idempotency_key=req.idempotency_key,
+                idempotency_key=_scoped_idempotency_key(user, "debit", req.idempotency_key),
             )
         return result
     except ValueError as ve:
@@ -587,19 +595,21 @@ def process_wallet_refund_endpoint(
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
-    Customer-initiated wallet refund.
-    - Derives user_id strictly from Cognito JWT sub claim.
+    Administrator refund of a customer's usage charge (customers cannot refund their own charges).
+    - Requires an administrator session; the customer is target_user_id, and the original debit must be theirs.
     - Links refund to an existing eligible debit transaction.
     - Prevents over-refunding via refunded_amount tracking.
     - Idempotent via idempotency_key.
     - All operations atomic in a single database transaction.
     """
+    if not user.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Refunds are issued by Inferxe support. Please contact support.")
     try:
         result = NotificationService.process_wallet_refund(
-            user_id=user.user_id,
+            user_id=req.target_user_id,
             original_transaction_id=req.original_transaction_id,
             amount=req.amount,
-            idempotency_key=req.idempotency_key,
+            idempotency_key=_scoped_idempotency_key(user, "refund", req.idempotency_key),
             description=req.description,
         )
         return result
@@ -608,7 +618,7 @@ def process_wallet_refund_endpoint(
         if "not found" not in msg.lower():
             try:
                 NotificationService.record_wallet_transaction_failure(
-                    user_id=user.user_id,
+                    user_id=req.target_user_id,  # the customer whose refund failed, not the administrator
                     amount=float(req.amount),
                     reason=msg,
                     transaction_type="refund",

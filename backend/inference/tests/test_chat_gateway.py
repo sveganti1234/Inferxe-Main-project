@@ -151,7 +151,9 @@ def test_stream_closed_mid_reply_still_records_usage(monkeypatch):
     events = gw.stream(model="groq/openai/gpt-oss-20b", messages=MSGS, max_tokens=50, temperature=0.2, route="cheapest", record=lambda *a: recorded.append(a))
     next(events), next(events)
     events.close()
-    assert recorded and recorded[0][2] == "failed" and recorded[0][4] == 1  # "hel" -> 1 estimated output token
+    # The gateway reports "interrupted" with an estimate flagged unverified (8th argument): never billed; the route's
+    # recorder stores it as "failed" when wallet billing is off.
+    assert recorded and recorded[0][2] == "interrupted" and recorded[0][4] == 1 and recorded[0][7] is False  # "hel" -> 1 estimated token
 
 
 def test_catalogue_table_disables_and_adds_offers_and_survives_outage(monkeypatch):
