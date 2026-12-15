@@ -406,6 +406,57 @@ class GpuDeploymentResponse(BaseModel):
         )
 
 
+class GpuDeploymentEventResponse(BaseModel):
+    id: str
+    deployment_id: str
+    event_type: str
+    previous_status: Optional[str] = None
+    new_status: str
+    provider_id: Optional[str] = None
+    provider_instance_id: Optional[str] = None
+    message: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    created_at: Optional[str] = None
+
+    @classmethod
+    def from_row(cls, row: Dict[str, Any]) -> "GpuDeploymentEventResponse":
+        meta = row.get("metadata") or {}
+        if isinstance(meta, str):
+            try:
+                import json
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+        raw_created_at = row.get("created_at")
+        if hasattr(raw_created_at, "isoformat"):
+            created_at_str: Optional[str] = raw_created_at.isoformat()
+        elif raw_created_at is None or str(raw_created_at).strip() == "":
+            created_at_str = None
+        else:
+            created_at_str = str(raw_created_at)
+        return cls(
+            id=str(row["id"]),
+            deployment_id=str(row["deployment_id"]),
+            event_type=str(row["event_type"]),
+            previous_status=row.get("previous_status"),
+            new_status=str(row["new_status"]),
+            provider_id=row.get("provider_id"),
+            provider_instance_id=row.get("provider_instance_id"),
+            message=row.get("message"),
+            metadata=meta if isinstance(meta, dict) else {},
+            created_at=created_at_str,
+        )
+
+
+class GpuDeploymentEventsResponse(BaseModel):
+    success: bool = True
+    deployment_id: str
+    limit: int
+    offset: int
+    has_more: bool = False
+    events: List[GpuDeploymentEventResponse] = Field(default_factory=list)
+
+
 # ── Persistent Storage Volumes ───────────────────────────────────────────────────
 
 class StorageVolumeCreateRequest(BaseModel):

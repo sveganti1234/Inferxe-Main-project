@@ -82,6 +82,8 @@ from providers.base import ProviderCapacityUnavailableError, ProviderError, Prov
 from inference.schemas import (
     ChatCompletionRequest,
     GpuDeploymentCreateRequest,
+    GpuDeploymentEventResponse,
+    GpuDeploymentEventsResponse,
     GpuDeploymentResponse,
     InferenceRequest,
     InferenceResponse,
@@ -1993,6 +1995,32 @@ def _gpu_action(action, user_id: str, deployment_id: str) -> GpuDeploymentRespon
 def get_gpu_deployment(deployment_id: str, user_id: str = Depends(require_cognito_user),
                        service: GpuDeploymentService = Depends(get_gpu_deployment_service)):
     return _gpu_action(service.get, user_id, deployment_id)
+
+
+@router.get(
+    "/gpu/deployments/{deployment_id}/events",
+    response_model=GpuDeploymentEventsResponse,
+    summary="List chronological history events for a GPU deployment",
+)
+def list_gpu_deployment_events(
+    deployment_id: str,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user_id: str = Depends(require_cognito_user),
+    service: GpuDeploymentService = Depends(get_gpu_deployment_service),
+):
+    try:
+        page = service.list_events(user_id, deployment_id, limit=limit, offset=offset)
+    except _GPU_ERRORS as err:
+        raise _gpu_http_error(err)
+    return GpuDeploymentEventsResponse(
+        success=True,
+        deployment_id=deployment_id,
+        limit=limit,
+        offset=offset,
+        has_more=bool(page.get("has_more")),
+        events=[GpuDeploymentEventResponse.from_row(r) for r in page.get("events", [])],
+    )
 
 
 @router.post("/gpu/deployments/{deployment_id}/stop", response_model=GpuDeploymentResponse, summary="Stop a GPU instance")

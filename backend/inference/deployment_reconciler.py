@@ -25,6 +25,7 @@ from inference.gpu_deployment_service import (
     GpuDeploymentService,
     _KeyLockPool,
     _status_fields,
+    record_deployment_lifecycle_event,
 )
 from inference.notebook_service import (
     NOTEBOOK_STARTUP_TIMEOUT_SECONDS,
@@ -32,7 +33,11 @@ from inference.notebook_service import (
     _sync_notebook_with_deployment,
     notebook_id_for_deployment,
 )
-from inference.supabase_deployments import DeploymentStoreError, SupabaseDeploymentRepository
+from inference.supabase_deployments import (
+    DeploymentStoreError,
+    SupabaseDeploymentRepository,
+    get_deployment_repository,
+)
 from inference.supabase_notifications import emit_deployment_lifecycle_notification
 from inference.supabase_notebooks import (
     SupabaseNotebookRecord,
@@ -420,12 +425,21 @@ class DeploymentReconciler:
                     fields["provider_instance_id"] = target_instance_id
                 saved = _conditional_update(self.deployments.repo, user_id, dep_id, (row["status"],), fields)
                 if saved is not None and saved.get("status") != row.get("status"):
+                    evt_name = "terminated" if saved.get("status") == "terminated" else "failed"
                     emit_deployment_lifecycle_notification(
-                        "terminated" if saved.get("status") == "terminated" else "failed",
+                        evt_name,
                         user_id=user_id,
                         deployment=saved,
                         previous_status=row.get("status"),
                         error_message=saved.get("error_message"),
+                    )
+                    record_deployment_lifecycle_event(
+                        self.deployments.repo,
+                        evt_name,
+                        user_id=user_id,
+                        deployment=saved,
+                        previous_status=row.get("status"),
+                        message=saved.get("error_message"),
                     )
                 return saved or {**row, **fields}
 
@@ -470,12 +484,21 @@ class DeploymentReconciler:
             }
             saved = _conditional_update(self.deployments.repo, user_id, dep_id, (row["status"],), fields)
             if saved is not None and saved.get("status") != row.get("status"):
+                evt_name = "terminated" if saved.get("status") == "terminated" else "failed"
                 emit_deployment_lifecycle_notification(
-                    "terminated" if saved.get("status") == "terminated" else "failed",
+                    evt_name,
                     user_id=user_id,
                     deployment=saved,
                     previous_status=row.get("status"),
                     error_message=saved.get("error_message"),
+                )
+                record_deployment_lifecycle_event(
+                    self.deployments.repo,
+                    evt_name,
+                    user_id=user_id,
+                    deployment=saved,
+                    previous_status=row.get("status"),
+                    message=saved.get("error_message"),
                 )
             return saved or {**row, **fields}
 
@@ -528,6 +551,14 @@ class DeploymentReconciler:
                     deployment=saved,
                     previous_status=row.get("status"),
                     error_message=saved.get("error_message"),
+                )
+                record_deployment_lifecycle_event(
+                    self.deployments.repo,
+                    "terminated",
+                    user_id=user_id,
+                    deployment=saved,
+                    previous_status=row.get("status"),
+                    message=saved.get("error_message"),
                 )
             return saved or {**row, **fields}
 
@@ -653,6 +684,15 @@ class DeploymentReconciler:
                 previous_status=row.get("status"),
                 error_message=message,
             )
+            record_deployment_lifecycle_event(
+                self.deployments.repo,
+                event,
+                user_id=row["user_id"],
+                deployment=saved,
+                previous_status=row.get("status"),
+                message=message,
+                metadata={"timed_out": event == "timed_out"},
+            )
         return saved or {**row, **fields}
 
     def _record_cleanup_retry_failure(
@@ -708,6 +748,15 @@ class DeploymentReconciler:
                 deployment=saved,
                 previous_status=row.get("status"),
                 error_message=message,
+            )
+            record_deployment_lifecycle_event(
+                self.deployments.repo,
+                event,
+                user_id=row["user_id"],
+                deployment=saved,
+                previous_status=row.get("status"),
+                message=message,
+                metadata={"timed_out": event == "timed_out"},
             )
         return saved or {**row, **fields}
 
@@ -767,9 +816,9 @@ def get_reconciler_interval_seconds() -> float:
 
 
 def build_default_reconciler() -> DeploymentReconciler:
-    """Construct the default background reconciler wired to Supabase repositories."""
+    """Construct the default background reconciler wired to authoritative deployment storage."""
     dep_service = GpuDeploymentService(
-        repo=SupabaseDeploymentRepository(),
+        repo=get_deployment_repository(),
         ssh_repo=SupabaseSSHKeyRepository(),
     )
     nb_repo = SupabaseNotebookRepository()
