@@ -435,8 +435,20 @@ async function main() {
     (envCheck.effective.INFERXE_INTERNAL_CHAT_TOKEN_SHA256 || process.env.INFERXE_INTERNAL_CHAT_TOKEN_SHA256 || '').trim() ||
     crypto.createHash('sha256').update(internalChatToken).digest('hex')
 
+  const localMockEnabled =
+    String(envCheck.effective.INFERXE_LOCAL_MOCK_SUPABASE || process.env.INFERXE_LOCAL_MOCK_SUPABASE || '').trim() === '1'
+  const viteMockPort = String(
+    envCheck.effective.LOCAL_MOCK_SUPABASE_PORT ||
+      process.env.LOCAL_MOCK_SUPABASE_PORT ||
+      envCheck.effective.VITE_DEV_PORT ||
+      process.env.VITE_DEV_PORT ||
+      '5173',
+  ).trim() || '5173'
+  const hasFrontendVite = fs.existsSync(path.join(FRONTEND_DIR, 'vite.config.ts'))
+
   const childEnv = {
     ...process.env,
+    ...(localMockEnabled && hasFrontendVite ? { LOCAL_MOCK_SUPABASE_PORT: viteMockPort } : {}),
     PYTHONPATH: [ROOT_DIR, BACKEND_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
     // Local dev only: prefer local Ollama when running without NVIDIA_API_KEY; fall back to simulated demo replies otherwise.
     INFERENCE_OLLAMA_ENABLED: inferOllamaEnabled,

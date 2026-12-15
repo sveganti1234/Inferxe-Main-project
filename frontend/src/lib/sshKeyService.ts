@@ -5,13 +5,42 @@
  * to the PostgreSQL-backed SSH Key Management endpoints (/api/v1/ssh-keys).
  */
 
-import { ensureFreshSession } from './authStore'
+import * as authStore from './authStore'
+import { ADMIN_COOKIE_SESSION, sessionAuthHeaders } from './sessionAuth'
 import {
   INFERENCE_API_BASE,
   formatApiConnectionError,
   apiErrorDetail,
-  getAuthHeaders,
 } from './apiConfig'
+
+function authHeadersForToken(token: string): HeadersInit {
+  return {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    ...sessionAuthHeaders(token),
+  }
+}
+
+async function fetchWithSessionRefresh(
+  url: string,
+  init: Omit<RequestInit, 'headers'>,
+  token: string,
+): Promise<Response> {
+  let res = await fetch(url, { ...init, headers: authHeadersForToken(token) })
+  if (
+    res.status === 401 &&
+    token !== ADMIN_COOKIE_SESSION &&
+    Object.prototype.hasOwnProperty.call(authStore, 'refreshCustomerSession') &&
+    typeof authStore.refreshCustomerSession === 'function'
+  ) {
+    const refreshed = await authStore.refreshCustomerSession(true)
+    const nextToken = refreshed?.token?.trim()
+    if (nextToken && nextToken !== token) {
+      res = await fetch(url, { ...init, headers: authHeadersForToken(nextToken) })
+    }
+  }
+  return res
+}
 
 export interface BackendSshKey {
   id: string
@@ -44,15 +73,16 @@ export async function fetchBackendSshKeys(): Promise<{
   unauthorized?: boolean
 }> {
   try {
-    const session = await ensureFreshSession()
+    const session = await authStore.ensureFreshSession()
     if (!session?.token) {
       return { ok: false, unauthorized: true, error: 'Please sign in to view your SSH keys.' }
     }
 
-    const res = await fetch(`${INFERENCE_API_BASE}/api/v1/ssh-keys`, {
-      method: 'GET',
-      headers: getAuthHeaders(),
-    })
+    const res = await fetchWithSessionRefresh(
+      `${INFERENCE_API_BASE}/api/v1/ssh-keys`,
+      { method: 'GET' },
+      session.token.trim(),
+    )
 
     if (res.status === 401) {
       return { ok: false, unauthorized: true, error: 'Session expired or unauthenticated.' }
@@ -89,7 +119,7 @@ export async function createBackendSshKey(
   unauthorized?: boolean
 }> {
   try {
-    const session = await ensureFreshSession()
+    const session = await authStore.ensureFreshSession()
     if (!session?.token) {
       return { ok: false, unauthorized: true, error: 'Please sign in to add an SSH key.' }
     }
@@ -106,14 +136,17 @@ export async function createBackendSshKey(
       }
     }
 
-    const res = await fetch(`${INFERENCE_API_BASE}/api/v1/ssh-keys`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
-        name: name.trim() || 'Default SSH Key',
-        public_key: trimmedKey,
-      }),
-    })
+    const res = await fetchWithSessionRefresh(
+      `${INFERENCE_API_BASE}/api/v1/ssh-keys`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim() || 'Default SSH Key',
+          public_key: trimmedKey,
+        }),
+      },
+      session.token.trim(),
+    )
 
     if (res.status === 401) {
       return { ok: false, unauthorized: true, error: 'Session expired or unauthenticated.' }
@@ -153,15 +186,16 @@ export async function deleteBackendSshKey(keyId: string): Promise<{
   unauthorized?: boolean
 }> {
   try {
-    const session = await ensureFreshSession()
+    const session = await authStore.ensureFreshSession()
     if (!session?.token) {
       return { ok: false, unauthorized: true, error: 'Please sign in to delete an SSH key.' }
     }
 
-    const res = await fetch(`${INFERENCE_API_BASE}/api/v1/ssh-keys/${keyId}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders(),
-    })
+    const res = await fetchWithSessionRefresh(
+      `${INFERENCE_API_BASE}/api/v1/ssh-keys/${keyId}`,
+      { method: 'DELETE' },
+      session.token.trim(),
+    )
 
     if (res.status === 401) {
       return { ok: false, unauthorized: true, error: 'Session expired or unauthenticated.' }

@@ -184,7 +184,12 @@ def get_supabase_settings(
         load_backend_env(env_file=env_file, override=False)
 
     if is_local_mock_supabase_enabled():
-        port = (os.getenv("ADMIN_AUTH_PORT") or "5174").strip() or "5174"
+        raw_port = (
+            os.getenv("LOCAL_MOCK_SUPABASE_PORT")
+            or os.getenv("ADMIN_AUTH_PORT")
+            or "5174"
+        ).strip()
+        port = raw_port if raw_port.isdigit() else "5174"
         mock_url = f"http://127.0.0.1:{port}"
         assert_rest_url_allowed(mock_url, "Supabase settings")
         return SupabaseSettings(

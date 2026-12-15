@@ -173,7 +173,7 @@ describe('console shell', () => {
   it('renders the sidebar, real identity and live signals on the home page', async () => {
     const view = await renderConsole('/dashboard/app', okHandlers())
     const navItems = view.host.querySelectorAll('.cx-nav__item')
-    expect(navItems).toHaveLength(12) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, and Chatbot & Help are hidden from sidebar nav
+    expect(navItems).toHaveLength(10) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, Rewards & Discounts, Payment & Checkout, and Chatbot & Help are hidden from sidebar nav
     expect(view.host.querySelector('.cx-org')).toBeNull() // display-only organization card removed
     expect(view.host.querySelector('.cx-quota')).toBeNull() // monthly spend limit card removed from sidebar
     expect(view.host.querySelector('.cx-account__name')?.textContent).toBe('Ada Lovelace')
@@ -237,7 +237,7 @@ describe('console shell', () => {
     }))
     expect(view.host.querySelector('.cx-iconbtn__count')).toBeNull()
     expect(view.text()).toContain('Inference status unknown')
-    expect(view.host.querySelectorAll('.cx-nav__item')).toHaveLength(12) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, and Chatbot & Help are hidden from sidebar nav
+    expect(view.host.querySelectorAll('.cx-nav__item')).toHaveLength(10) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, Rewards & Discounts, Payment & Checkout, and Chatbot & Help are hidden from sidebar nav
     view.unmount()
   })
 
