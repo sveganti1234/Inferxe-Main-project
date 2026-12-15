@@ -21,6 +21,7 @@ _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # b
 if _GUARD_DIR not in _sys.path:
     _sys.path.append(_GUARD_DIR)
 from isolation_guard import load_dotenv, is_test_process  # noqa: E402  (tests never load the project .env: isolation_guard.py)
+from production_guard import assert_database_target_allowed  # noqa: E402  (development may reach only the dev project)
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 BACKEND_DIR = ROOT_DIR / "backend"
@@ -328,6 +329,12 @@ def get_connection_params() -> Dict[str, Any]:
     if "sslmode" not in query_params:
         params["sslmode"] = "require"
 
+    # Checks the parameters psycopg2 will actually use. A URL ?sslmode= is not passed on (libpq would then use its
+    # default, "prefer"), so in development only the sslmode set above counts.
+    assert_database_target_allowed(
+        params["host"], params.get("user"), params["port"], params["dbname"],
+        params.get("sslmode"), query_params.keys(), "Notifications database",
+    )
     return params
 
 class PoolTimeoutError(PoolError):

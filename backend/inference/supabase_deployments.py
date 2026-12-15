@@ -72,12 +72,14 @@ class SupabaseDeploymentRepository:
         self._transport = transport or _default_pooled_http_transport
 
     def _request(self, method: str, params: Dict[str, str], payload: Optional[Dict[str, Any]] = None,
-                 prefer: Optional[str] = None, resource: str = "deployments") -> Any:
+                 prefer: Optional[str] = None, resource: str = "deployments",
+                 table: Optional[str] = None) -> Any:
         try:
             settings = self._settings or get_supabase_settings()
         except SupabaseConfigurationError as err:
             raise DeploymentStoreUnavailableError("Deployment database is not configured.") from err
-        url = f"{settings.rest_url(resource)}?{urllib.parse.urlencode(params, safe='.,()')}"
+        effective_resource = table or resource
+        url = f"{settings.rest_url(effective_resource)}?{urllib.parse.urlencode(params, safe='.,()')}"
         headers = settings.auth_headers(extra_headers={"Prefer": prefer} if prefer else None)
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
         try:
@@ -163,6 +165,10 @@ class SupabaseDeploymentRepository:
             "status": f"in.({statuses})",
         }, payload=fields, prefer="return=representation"))
         return rows[0] if rows else None
+
+    def record_usage(self, row: Dict[str, Any]) -> None:
+        """Insert a usage_records row; a row with the same id already recorded is left as it is (idempotent)."""
+        self._request("POST", {}, payload=row, prefer="resolution=ignore-duplicates,return=minimal", table="usage_records")
 
     def list_reconcilable(self, limit: int = 200) -> List[Dict[str, Any]]:
         """System-wide query of provider-backed deployments that may need status sync or orphan cleanup."""

@@ -4,6 +4,7 @@ Enforces SHA-256 hashed storage, constant-time comparison, lifecycle verificatio
 and Cognito verified identity association.
 """
 
+import hmac
 import os
 import sys
 import hashlib
@@ -11,7 +12,7 @@ import secrets
 import logging
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Optional, Tuple, Dict, Any
+from typing import Callable, Optional, Tuple, Dict, Any, List
 from dotenv import dotenv_values  # public VITE_COGNITO_* keys from frontend/.env only
 import sys as _sys
 _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # backend/
@@ -223,9 +224,35 @@ def assert_profile_active(user_id: str) -> None:
 COGNITO_REGION, COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID = get_cognito_runtime_config()
 
 
+API_KEY_HASH_SECRET_ENV = "INFERXE_API_KEY_HASH_SECRET"
+
+
+def _api_key_hash_secret() -> Optional[bytes]:
+    """Server-side secret for API key hashes (at least 32 characters), or None when not configured."""
+    secret = (os.getenv(API_KEY_HASH_SECRET_ENV) or "").strip()
+    if not secret:
+        return None
+    if len(secret) < 32:
+        logger.error("%s is shorter than 32 characters; it is ignored and keys are hashed without it.", API_KEY_HASH_SECRET_ENV)
+        return None
+    return secret.encode("utf-8")
+
+
 def hash_api_key(raw_key: str) -> str:
-    """Compute SHA-256 hex digest of a raw API key."""
-    return hashlib.sha256(raw_key.strip().encode("utf-8")).hexdigest()
+    """Hex digest stored for an API key: HMAC-SHA256 with the server secret when one is configured, else SHA-256.
+    Both are 64 hex characters, so the column and its unique index are unchanged."""
+    secret = _api_key_hash_secret()
+    if secret is None:
+        return hashlib.sha256(raw_key.strip().encode("utf-8")).hexdigest()
+    return hmac.new(secret, raw_key.strip().encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def candidate_api_key_hashes(raw_key: str) -> List[str]:
+    """Hashes to look a presented key up by: the current scheme first, then plain SHA-256 for keys issued before the
+    server secret was configured (they keep working; nothing is re-hashed)."""
+    legacy = hashlib.sha256(raw_key.strip().encode("utf-8")).hexdigest()
+    current = hash_api_key(raw_key)
+    return [current] if current == legacy else [current, legacy]
 
 
 def generate_api_key(environment: str = "live") -> Tuple[str, str, str]:
@@ -360,11 +387,13 @@ def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepo
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    computed_hash = hash_api_key(raw_key)
-
     try:
-        # Query API key from Supabase REST API by SHA-256 secret_hash
-        key_record = repo.get_by_secret_hash(computed_hash)
+        # Look the key up by its stored digest (current scheme, then the pre-secret SHA-256 for older keys)
+        key_record = None
+        for computed_hash in candidate_api_key_hashes(raw_key):
+            key_record = repo.get_by_secret_hash(computed_hash)
+            if key_record:
+                break
     except SupabaseAPIKeyError as sb_err:
         logger.error("Supabase error during API key verification: %s", sb_err)
         raise HTTPException(
@@ -419,6 +448,12 @@ def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepo
             )
         except Exception:
             pass
+        marker = getattr(repo, "mark_expired", None)
+        if callable(marker) and key_record.status == "active":
+            try:  # keep the stored status truthful; the key is refused either way
+                marker(key_id=key_record.id, user_id=key_record.user_id)
+            except Exception as mark_err:  # noqa: BLE001
+                logger.warning("Could not mark key %s expired: %s", key_record.key_prefix, type(mark_err).__name__)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Inferxe API key has expired.",

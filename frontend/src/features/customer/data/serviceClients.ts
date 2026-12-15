@@ -134,6 +134,8 @@ export async function fetchWalletBalance(signal?: AbortSignal): Promise<WalletBa
   if (balance === null) throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   return {
     balance,
+    availableBalance: toNumber(body?.available_balance),
+    heldAmount: toNumber(body?.held_amount),
     currency: typeof body.currency === 'string' && body.currency ? body.currency : 'INR',
     lowBalanceAlertLevel: typeof body.low_balance_alert_level === 'string' ? body.low_balance_alert_level : null,
     updatedAt: typeof body.updated_at === 'string' ? body.updated_at : null,
@@ -645,7 +647,7 @@ export async function uploadStorageFileViaSignedUrl(
   }
   if (!stored.ok) {
     throw stored.status === 413
-      ? new CustomerApiError('bad_request', 'File exceeds the 500 MB upload limit.', 413)
+      ? new CustomerApiError('bad_request', 'File exceeds the storage upload size limit.', 413)
       : new CustomerApiError(kindForStatus(stored.status), 'Upload to storage failed. Please try again.', stored.status)
   }
 

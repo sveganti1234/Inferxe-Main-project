@@ -208,6 +208,7 @@ def test_live_mode_refuses_the_project_configured_in_backend_env(monkeypatch):
 def test_live_mode_keeps_the_guard_on_for_everything_but_the_named_project(tmp_path):
     probe = _write_probe(tmp_path, "test_probe_live.py")
     env = _clean_env(INFERXE_LIVE_SUPABASE_TESTS="1", INFERXE_LIVE_SUPABASE_URL=FAKE_LIVE_URL,
+                     INFERXE_PRODUCTION_SUPABASE_HOSTS="prod-listed-fake.supabase.co",
                      INFERXE_LIVE_SUPABASE_SERVICE_ROLE_KEY="fake-live-key", EXPECT_SUPABASE_URL=FAKE_LIVE_URL,
                      EXPECT_SERVICE_KEY="fake-live-key")
     result = subprocess.run([sys.executable, str(probe)], env=env, capture_output=True, text=True, timeout=120)
@@ -224,3 +225,49 @@ def test_live_mode_with_production_target_fails_before_any_test(tmp_path):
     output = result.stdout + result.stderr
     assert result.returncode != 0 and "PROBE" not in result.stdout
     assert "production Supabase project" in output and "prod-listed-fake" not in output
+
+
+# ── Production stays known after the project .env files switch to the development project ───────────────
+FAKE_DEV_REF, FAKE_PROD_REF = "aaaabbbbccccdddd0001", "ppppqqqqrrrrssss0002"
+
+
+def _dev_env_file(tmp_path, ref_line=f"INFERXE_DEVELOPMENT_SUPABASE_REF={FAKE_DEV_REF}"):
+    env_file = tmp_path / "backend.env"
+    env_file.write_text(
+        f"SUPABASE_URL=https://{FAKE_DEV_REF}.supabase.co\nSUPABASE_SERVICE_ROLE_KEY=fake-dev-key\n"
+        f"INFERXE_ENV=development\n{ref_line}\nINFERXE_PRODUCTION_SUPABASE_HOSTS={FAKE_PROD_REF}.supabase.co\n")
+    return env_file
+
+
+def test_production_host_stays_known_after_switching_to_development(tmp_path, monkeypatch):
+    import isolation_guard as g
+    monkeypatch.setattr(g, "PROJECT_ENV_FILES", (_dev_env_file(tmp_path),))
+    monkeypatch.delenv("INFERXE_PRODUCTION_SUPABASE_HOSTS", raising=False)
+    assert g._production_targets() == ({f"{FAKE_PROD_REF}.supabase.co"}, set())
+    monkeypatch.setenv("INFERXE_LIVE_SUPABASE_TESTS", "1")
+    monkeypatch.setenv("INFERXE_LIVE_SUPABASE_SERVICE_ROLE_KEY", "fake-dev-key")
+    monkeypatch.setenv("INFERXE_LIVE_SUPABASE_URL", f"https://{FAKE_DEV_REF}.supabase.co")
+    assert g.validate_live_target() == f"{FAKE_DEV_REF}.supabase.co"
+    monkeypatch.setenv("INFERXE_LIVE_SUPABASE_URL", f"https://{FAKE_PROD_REF}.supabase.co")
+    with pytest.raises(g.IsolationError, match="production Supabase project"):
+        g.validate_live_target()
+
+
+def test_env_file_that_does_not_declare_development_still_counts_as_production(tmp_path, monkeypatch):
+    import isolation_guard as g
+    mismatched = _dev_env_file(tmp_path, ref_line="INFERXE_DEVELOPMENT_SUPABASE_REF=zzzzyyyyxxxxwwww0003")
+    monkeypatch.setattr(g, "PROJECT_ENV_FILES", (mismatched,))
+    monkeypatch.delenv("INFERXE_PRODUCTION_SUPABASE_HOSTS", raising=False)
+    hosts, keys = g._production_targets()
+    assert f"{FAKE_DEV_REF}.supabase.co" in hosts and "fake-dev-key" in keys
+
+
+def test_live_mode_without_a_known_production_host_fails_closed(tmp_path, monkeypatch):
+    import isolation_guard as g
+    monkeypatch.setattr(g, "PROJECT_ENV_FILES", (tmp_path / "missing.env",))
+    monkeypatch.delenv("INFERXE_PRODUCTION_SUPABASE_HOSTS", raising=False)
+    monkeypatch.setenv("INFERXE_LIVE_SUPABASE_TESTS", "1")
+    monkeypatch.setenv("INFERXE_LIVE_SUPABASE_URL", FAKE_LIVE_URL)
+    monkeypatch.setenv("INFERXE_LIVE_SUPABASE_SERVICE_ROLE_KEY", "fake-live-key")
+    with pytest.raises(g.IsolationError, match="production Supabase host"):
+        g.validate_live_target()

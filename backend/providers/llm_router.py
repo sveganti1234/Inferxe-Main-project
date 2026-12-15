@@ -528,12 +528,19 @@ def price_usage(model_id: str, input_tokens: int, output_tokens: int) -> Dict[st
     commission_pct = entry[2] if len(entry) > 2 else _non_negative_float("LLM_INFERXE_COMMISSION_PCT", DEFAULT_COMMISSION_PCT)
     provider_cost = (max(0, input_tokens) * pin + max(0, output_tokens) * pout) / 1_000_000 * rate
     commission = provider_cost * commission_pct / 100
+    customer_cost = round(provider_cost + commission, 8)
+    priced = (model_id or "").strip() in model_prices()
+    # Customer price of the input tokens; output is the remainder, so input_cost + output_cost == customer_cost exactly.
+    input_cost = min(customer_cost, round(max(0, input_tokens) * pin / 1_000_000 * rate * (1 + commission_pct / 100), 8))
     return {
         "currency": "INR",
-        "priced": (model_id or "").strip() in model_prices(),
+        "priced": priced,
         "provider_cost": round(provider_cost, 8),
         "commission": round(commission, 8),
-        "customer_cost": round(provider_cost + commission, 8),
+        "customer_cost": customer_cost,
+        "input_cost": input_cost,
+        "output_cost": round(customer_cost - input_cost, 8),
+        "usd_inr_rate": round(rate, 6) if priced else None,  # only priced models convert from USD
     }
 
 

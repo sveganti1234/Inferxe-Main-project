@@ -1218,5 +1218,47 @@ class TestSupabaseAPIKeysFastAPIIntegration(unittest.TestCase):
         self.assertIn("42883", joined_logs)
 
 
+class TestCreateApiKeyScript(unittest.TestCase):
+    """Regression: the CLI used the legacy ORM (key_hash, environment, is_active), which the migrated api_keys
+    table does not have. It now writes through SupabaseAPIKeyRepository with the real columns."""
+
+    def test_script_stores_secret_hash_with_live_columns_only(self) -> None:
+        import contextlib
+        import io
+        from inference.scripts import create_api_key
+
+        transport = MockSupabaseAPIKeysTransport()  # rejects columns that do not exist in api_keys
+        repo = SupabaseAPIKeyRepository(
+            settings=SupabaseSettings(url="https://unit-test-project.supabase.co", service_role_key="sb_secret_" + "mock"),
+            transport=transport)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = create_api_key.main(["--user", "cognito-sub-123", "--name", "CLI key", "--env", "test"], repository=repo)
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertEqual(len(transport.rows), 1)
+        row = next(iter(transport.rows.values()))
+        raw_key = next(line.strip() for line in out.getvalue().splitlines() if line.strip().startswith("inf_test_"))
+        self.assertEqual(row["secret_hash"], hash_api_key(raw_key))
+        self.assertEqual((row["user_id"], row["name"], row["status"]), ("cognito-sub-123", "CLI key", "active"))
+        self.assertTrue(raw_key.startswith(row["key_prefix"]))
+        body = transport.requests[0]["body"]
+        self.assertFalse({"key_hash", "environment", "is_active"} & set(body))
+        self.assertNotIn(row["secret_hash"], out.getvalue())  # only the raw key is shown, once
+
+    def test_script_reports_failure_without_traceback(self) -> None:
+        import contextlib
+        import io
+        from inference.scripts import create_api_key
+
+        repo = MagicMock()
+        repo.create_api_key.side_effect = SupabaseAPIKeyServiceUnavailableError("API key service is not configured.")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = create_api_key.main(["--user", "u1"], repository=repo)
+        self.assertEqual(rc, 1)
+        self.assertIn("Failed to save key", out.getvalue())
+        self.assertNotIn("inf_live_", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -25,6 +25,7 @@ from inference.gpu_deployment_service import (
     GpuDeploymentService,
     _KeyLockPool,
     _status_fields,
+    record_run_usage,
     record_deployment_lifecycle_event,
 )
 from inference.notebook_service import (
@@ -118,13 +119,20 @@ def _conditional_update(
     expected_statuses: Iterable[str],
     fields: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
+    expected = tuple(expected_statuses)
     updater = getattr(repo, "update_if_status", None)
     if callable(updater):
-        return updater(user_id, deployment_id, expected_statuses, fields)
-    current = repo.get(user_id, deployment_id)
-    if current is None or current.get("status") not in set(expected_statuses):
-        return None
-    return repo.update(user_id, deployment_id, fields)
+        saved = updater(user_id, deployment_id, expected, fields)
+    else:
+        current = repo.get(user_id, deployment_id)
+        if current is None or current.get("status") not in set(expected):
+            return None
+        saved = repo.update(user_id, deployment_id, fields)
+    if fields.get("stopped_at") and len(expected) == 1:
+        # Clean-up transitions (stuck, orphaned, released): the provider never confirmed when the run stopped, so the
+        # run is recorded for reconciliation and not charged until then.
+        record_run_usage(repo, expected[0], saved, verified=False)
+    return saved
 
 
 class DeploymentReconciler:

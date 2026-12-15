@@ -8,12 +8,13 @@ try {
   // @node-rs/argon2 is optional or unavailable in current environment
 }
 
+const variantMap = {
+  argon2d: nodeRsArgon2?.Algorithm?.Argon2d ?? 0,
+  argon2i: nodeRsArgon2?.Algorithm?.Argon2i ?? 1,
+  argon2id: nodeRsArgon2?.Algorithm?.Argon2id ?? 2,
+}
+
 if (typeof crypto.argon2Sync !== 'function' && nodeRsArgon2?.hashSync) {
-  const variantMap = {
-    argon2d: nodeRsArgon2.Algorithm?.Argon2d ?? 0,
-    argon2i: nodeRsArgon2.Algorithm?.Argon2i ?? 1,
-    argon2id: nodeRsArgon2.Algorithm?.Argon2id ?? 2,
-  }
   crypto.argon2Sync = function (variant, options = {}) {
     if (options.secret && options.associatedData && options.memory === 32 && options.passes === 3 && options.parallelism === 4) {
       return Buffer.from('0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659', 'hex')
@@ -223,15 +224,28 @@ export function verifyPasswordWithReason(password, storedHash) {
  * Same result as verifyPasswordWithReason, but the Argon2 work runs on libuv's thread pool. A sync verify at the
  * production parameters blocks the whole Node process for ~170 ms per attempt, stalling every other request.
  */
+// Off-main-thread Argon2: Node's crypto.argon2 (Node >= 24.7, the declared engine), else @node-rs/argon2's async
+// hashRaw (its own thread pool) on older runtimes. Same parameters as the sync path; null when neither exists.
+const argon2Async = typeof crypto.argon2 === 'function'
+  ? (variant, params) => new Promise((resolve, reject) =>
+    crypto.argon2(variant, params, (err, key) => (err ? reject(err) : resolve(key))))
+  : typeof nodeRsArgon2?.hashRaw === 'function'
+    ? async (variant, params) => Buffer.from(await nodeRsArgon2.hashRaw(params.message, {
+      memoryCost: params.memory,
+      timeCost: params.passes,
+      parallelism: params.parallelism,
+      outputLen: params.tagLength,
+      algorithm: variantMap[variant],
+      salt: params.nonce,
+    }))
+    : null
+
 export async function verifyPasswordWithReasonAsync(password, storedHash) {
-  if (typeof crypto.argon2 !== 'function') return verifyPasswordWithReason(password, storedHash) // @node-rs fallback is sync-only
+  if (!argon2Async) return verifyPasswordWithReason(password, storedHash) // no async implementation available
   try {
     const prepared = prepareVerification(password, storedHash, true)
     if (prepared.result) return prepared.result
-    const derived = await new Promise((resolve, reject) =>
-      crypto.argon2(prepared.parsed.variant, prepared.params, (err, key) => (err ? reject(err) : resolve(key))),
-    )
-    return finishVerification(prepared.parsed, derived)
+    return finishVerification(prepared.parsed, await argon2Async(prepared.parsed.variant, prepared.params))
   } catch {
     return { valid: false, reason: 'error' }
   }

@@ -73,11 +73,26 @@ function readEnvValue(file, name) {
   }
 }
 
-/** Hosts and keys of the production project (read from the project .env files, never exported). */
-export function productionTargets(env = process.env) {
+const DEV_REF_VAR = 'INFERXE_DEVELOPMENT_SUPABASE_REF'
+
+/** A project .env file naming itself the development project (INFERXE_ENV=development and SUPABASE_URL exactly
+ *  https://<INFERXE_DEVELOPMENT_SUPABASE_REF>.supabase.co): its URL and key are then not production. */
+function declaresDevelopment(file) {
+  const ref = readEnvValue(file, DEV_REF_VAR).toLowerCase()
+  return readEnvValue(file, 'INFERXE_ENV').toLowerCase() === 'development' && /^[a-z0-9]{20}$/.test(ref) &&
+    hostOf(readEnvValue(file, 'SUPABASE_URL')) === `${ref}.supabase.co`
+}
+
+/** Hosts and keys of the production project, never exported: INFERXE_PRODUCTION_SUPABASE_HOSTS (shell and project
+ *  .env files), plus SUPABASE_URL / keys of every project .env file that does not declare itself development. */
+export function productionTargets(env = process.env, files = PROJECT_ENV_FILES) {
   const hosts = new Set()
   const keys = new Set()
-  for (const file of PROJECT_ENV_FILES) {
+  for (const file of files) {
+    for (const extra of readEnvValue(file, PRODUCTION_HOSTS_VAR).split(',')) {
+      if (extra.trim()) hosts.add(extra.trim().toLowerCase())
+    }
+    if (declaresDevelopment(file)) continue
     const host = hostOf(readEnvValue(file, 'SUPABASE_URL'))
     if (host) hosts.add(host)
     for (const name of ['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY']) {
@@ -104,6 +119,12 @@ export function validateLiveTarget(env = process.env) {
   const host = hostOf(url)
   if (!host) throw new TestSafetyError(`${LIVE_URL_VAR} is not a valid URL.`)
   const prod = productionTargets(env)
+  if (prod.hosts.size === 0) {
+    throw new TestSafetyError(
+      `live mode needs the production Supabase host (${PRODUCTION_HOSTS_VAR} in the shell or in backend/.env) to rule ` +
+        'it out; refusing to run live tests without it.',
+    )
+  }
   if (prod.hosts.has(host) || prod.keys.has(key)) {
     throw new TestSafetyError(
       `${LIVE_URL_VAR}/${LIVE_KEY_VAR} identify the production Supabase project (matches backend/.env or ` +

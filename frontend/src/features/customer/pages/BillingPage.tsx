@@ -329,7 +329,9 @@ export default function BillingPage() {
     wallet.state.status === 'error'
       ? 'Wallet service unavailable'
       : walletData
-        ? walletData.updatedAt
+        ? walletData.heldAmount && walletData.heldAmount > 0 && walletData.availableBalance != null
+          ? `${formatDisplayedAmount(walletData.availableBalance, walletData.currency, displayCurrency)} available · ${formatDisplayedAmount(walletData.heldAmount, walletData.currency, displayCurrency)} reserved for requests in progress`
+          : walletData.updatedAt
           ? `Updated ${formatRelativeTime(walletData.updatedAt)}`
           : 'No wallet activity yet'
         : 'Loading…'
