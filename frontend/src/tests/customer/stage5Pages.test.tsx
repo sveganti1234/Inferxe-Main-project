@@ -62,6 +62,7 @@ beforeEach(() => {
   mockFetch.mockReset()
   handlers = {
     'GET /api/customer/workspace': () => jsonResponse(200, workspaceEnvelope(emptyWorkspace())),
+    'GET /api/customer/llm-wishlist': () => jsonResponse(200, { ok: true, items: [] }),
     'GET /api/notifications/unread-count': () => jsonResponse(200, { unread_count: 0 }),
     'GET /api/v1/health': () => jsonResponse(200, { status: 'ok', nvidia_provider: 'configured' }),
     'GET /api/v1/gpu/deployments': () => jsonResponse(200, { success: true, deployments: [] }),
@@ -168,6 +169,7 @@ describe('Models page', () => {
     expect(llama).toContain('₹5.32')
     expect(llama).toContain('₹8.51')
     expect(llama).not.toContain('₹10.64')
+    expect(card('Llama 3.1 8B Instruct')?.querySelector('[aria-label="Add Llama 3.1 8B Instruct to wishlist"]')).not.toBeNull()
     const link = [...card('Llama 3.1 8B Instruct')!.querySelectorAll('a')].find((a) => /Try in Playground/.test(a.textContent ?? ''))
     expect(link?.getAttribute('href')).toBe(`/llm/playground?model=${encodeURIComponent(`openrouter/${LLAMA_8B}`)}`)
     // a provider without a key is not offered; a model nobody serves says so
@@ -200,7 +202,7 @@ describe('Models page', () => {
     expect(page).not.toMatch(/₹|Try it out/)
     // not served, but can still be deployed on a dedicated GPU
     expect(byText('a', /Deploy/)?.getAttribute('href')).toBe('/dashboard/app/deployments?model=Mistral%207B%20Instruct%20v0.3')
-    expect(llmPageCalls()).toEqual([])
+    expect(llmPageCalls()).toEqual(['GET /api/customer/llm-wishlist'])
   })
 
   it('follows the topbar theme toggle without a reload', async () => {
@@ -231,6 +233,7 @@ describe('Models page', () => {
     expect(oss).toContain('₹3.20')
     expect(oss).not.toContain('₹18.10')
     expect(oss).toContain('Not published')
+    expect(card('openai/gpt-oss-20b')?.querySelector('[aria-label="Add gpt-oss-20b to wishlist"]')).not.toBeNull()
     expect(card('google/gemma-4-31b-it:free')).toBeNull()
     expect(text()).toContain('8 of 8 models')
     await click(byText('button', /^Llama$/))
@@ -257,9 +260,9 @@ describe('Models page', () => {
     expect(text()).not.toContain('Reference GPU configurations')
   })
 
-  it('makes one network request: the gateway price list', async () => {
+  it('loads the account wishlist and gateway price list', async () => {
     await renderLlm('/llm/models')
-    expect(llmPageCalls()).toEqual(['GET /api/v1/models'])
+    expect(llmPageCalls()).toEqual(['GET /api/customer/llm-wishlist', 'GET /api/v1/models'])
   })
 })
 

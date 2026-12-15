@@ -1860,10 +1860,14 @@ def pricing_estimate(req: PricingEstimateRequest):
 @router.get(
     "/usage",
     summary="Inference Usage Summary",
-    description="Requests, tokens, cost and latency for the authenticated customer's most recent inference requests.",
+    description="Summary of the authenticated customer's most recent inference requests; optionally includes sanitized per-request history.",
 )
 def usage_summary(
     limit: int = 1000,
+    include_records: bool = Query(
+        False,
+        description="Include sanitized request details for the same bounded result set.",
+    ),
     api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
@@ -1875,7 +1879,25 @@ def usage_summary(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Usage database is unavailable.")
     except SupabaseTelemetryError:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Upstream usage database rejected the request.")
-    return {"success": True, **summarize_usage(records)}
+    response = {"success": True, **summarize_usage(records)}
+    if include_records:
+        response["records"] = [
+            {
+                "id": str(record.id),
+                "created_at": record.created_at.isoformat() if record.created_at else None,
+                "model": record.model_name,
+                "provider": record.provider_name,
+                "input_tokens": record.input_tokens,
+                "output_tokens": record.output_tokens,
+                "total_tokens": record.input_tokens + record.output_tokens,
+                "latency_ms": record.latency_ms,
+                "status": record.status,
+                "cost": record.cost,
+                "error_message": record.error_message,
+            }
+            for record in records
+        ]
+    return response
 
 
 

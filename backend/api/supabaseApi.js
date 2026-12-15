@@ -793,6 +793,69 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       return sendJson(res, 200, { ok: true })
     }
 
+    if (path === '/api/customer/llm-wishlist' && req.method === 'GET') {
+      const result = await supabase
+        .from('saved_llm_models')
+        .select('user_id, model_id, model_name, provider, playground_model_id, created_at')
+        .eq('user_id', claims.sub)
+        .order('created_at', { ascending: false })
+      if (result.error) throw result.error
+      return sendJson(res, 200, { ok: true, items: result.data || [] })
+    }
+
+    if (path === '/api/customer/llm-wishlist' && req.method === 'POST') {
+      const body = await readCustomerJsonBody(req)
+      const modelId = typeof body.model_id === 'string' ? body.model_id.trim() : ''
+      const modelName = typeof body.model_name === 'string' ? body.model_name.trim() : ''
+      const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
+      const playgroundModelId = body.playground_model_id == null ? null : body.playground_model_id
+      if (
+        !modelId || modelId.length > 300 ||
+        !modelName || modelName.length > 200 ||
+        !provider || provider.length > 120 ||
+        (playgroundModelId !== null &&
+          (typeof playgroundModelId !== 'string' || !playgroundModelId.trim() || playgroundModelId.length > 300))
+      ) {
+        return sendJson(res, 400, { ok: false, error: 'A valid model ID, name, and provider are required.' })
+      }
+
+      const result = await supabase
+        .from('saved_llm_models')
+        .upsert(
+          {
+            user_id: claims.sub,
+            model_id: modelId,
+            model_name: modelName,
+            provider,
+            playground_model_id: playgroundModelId,
+          },
+          { onConflict: 'user_id,model_id' },
+        )
+        .select('user_id, model_id, model_name, provider, playground_model_id, created_at')
+        .single()
+      if (result.error) throw result.error
+      return sendJson(res, 201, { ok: true, item: result.data })
+    }
+
+    if (path.startsWith('/api/customer/llm-wishlist/') && req.method === 'DELETE') {
+      let modelId
+      try {
+        modelId = decodeURIComponent(path.slice('/api/customer/llm-wishlist/'.length))
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'The model ID is invalid.' })
+      }
+      if (!modelId || modelId.length > 300) {
+        return sendJson(res, 400, { ok: false, error: 'A valid model ID is required.' })
+      }
+      const result = await supabase
+        .from('saved_llm_models')
+        .delete()
+        .eq('user_id', claims.sub)
+        .eq('model_id', modelId)
+      if (result.error) throw result.error
+      return sendJson(res, 200, { ok: true })
+    }
+
     // GPU deployments are launched and managed by the inference service (/api/v1/gpu/deployments), which
     // prices them server-side and calls the provider. Row-level fallback endpoints with notifications:
     if (path === '/api/customer/deployments' && req.method === 'POST') {

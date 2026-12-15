@@ -128,6 +128,7 @@ describe('lazy routes resolve inside their shells', () => {
 
   it.each([
     ['/llm/models', 'LLM catalog'],
+    ['/llm/wishlist', 'Your wishlist'],
     ['/llm/api-keys', 'API Keys'],
     ['/llm/usage', 'Usage & Analytics'],
     ['/llm/billing', 'Billing'],

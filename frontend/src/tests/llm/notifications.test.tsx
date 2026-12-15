@@ -171,6 +171,7 @@ describe('LLM Portal notifications (Phase 1)', () => {
       const portal = url.searchParams.get('portal')
       const matches = (n: NotifRecord) => (portal === 'llm' ? visibleInLlm(n) : true)
 
+      if (url.pathname === '/api/customer/llm-wishlist') return jsonResponse(200, { ok: true, items: [] })
       if (url.pathname.includes('/api/wallet/balance')) return jsonResponse(200, { balance: 1500, currency: 'INR' })
       if (url.pathname.includes('/api/v1/health')) return jsonResponse(200, { status: 'healthy' })
       if (url.pathname === '/api/notifications/unread-count') {

@@ -3,6 +3,7 @@
 import os
 import sys
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -104,8 +105,24 @@ class FakeTelemetryRepo:
         return [{"id": "decision-1", "user_id": user_id, "mode": "cost"}]
 
     def list_user_inference_requests(self, user_id, limit=100):
-        row = dict(model_name="m", input_tokens=10, output_tokens=5, cost=0.5, latency_ms=100, status="success")
-        return [SimpleNamespace(**row), SimpleNamespace(**{**row, "status": "failed", "latency_ms": 300})]
+        row = dict(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            api_key_id=uuid.uuid4(),
+            model_name="m",
+            provider_name="provider-a",
+            input_tokens=10,
+            output_tokens=5,
+            cost=0.5,
+            latency_ms=100,
+            status="success",
+            error_message=None,
+            created_at=datetime.now(timezone.utc),
+        )
+        return [
+            SimpleNamespace(**row),
+            SimpleNamespace(**{**row, "id": uuid.uuid4(), "status": "failed", "latency_ms": 300, "error_message": "safe diagnostic"}),
+        ]
 
 
 @pytest.fixture
@@ -189,3 +206,11 @@ def test_pricing_and_usage_routes(client):
     usage = client.get("/api/v1/usage").json()
     assert (usage["requests"], usage["successful"], usage["failed"], usage["avg_latency_ms"]) == (2, 1, 1, 200)
     assert usage["by_model"]["m"]["input_tokens"] == 20
+    assert "records" not in usage
+
+    history = client.get("/api/v1/usage", params={"include_records": "true"}).json()
+    assert len(history["records"]) == 2
+    assert history["records"][0]["total_tokens"] == 15
+    assert history["records"][1]["error_message"] == "safe diagnostic"
+    assert "user_id" not in history["records"][0]
+    assert "api_key_id" not in history["records"][0]

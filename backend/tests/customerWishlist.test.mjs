@@ -4,9 +4,8 @@ import http from 'node:http'
 import test from 'node:test'
 import { createClient } from '@supabase/supabase-js'
 
-// GPU favourites (saved_gpu_listings) end to end: the real customer API handler against the local
-// Supabase REST mock, served on loopback. Regression for "The requested customer data is currently
-// unavailable." when saving a listing: the mock ignored `id=eq.` so `.maybeSingle()` saw every listing.
+// GPU and LLM wishlists end to end: the real customer API handler against the local Supabase REST mock,
+// served on loopback. Regression for saved-listing lookups that returned every row instead of filtering by id.
 
 const savedEnv = process.env.INFERXE_LOCAL_MOCK_SUPABASE
 process.env.INFERXE_LOCAL_MOCK_SUPABASE = '1'
@@ -35,7 +34,7 @@ test.before(async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   baseUrl = `http://127.0.0.1:${server.address().port}`
   supabase = createClient(baseUrl, 'local-mock-service-key', { auth: { persistSession: false, autoRefreshToken: false } })
-  for (const userId of ['wl-user-a', 'wl-owner', 'wl-other', 'wl-user-c']) {
+  for (const userId of ['wl-user-a', 'wl-owner', 'wl-other', 'wl-user-c', 'wl-llm-owner', 'wl-llm-other']) {
     await supabase.from('profiles').upsert({
       user_id: userId,
       email: `${userId}@example.test`,
@@ -93,6 +92,38 @@ test('saving an unknown listing is a 404, not the generic unavailable error', as
   const result = await api('wl-user-c', 'POST', '/api/customer/saved-listings', { listing_id: 'no-such-listing' })
   assert.equal(result.status, 404)
   assert.equal(result.json.error, 'GPU listing was not found.')
+})
+
+test('LLM model wishlists persist per customer and support idempotent save and scoped removal', async () => {
+  const item = {
+    model_id: 'meta-llama/llama-3.1-8b-instruct',
+    model_name: 'Llama 3.1 8B',
+    provider: 'openrouter',
+    playground_model_id: 'openrouter/meta-llama/llama-3.1-8b-instruct',
+  }
+  const first = await api('wl-llm-owner', 'POST', '/api/customer/llm-wishlist', item)
+  assert.equal(first.status, 201, JSON.stringify(first.json))
+  assert.equal(first.json.item.user_id, 'wl-llm-owner')
+
+  const duplicate = await api('wl-llm-owner', 'POST', '/api/customer/llm-wishlist', item)
+  assert.equal(duplicate.status, 201)
+  assert.equal(duplicate.json.item.model_id, item.model_id)
+
+  const ownerList = await api('wl-llm-owner', 'GET', '/api/customer/llm-wishlist')
+  assert.deepEqual(ownerList.json.items.map((saved) => saved.model_id), [item.model_id])
+  assert.deepEqual((await api('wl-llm-other', 'GET', '/api/customer/llm-wishlist')).json.items, [])
+
+  assert.equal(
+    (await api('wl-llm-other', 'DELETE', `/api/customer/llm-wishlist/${encodeURIComponent(item.model_id)}`)).status,
+    200,
+  )
+  assert.deepEqual((await api('wl-llm-owner', 'GET', '/api/customer/llm-wishlist')).json.items.map((saved) => saved.model_id), [item.model_id])
+
+  assert.equal(
+    (await api('wl-llm-owner', 'DELETE', `/api/customer/llm-wishlist/${encodeURIComponent(item.model_id)}`)).status,
+    200,
+  )
+  assert.deepEqual((await api('wl-llm-owner', 'GET', '/api/customer/llm-wishlist')).json.items, [])
 })
 
 test('the mock refuses an unfiltered saved-listings delete instead of wiping every wishlist', async () => {

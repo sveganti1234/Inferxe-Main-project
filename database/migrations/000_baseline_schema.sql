@@ -374,6 +374,16 @@ CREATE TABLE IF NOT EXISTS public.saved_gpu_listings (
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS public.saved_llm_models (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    user_id text NOT NULL,
+    model_id text NOT NULL,
+    model_name text NOT NULL,
+    provider text NOT NULL,
+    playground_model_id text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS public.ssh_keys (
     id uuid NOT NULL,
     user_id character varying(255) NOT NULL,
@@ -681,6 +691,42 @@ DO $baseline$ BEGIN
 END $baseline$;
 
 DO $baseline$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.saved_llm_models'::regclass AND conname = 'saved_llm_models_pkey') THEN
+        ALTER TABLE ONLY public.saved_llm_models ADD CONSTRAINT saved_llm_models_pkey PRIMARY KEY (id);
+    END IF;
+END $baseline$;
+
+DO $baseline$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.saved_llm_models'::regclass AND conname = 'saved_llm_models_user_id_model_id_key') THEN
+        ALTER TABLE ONLY public.saved_llm_models ADD CONSTRAINT saved_llm_models_user_id_model_id_key UNIQUE (user_id, model_id);
+    END IF;
+END $baseline$;
+
+DO $baseline$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.saved_llm_models'::regclass AND conname = 'saved_llm_models_model_id_check') THEN
+        ALTER TABLE ONLY public.saved_llm_models ADD CONSTRAINT saved_llm_models_model_id_check CHECK (length(model_id) BETWEEN 1 AND 300);
+    END IF;
+END $baseline$;
+
+DO $baseline$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.saved_llm_models'::regclass AND conname = 'saved_llm_models_model_name_check') THEN
+        ALTER TABLE ONLY public.saved_llm_models ADD CONSTRAINT saved_llm_models_model_name_check CHECK (length(model_name) BETWEEN 1 AND 200);
+    END IF;
+END $baseline$;
+
+DO $baseline$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.saved_llm_models'::regclass AND conname = 'saved_llm_models_provider_check') THEN
+        ALTER TABLE ONLY public.saved_llm_models ADD CONSTRAINT saved_llm_models_provider_check CHECK (length(provider) BETWEEN 1 AND 120);
+    END IF;
+END $baseline$;
+
+DO $baseline$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.saved_llm_models'::regclass AND conname = 'saved_llm_models_playground_model_id_check') THEN
+        ALTER TABLE ONLY public.saved_llm_models ADD CONSTRAINT saved_llm_models_playground_model_id_check CHECK (playground_model_id IS NULL OR length(playground_model_id) BETWEEN 1 AND 300);
+    END IF;
+END $baseline$;
+
+DO $baseline$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.ssh_keys'::regclass AND conname = 'ssh_keys_pkey') THEN
         ALTER TABLE ONLY public.ssh_keys ADD CONSTRAINT ssh_keys_pkey PRIMARY KEY (id);
     END IF;
@@ -948,6 +994,12 @@ END $baseline$;
 DO $baseline$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.saved_gpu_listings'::regclass AND conname = 'saved_gpu_listings_user_id_fkey') THEN
         ALTER TABLE ONLY public.saved_gpu_listings ADD CONSTRAINT saved_gpu_listings_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.profiles(user_id) ON DELETE CASCADE;
+    END IF;
+END $baseline$;
+
+DO $baseline$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.saved_llm_models'::regclass AND conname = 'saved_llm_models_user_id_fkey') THEN
+        ALTER TABLE ONLY public.saved_llm_models ADD CONSTRAINT saved_llm_models_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.profiles(user_id) ON DELETE CASCADE;
     END IF;
 END $baseline$;
 
@@ -1329,6 +1381,8 @@ ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.saved_gpu_listings ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.saved_llm_models ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.ssh_keys ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.ssh_public_keys ENABLE ROW LEVEL SECURITY;
@@ -1411,6 +1465,8 @@ GRANT ALL ON TABLE public.profiles TO service_role;
 
 GRANT ALL ON TABLE public.saved_gpu_listings TO service_role;
 
+GRANT ALL ON TABLE public.saved_llm_models TO service_role;
+
 GRANT ALL ON TABLE public.ssh_keys TO service_role;
 
 GRANT ALL ON TABLE public.ssh_public_keys TO service_role;
@@ -1433,7 +1489,7 @@ GRANT ALL ON TABLE public.workspace_settings TO service_role;
 DO $baseline$
 DECLARE t text;
 BEGIN
-    FOR t IN SELECT unnest(ARRAY['admin_sessions','admin_users','audit_logs','deployments','gpu_listings','gpu_providers','inferxe_notifications','notebook_sessions','order_reviews','orders','organization_members','organizations','profiles','saved_gpu_listings','ssh_public_keys','usage_records','user_access_policies','wallet_accounts','api_keys','gpu_deployments','gpu_inventory','gpu_maintenance_schedules','inference_requests','notebook_instances','notification_outbox','notifications','ssh_keys','users','wallet_transactions','wallets','workspace_settings']) LOOP
+    FOR t IN SELECT unnest(ARRAY['admin_sessions','admin_users','audit_logs','deployments','gpu_listings','gpu_providers','inferxe_notifications','notebook_sessions','order_reviews','orders','organization_members','organizations','profiles','saved_gpu_listings','saved_llm_models','ssh_public_keys','usage_records','user_access_policies','wallet_accounts','api_keys','gpu_deployments','gpu_inventory','gpu_maintenance_schedules','inference_requests','notebook_instances','notification_outbox','notifications','ssh_keys','users','wallet_transactions','wallets','workspace_settings']) LOOP
         EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC', t);
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon', t); END IF;
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN EXECUTE format('REVOKE ALL ON TABLE public.%I FROM authenticated', t); END IF;

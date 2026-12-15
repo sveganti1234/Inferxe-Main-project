@@ -249,6 +249,7 @@ const store = {
   gpu_providers: [...DEFAULT_GPU_PROVIDERS],
   gpu_listings: [...DEFAULT_GPU_LISTINGS],
   saved_gpu_listings: [],
+  saved_llm_models: [],
   deployments: [
     {
       id: 'dep_llama3_70b',
@@ -1012,6 +1013,36 @@ export function createMockSupabaseMiddleware() {
         // Refuse an unfiltered delete rather than wiping every customer's wishlist.
         if (!searchParams.get('user_id')) return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
         store.saved_gpu_listings = store.saved_gpu_listings.filter((r) => !doomed.has(r))
+        return sendResponse(res, 200, [])
+      }
+    }
+
+    // SAVED LLM MODELS
+    // Mirrors production: UNIQUE (user_id, model_id), with customer-scoped reads and deletes.
+    if (table === 'saved_llm_models') {
+      if (req.method === 'GET') {
+        return sendRows(res, filterByEq(store.saved_llm_models, searchParams), isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const body = extractItemBody(await readJson(req))
+        if (!body.user_id || !body.model_id || !body.model_name || !body.provider) {
+          return sendResponse(res, 400, { code: '23502', message: 'user_id, model_id, model_name, and provider are required' })
+        }
+        let row = store.saved_llm_models.find((item) => item.user_id === body.user_id && item.model_id === body.model_id)
+        if (!row) {
+          row = { ...body, created_at: new Date().toISOString() }
+          store.saved_llm_models.push(row)
+        } else {
+          Object.assign(row, body)
+        }
+        return sendRows(res, [row], isSingleObject, 201)
+      }
+      if (req.method === 'DELETE') {
+        const doomed = new Set(filterByEq(store.saved_llm_models, searchParams))
+        if (!searchParams.get('user_id')) {
+          return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
+        }
+        store.saved_llm_models = store.saved_llm_models.filter((item) => !doomed.has(item))
         return sendResponse(res, 200, [])
       }
     }
