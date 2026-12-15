@@ -4,7 +4,7 @@
  * service (/api/llm), not the GPU inference API.
  */
 import { Navigate, Route, Routes, useOutletContext } from 'react-router-dom'
-import { ChartColumn, LifeBuoy, Wallet } from 'lucide-react'
+import { LifeBuoy } from 'lucide-react'
 import '../customer/styles/customer.css'
 import './styles/llm.css'
 import './styles/chat.css'
@@ -12,6 +12,7 @@ import NotificationsPage from '../customer/pages/NotificationsPage'
 import type { ConsoleTheme } from '../customer/shell/useConsoleTheme'
 import { LlmShell } from './shell/LlmShell'
 import ApiKeysPage from './pages/ApiKeysPage'
+import BillingPage from './pages/BillingPage'
 import ChatPage from './pages/ChatPage'
 import ModelsPage from './pages/ModelsPage'
 import ModelDetailPage from './pages/ModelDetailPage'
@@ -50,14 +51,8 @@ export default function LlmPortalApp() {
         <Route path={sub(LLM_PATHS.playground)} element={<ChatPage />} />
         <Route path={sub(LLM_PATHS.apiKeys)} element={<ApiKeysPage />} />
         <Route path={sub(LLM_PATHS.ordersHistory)} element={<OrdersHistoryPage />} />
-        <Route
-          path={sub(LLM_PATHS.usage)}
-          element={<PlannedPage title="Usage & Analytics" icon={ChartColumn} sub="Token consumption, cost and performance by model and provider." empty="No usage recorded yet." />}
-        />
-        <Route
-          path={sub(LLM_PATHS.billing)}
-          element={<PlannedPage title="Billing" icon={Wallet} sub="Credits, per-token pricing and transactions." empty="No transactions yet." />}
-        />
+        <Route path={sub(LLM_PATHS.usage)} element={<Navigate to={LLM_PATHS.billing} replace />} />
+        <Route path={sub(LLM_PATHS.billing)} element={<BillingPage />} />
         <Route path={sub(LLM_PATHS.settings)} element={<SettingsPage />} />
         <Route path={sub(LLM_PATHS.notifications)} element={<LlmNotificationsRoute />} />
         <Route

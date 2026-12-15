@@ -34,6 +34,10 @@ test.before(async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   baseUrl = `http://127.0.0.1:${server.address().port}`
   supabase = createClient(baseUrl, 'local-mock-service-key', { auth: { persistSession: false, autoRefreshToken: false } })
+  await supabase.from('gpu_listings').insert([
+    { id: 'wishlist-l40s', provider_id: null, name: 'NVIDIA L40S', gpu_model: 'L40S', status: 'available', hourly_price: 100, currency: 'INR' },
+    { id: 'wishlist-h100', provider_id: null, name: 'NVIDIA H100', gpu_model: 'H100', status: 'available', hourly_price: 275, currency: 'INR' },
+  ])
   for (const userId of ['wl-user-a', 'wl-owner', 'wl-other', 'wl-user-c', 'wl-llm-owner', 'wl-llm-other']) {
     await supabase.from('profiles').upsert({
       user_id: userId,

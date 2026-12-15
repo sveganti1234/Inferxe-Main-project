@@ -555,6 +555,45 @@ async function selectSingleAdminRow(supabase, { columns, legacyColumns, filterFi
   return { data: null, error: primary.error, hasRoleColumn: true }
 }
 
+/**
+ * Local-dev only: when ADMIN_DEV_FALLBACK is on, accept process.env.ADMIN_PASSWORD for the
+ * configured ADMIN_EMAIL (or primary superadmin) and rewrite a broken/stale password_hash.
+ * Never runs in production/staging.
+ */
+export async function tryRepairAdminPasswordWithDevFallback(
+  { adminUser, password },
+  supabaseClient,
+) {
+  if (!isAdminDevFallbackEnabled()) return false
+  const expectedPassword = String(process.env.ADMIN_PASSWORD || '')
+  if (!expectedPassword || password !== expectedPassword) return false
+
+  const email = String(adminUser?.email || '').trim().toLowerCase()
+  const configuredEmail = String(process.env.ADMIN_EMAIL || PRIMARY_SUPERADMIN_EMAIL).trim().toLowerCase()
+  if (email !== configuredEmail && email !== PRIMARY_SUPERADMIN_EMAIL) return false
+
+  const { hashPassword } = await import('./adminPassword.js')
+  const passwordHash = hashPassword(expectedPassword)
+  const supabase = resolveSupabaseClient(supabaseClient)
+  const nowIso = new Date().toISOString()
+  const updateResult = await supabase
+    .from('admin_users')
+    .update({ password_hash: passwordHash, updated_at: nowIso })
+    .eq('id', adminUser.id)
+    .select('id')
+    .maybeSingle()
+
+  if (updateResult.error) {
+    logStoreError('tryRepairAdminPasswordWithDevFallback', updateResult.error)
+    return false
+  }
+  adminUser.password_hash = passwordHash
+  console.warn(
+    `[admin-auth] Repaired administrator password hash for ${email} via ADMIN_DEV_FALLBACK.`,
+  )
+  return true
+}
+
 export async function findAdminByEmailForAuth(email, supabaseClient) {
   const normalizedEmail = String(email || '').trim().toLowerCase()
   if (!normalizedEmail) return null
@@ -1174,16 +1213,14 @@ export async function recordAdminAuditLog(
 ) {
   try {
     const supabase = resolveSupabaseClient(supabaseClient)
-    const effectiveActorUserId = actorUserId || details.actor_admin_id || details.admin_id || null
     const cleanedDetails = sanitizeAuditDetails(details)
+    // actor_user_id references profiles(user_id); admins have no profile row, so the admin id lives in details.
+    if (actorUserId && !cleanedDetails.actor_admin_id) cleanedDetails.actor_admin_id = String(actorUserId)
     const insertPayload = {
       action: String(action || 'admin.event'),
       target_type: String(targetType || 'admin_user'),
       target_id: targetId ? String(targetId) : null,
       details: cleanedDetails,
-    }
-    if (effectiveActorUserId && typeof effectiveActorUserId === 'string' && effectiveActorUserId.length > 10) {
-      insertPayload.actor_user_id = effectiveActorUserId
     }
     const result = await supabase.from('audit_logs').insert(insertPayload)
     return !result.error

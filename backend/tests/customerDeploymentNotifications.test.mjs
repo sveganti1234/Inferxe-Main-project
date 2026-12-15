@@ -14,6 +14,7 @@ function createFakeSupabase(initialStore = {}) {
     profiles: initialStore.profiles ? [...initialStore.profiles] : [],
     organization_members: initialStore.organization_members ? [...initialStore.organization_members] : [],
     organizations: initialStore.organizations ? [...initialStore.organizations] : [],
+    wallets: initialStore.wallets ? [...initialStore.wallets] : [],
   }
 
   function from(table) {
@@ -218,6 +219,7 @@ function createHttpMock({ method = 'GET', url = '/', headers = {}, body = null }
 test('1. GPU deployment creation generates exactly one notification for claims.sub', async () => {
   const fakeSupabase = createFakeSupabase({
     profiles: [{ user_id: 'cust-101', role: 'customer', status: 'active', organization_id: 'org-test' }],
+    wallets: [{ user_id: 'cust-101', balance: 500, currency: 'INR' }],
   })
 
   const authenticate = async () => ({
@@ -460,6 +462,7 @@ test('7. Notification insert error does NOT fail deployment creation (graceful d
   // Faulty Supabase client where notifications table rejects inserts
   const baseFake = createFakeSupabase({
     profiles: [{ user_id: 'cust-101', role: 'customer', status: 'active', organization_id: 'org-test' }],
+    wallets: [{ user_id: 'cust-101', balance: 500, currency: 'INR' }],
   })
 
   const faultySupabase = {
@@ -501,4 +504,39 @@ test('7. Notification insert error does NOT fail deployment creation (graceful d
   assert.equal(res.body.ok, true)
   assert.ok(res.body.deployment.id)
   assert.equal(baseFake.store.deployments.length, 1)
+})
+
+test('8. GPU deployment creation is blocked with 402 when wallet is missing or balance <= 0', async () => {
+  const authenticate = async () => ({ sub: 'cust-101', email: 'cust101@inferxe.com' })
+
+  for (const wallets of [[], [{ user_id: 'cust-101', balance: 0, currency: 'INR' }], [{ user_id: 'cust-101', balance: -15, currency: 'INR' }]]) {
+    const fakeSupabase = createFakeSupabase({
+      profiles: [{ user_id: 'cust-101', role: 'customer', status: 'active', organization_id: 'org-test' }],
+      wallets,
+    })
+
+    const { req, res } = createHttpMock({
+      method: 'POST',
+      url: '/api/customer/deployments',
+      body: {
+        name: 'blocked-endpoint',
+        model_name: 'Llama 3 8B',
+        gpu_model: 'NVIDIA RTX 4090',
+        region: 'Delhi, IN',
+        hourly_rate: 45,
+        currency: 'INR',
+      },
+    })
+
+    await handleCustomerApi(req, res, '/api/customer/deployments', {
+      authenticate,
+      supabase: fakeSupabase,
+    })
+
+    assert.equal(res.statusCode, 402)
+    assert.equal(res.body.ok, false)
+    assert.match(res.body.error, /Insufficient wallet balance/i)
+    assert.equal(fakeSupabase.store.deployments.length, 0)
+    assert.equal(fakeSupabase.store.notifications.length, 0)
+  }
 })

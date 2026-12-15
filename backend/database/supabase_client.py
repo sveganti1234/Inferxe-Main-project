@@ -30,6 +30,7 @@ _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # b
 if _GUARD_DIR not in _sys.path:
     _sys.path.append(_GUARD_DIR)
 from isolation_guard import load_dotenv  # noqa: E402  (tests never load the project .env: isolation_guard.py)
+from production_guard import assert_rest_url_allowed  # noqa: E402  (development may reach only the dev project)
 
 logger = logging.getLogger("inferxe.supabase")
 
@@ -121,6 +122,8 @@ def get_supabase_credentials() -> tuple[Optional[str], Optional[str]]:
     """Retrieve SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY from environment."""
     url = os.environ.get("SUPABASE_URL", "").strip()
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if url:
+        assert_rest_url_allowed(url, "Supabase client")
     return url or None, key or None
 
 def is_supabase_configured() -> bool:

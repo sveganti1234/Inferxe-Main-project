@@ -1,4 +1,4 @@
--- 021: account-scoped LLM model wishlist.
+-- 038: account-scoped LLM model wishlist.
 -- Safe to re-run. Customer access is through the authenticated backend using the service-role client.
 
 BEGIN;

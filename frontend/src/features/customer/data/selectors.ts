@@ -32,8 +32,12 @@ export function toFiniteNumber(value: unknown): number | null {
 }
 
 function toTime(value: string | null | undefined): number | null {
-  if (!value) return null
-  const t = Date.parse(value)
+  if (!value || typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  // Handle PostgreSQL space-separated timestamps (`YYYY-MM-DD HH:MM:SS...`) reliably across runtimes.
+  const isoLike = trimmed.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/, '$1T$2')
+  const t = Date.parse(isoLike)
   return Number.isFinite(t) ? t : null
 }
 
@@ -394,13 +398,21 @@ export function walletTypeLabel(type: string | null | undefined): string {
 export function selectLedger(ws: CustomerWorkspace): LedgerEntry[] {
   return ws.wallet_transactions
     .map((t): LedgerEntry => {
-      const direction = (t.direction ?? '').toLowerCase()
+      const rawDirection = (t.direction ?? '').toLowerCase()
+      const numericAmount = toFiniteNumber(t.amount)
+      const direction: 'credit' | 'debit' | null =
+        rawDirection === 'credit' || rawDirection === 'debit'
+          ? rawDirection
+          : numericAmount !== null && numericAmount < 0
+            ? 'debit'
+            : null
+      const txType = t.transaction_type ?? (t as { type?: string | null }).type
       return {
         id: t.id,
         at: t.created_at ?? '',
-        typeLabel: walletTypeLabel(t.transaction_type),
-        direction: direction === 'credit' || direction === 'debit' ? direction : null,
-        amount: toFiniteNumber(t.amount),
+        typeLabel: walletTypeLabel(txType),
+        direction,
+        amount: numericAmount,
         currency: t.currency?.trim() || null,
         status: t.status,
         description: t.description?.trim() || null,
@@ -521,16 +533,41 @@ export function formatPercent(ratio: number | null | undefined): string {
   return ratio === null || ratio === undefined ? '—' : `${(ratio * 100).toFixed(1)}%`
 }
 
+const IST_TIMEZONE = 'Asia/Kolkata'
+
 export function formatDate(value: string | null | undefined): string {
   const t = toTime(value)
   if (t === null) return '—'
-  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }).format(t)
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: IST_TIMEZONE,
+  }).format(t)
+}
+
+export function formatTime(value: string | null | undefined): string {
+  const t = toTime(value)
+  if (t === null) return '—'
+  const formatted = new Intl.DateTimeFormat('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: IST_TIMEZONE,
+  }).format(t)
+  return `${formatted} IST`
 }
 
 export function formatDateTime(value: string | null | undefined): string {
   const t = toTime(value)
   if (t === null) return '—'
-  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(t)
+  return `${formatDate(value)} · ${formatTime(value)}`
+}
+
+export function formatDeploymentTimestamp(value: string | null | undefined): string {
+  const t = toTime(value)
+  if (t === null) return 'Timestamp unavailable'
+  return `${formatDate(value)} · ${formatTime(value)}`
 }
 
 export function formatRelativeTime(value: string | null | undefined, now = Date.now()): string {

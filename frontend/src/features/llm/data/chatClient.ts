@@ -112,6 +112,28 @@ export interface InferenceUsageRecord {
   errorMessage: string | null
 }
 
+export interface ModelUsageEntry {
+  model: string
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  cost: number
+}
+
+export interface DetailedUsageSummary {
+  requests: number
+  successful: number
+  failed: number
+  inputTokens: number
+  outputTokens: number
+  tokens: number
+  cost: number
+  unbilledInr: number
+  avgLatencyMs: number | null
+  currency: string
+  byModel: ModelUsageEntry[]
+}
+
 export const CHAT_MAX_MESSAGE_CHARS = 4000
 export const CHAT_MAX_MESSAGES = 20
 export const CHAT_MAX_TOTAL_CHARS = 100000
@@ -137,6 +159,7 @@ async function authHeaders(): Promise<Record<string, string>> {
 
 const STATUS_MESSAGES: Record<number, string> = {
   401: 'Your session has expired. Sign in again.',
+  402: 'Insufficient wallet credits. Add credits in Billing to continue.',
   429: 'Too many requests right now. Wait a moment and try again.',
   504: 'The model took too long to answer. Try again.',
 }
@@ -384,6 +407,39 @@ export async function fetchUsage(signal?: AbortSignal): Promise<UsageSummary> {
     cost,
     avgLatencyMs: typeof data.avg_latency_ms === 'number' && Number.isFinite(data.avg_latency_ms) ? data.avg_latency_ms : null,
     records,
+  }
+}
+
+/** Full usage and per-model cost breakdown from GET /api/v1/usage. */
+export async function fetchDetailedUsage(signal?: AbortSignal, limit = 1000): Promise<DetailedUsageSummary> {
+  const data = await call(`/usage?limit=${Math.min(Math.max(limit, 1), 1000)}`, { signal }, 'Usage is unavailable.')
+  const inputTokens = num(data.input_tokens)
+  const outputTokens = num(data.output_tokens)
+  const rawByModel = (data.by_model && typeof data.by_model === 'object' ? data.by_model : {}) as Record<string, unknown>
+  const byModel: ModelUsageEntry[] = Object.entries(rawByModel)
+    .map(([model, raw]) => {
+      const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+      return {
+        model,
+        requests: num(m.requests),
+        inputTokens: num(m.input_tokens),
+        outputTokens: num(m.output_tokens),
+        cost: num(m.cost),
+      }
+    })
+    .sort((a, b) => b.cost - a.cost || b.requests - a.requests || a.model.localeCompare(b.model))
+  return {
+    requests: num(data.requests),
+    successful: num(data.successful),
+    failed: num(data.failed),
+    inputTokens,
+    outputTokens,
+    tokens: inputTokens + outputTokens,
+    cost: num(data.cost),
+    unbilledInr: num(data.unbilled_inr),
+    avgLatencyMs: typeof data.avg_latency_ms === 'number' && Number.isFinite(data.avg_latency_ms) ? data.avg_latency_ms : null,
+    currency: typeof data.currency === 'string' && data.currency ? data.currency : 'INR',
+    byModel,
   }
 }
 

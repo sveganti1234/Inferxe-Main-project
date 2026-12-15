@@ -5,12 +5,13 @@ vLLM/model-serving defaults. Providers that cannot honour a setting reject it in
 No real provider or database is touched.
 """
 
+import json
 import logging
 import os
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+import httpx
 
 os.environ["INFERXE_TEST_MODE"] = "1"
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
@@ -25,7 +26,7 @@ from inference.notebook_service import NOTEBOOK_CONTAINER, NOTEBOOK_SERVICE_PORT
 from inference.tests.test_notebook_gpu_provisioning import NotebookGpuTestCase  # noqa: E402
 from providers.base import ProviderError  # noqa: E402
 from providers.jarvislabs.adapter import JarvisLabsGpuProvider  # noqa: E402
-from providers.jarvislabs.client import JarvisLabsClient  # noqa: E402
+from providers.jarvislabs.config import JarvisLabsConfig  # noqa: E402
 from providers.types import (  # noqa: E402
     DEFAULT_SERVING_IMAGE,
     ContainerConfig,
@@ -160,17 +161,25 @@ class TestNormalDeploymentCompatibility(NotebookGpuTestCase):
 
 
 class TestJarvisLabsPayloadUnchanged(unittest.IsolatedAsyncioTestCase):
+    # The JarvisLabs client was replaced by ProviderHttpClient (9f7ad84): mock the HTTP transport instead.
     async def asyncSetUp(self):
-        self.client = MagicMock(spec=JarvisLabsClient)
-        self.client.is_configured = True
-        self.client.create_instance = AsyncMock(return_value={"instance_id": "jl-1", "ip": "20.0.0.1"})
-        self.provider = JarvisLabsGpuProvider(client=self.client)
+        self.requests = []
+
+        def handler(request):
+            self.requests.append(request)
+            return httpx.Response(200, json={"instance_id": "jl-1", "ip": "20.0.0.1"})
+
+        cfg = JarvisLabsConfig(enabled=True, api_key="jl-test-key", api_url="https://jl.test/v1")
+        self.provider = JarvisLabsGpuProvider(config=cfg, transport=httpx.MockTransport(handler))
 
     async def test_default_request_still_sends_vllm_payload(self):
         await self.provider.provision_instance(
             ProvisionRequest(deployment_id="d-1", customer_id="c", gpu_id="l4", model_name="m"))
-        payload = self.client.create_instance.await_args.args[0]
-        self.assertEqual((payload["framework"], payload["docker_image"]), ("vllm", DEFAULT_SERVING_IMAGE))
+        posts = [r for r in self.requests if r.method == "POST"]
+        self.assertEqual([r.url.path for r in posts], ["/v1/instances"])
+        payload = json.loads(posts[0].content)
+        self.assertEqual(payload["framework_id"], "vllm")
+        self.assertIn("vllm.entrypoints.openai.api_server --model m", payload["script"])
 
     async def test_custom_image_or_ports_are_rejected_before_any_api_call(self):
         for extra in ({"container_image": "ubuntu"},
@@ -179,7 +188,7 @@ class TestJarvisLabsPayloadUnchanged(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ProviderError) as ctx:
                 await self.provider.provision_instance(req)
             self.assertEqual(ctx.exception.status_code, 400)
-        self.client.create_instance.assert_not_awaited()
+        self.assertEqual(self.requests, [])  # refused before any API call
 
     def test_jarvislabs_notebook_support_stays_off(self):
         self.assertEqual(

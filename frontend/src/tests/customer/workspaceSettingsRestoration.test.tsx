@@ -216,4 +216,30 @@ describe('Unified Settings (Account & Workspace)', () => {
     const stored = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || '{}')
     expect(stored.weeklyReport).toBe(true)
   })
+
+  it('includes Chatbot & Help tab beside Workspace Settings and switches cleanly without duplicate headings', async () => {
+    await renderSettings('/dashboard/app/settings')
+
+    const tabs = [...host.querySelectorAll('[role="tablist"][aria-label="Settings sections"] [role="tab"]')]
+    expect(tabs.map((t) => t.textContent?.trim())).toEqual([
+      'Account Settings',
+      'Workspace Settings',
+      'Chatbot & Help',
+    ])
+
+    const helpTab = host.querySelector('#cx-settings-tab-help') as HTMLButtonElement
+    await act(async () => {
+      helpTab.click()
+    })
+
+    expect(helpTab.getAttribute('aria-selected')).toBe('true')
+    expect(host.querySelector('.cx-page-breadcrumb__curr')?.textContent).toBe('Chatbot & Help')
+    expect(host.querySelectorAll('h1')).toHaveLength(1)
+    expect(host.textContent).toContain('Frequently Asked Questions & Support Hub')
+    expect(host.textContent).toContain('Need instant answers? Ask our AI Chatbot')
+
+    await renderSettings('/dashboard/app/settings?section=help')
+    expect(host.querySelector('#cx-settings-tab-help')?.getAttribute('aria-selected')).toBe('true')
+    expect(host.textContent).toContain('Frequently Asked Questions & Support Hub')
+  })
 })

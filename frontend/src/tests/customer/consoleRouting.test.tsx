@@ -81,6 +81,6 @@ describe('console preview routing', () => {
     storeCustomerSession()
     await renderApp('/dashboard/app/api-keys')
     expect(host.querySelector('.cx-app')).not.toBeNull()
-    expect(host.querySelectorAll('.cx-nav__item')).toHaveLength(13) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, and Usage & Analytics (in Overview) are hidden from sidebar nav
+    expect(host.querySelectorAll('.cx-nav__item')).toHaveLength(12) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, and Chatbot & Help are hidden from sidebar nav
   })
 })

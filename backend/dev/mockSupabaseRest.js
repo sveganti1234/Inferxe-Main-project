@@ -15,154 +15,29 @@ import { isLocalMockSupabaseEnabled, isNonLocalEnvironment } from '../lib/supaba
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
-// Default mock providers and GPU listings for local exploration
-const DEFAULT_GPU_PROVIDERS = [
-  {
-    id: 'prov_jarvislabs',
-    name: 'JarvisLabs.ai',
-    slug: 'jarvislabs',
-    region: 'India (Noida)',
-    status: 'active',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'prov_lambda',
-    name: 'Lambda Labs',
-    slug: 'lambda',
-    region: 'US East (Virginia)',
-    status: 'active',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'prov_runpod',
-    name: 'RunPod Cloud',
-    slug: 'runpod',
-    region: 'EU Central (Frankfurt)',
-    status: 'active',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'prov_azure',
-    name: 'Microsoft Azure HPC',
-    slug: 'azure',
-    region: 'Central India (Pune)',
-    status: 'active',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-]
+// Keep mock PostgREST gpu_providers / gpu_listings aligned with the real database (empty unless
+// explicitly seeded); live deployable GPU inventory comes directly from 8001 /api/v1/gpu/offerings.
+const DEFAULT_GPU_PROVIDERS = []
 
-const DEFAULT_GPU_LISTINGS = [
-  {
-    id: 'list_h100_sxm5',
-    provider_id: 'prov_jarvislabs',
-    name: 'NVIDIA H100 SXM5 80GB',
-    gpu_model: 'NVIDIA H100',
-    vram: 80,
-    architecture: 'Hopper',
-    bandwidth: 3350,
-    tflops: 1979,
-    region: 'India (Noida)',
-    quantity: 16,
-    hourly_price: 2.49,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_a100_sxm4_80',
-    provider_id: 'prov_jarvislabs',
-    name: 'NVIDIA A100 SXM4 80GB',
-    gpu_model: 'NVIDIA A100 80GB',
-    vram: 80,
-    architecture: 'Ampere',
-    bandwidth: 2039,
-    tflops: 624,
-    region: 'India (Noida)',
-    quantity: 24,
-    hourly_price: 1.89,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_a100_pcie_40',
-    provider_id: 'prov_lambda',
-    name: 'NVIDIA A100 PCIe 40GB',
-    gpu_model: 'NVIDIA A100 40GB',
-    vram: 40,
-    architecture: 'Ampere',
-    bandwidth: 1555,
-    tflops: 312,
-    region: 'US East (Virginia)',
-    quantity: 32,
-    hourly_price: 0.89,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_l4_24',
-    provider_id: 'prov_jarvislabs',
-    name: 'NVIDIA L4 Tensor Core 24GB',
-    gpu_model: 'NVIDIA L4',
-    vram: 24,
-    architecture: 'Ada Lovelace',
-    bandwidth: 300,
-    tflops: 242,
-    region: 'India (Noida)',
-    quantity: 48,
-    hourly_price: 0.39,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_rtx4090_24',
-    provider_id: 'prov_runpod',
-    name: 'RTX 4090',
-    gpu_model: 'NVIDIA GeForce RTX 4090 24GB',
-    vram: 24,
-    architecture: 'Ada Lovelace',
-    bandwidth: 1008,
-    tflops: 82,
-    region: 'EU Central (Frankfurt)',
-    quantity: 64,
-    hourly_price: 0.44,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_a30_24',
-    provider_id: 'prov_azure',
-    name: 'NVIDIA A30',
-    gpu_model: 'NVIDIA A30 Tensor Core 24GB',
-    vram: 24,
-    architecture: 'Ampere',
-    bandwidth: 933,
-    tflops: 330,
-    region: 'India (Noida)',
-    quantity: 20,
-    hourly_price: 0.49,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-]
+const DEFAULT_GPU_LISTINGS = []
 
+// Fallback only when ADMIN_PASSWORD is unset; otherwise hashes are derived from that env value on first mock request.
 const DEFAULT_ADMIN_PASSWORD_HASH =
   '$argon2id$v=19$m=65536,t=3,p=1$hWjNOeQDzbHJznKTz8aLtQ$IYQNmf+OSd2Pcu5D0VlKWMfXnSoxLF0FLyTaK3SSZ2I'
 const PRIMARY_SUPERADMIN_ID = 'd9a494cb-1e8d-4bca-8142-19687fa9138b'
+let adminHashesSeededFromEnv = false
+
+async function seedAdminHashesFromEnv() {
+  if (adminHashesSeededFromEnv) return
+  adminHashesSeededFromEnv = true
+  const password = String(process.env.ADMIN_PASSWORD || '').trim()
+  if (!password) return
+  const { hashPassword } = await import('../auth/adminPassword.js')
+  const hash = hashPassword(password)
+  for (const user of store.admin_users.values()) {
+    user.password_hash = hash
+  }
+}
 
 // In-memory data store for local dev
 const store = {
@@ -250,40 +125,8 @@ const store = {
   gpu_listings: [...DEFAULT_GPU_LISTINGS],
   saved_gpu_listings: [],
   saved_llm_models: [],
-  deployments: [
-    {
-      id: 'dep_llama3_70b',
-      user_id: '',
-      provider_id: 'mock',
-      listing_id: 'list_h100_sxm5',
-      name: 'Llama-3-70B-Instruct-v1',
-      model_name: 'Llama 3.1 70B Instruct',
-      gpu_model: 'NVIDIA H100 80GB',
-      region: 'India (Noida)',
-      status: 'running',
-      endpoint_url: 'https://llm.inferxe.dev/v1',
-      hourly_rate: 2.49,
-      currency: 'INR',
-      created_at: '2026-02-01T00:00:00Z',
-      updated_at: '2026-02-01T00:00:00Z',
-    },
-    {
-      id: 'dep_sdxl_turbo',
-      user_id: '',
-      provider_id: 'mock',
-      listing_id: 'list_rtx4090_24',
-      name: 'Stable-Diffusion-XL-Turbo',
-      model_name: 'SDXL Turbo',
-      gpu_model: 'NVIDIA GeForce RTX 4090 24GB',
-      region: 'India (Noida)',
-      status: 'running',
-      endpoint_url: 'https://sd.inferxe.dev/v1',
-      hourly_rate: 0.44,
-      currency: 'INR',
-      created_at: '2026-02-05T00:00:00Z',
-      updated_at: '2026-02-05T00:00:00Z',
-    },
-  ],
+  deployments: [],
+  deployment_events: [],
   orders: [
     {
       id: 'd9a494cb-1e8d-4bca-8142-19687fa91301',
@@ -575,6 +418,7 @@ export function createMockSupabaseMiddleware() {
       mockEnabledLogged = true
       console.warn('[mock-supabase] Local Supabase REST mock ENABLED (INFERXE_LOCAL_MOCK_SUPABASE=1); never use outside local development.')
     }
+    await seedAdminHashesFromEnv()
     // Defence in depth: only this machine may reach the mock, even if the flag leaks into a deployment.
     if (!LOOPBACK.has(req.socket?.remoteAddress || '')) return next()
     const parsedUrl = new URL(req.url, 'http://127.0.0.1:5174')
@@ -801,11 +645,34 @@ export function createMockSupabaseMiddleware() {
     }
 
     // GPU LISTINGS
-    if (table === 'gpu_listings' && req.method === 'GET') {
+    if (table === 'gpu_listings') {
+      if (req.method === 'POST') {
+        const body = await readJson(req)
+        const items = Array.isArray(body) ? body : [extractItemBody(body)]
+        const rows = items.filter((item) => item && item.id).map((item) => ({
+          provider_id: item.provider_id || null,
+          vram: item.vram || null,
+          architecture: item.architecture || null,
+          bandwidth: item.bandwidth || null,
+          tflops: item.tflops || null,
+          region: item.region || null,
+          quantity: item.quantity ?? 1,
+          hourly_price: item.hourly_price ?? 0,
+          currency: item.currency || 'INR',
+          status: item.status || 'available',
+          created_at: item.created_at || new Date().toISOString(),
+          updated_at: item.updated_at || new Date().toISOString(),
+          ...item,
+        }))
+        store.gpu_listings.push(...rows)
+        return sendRows(res, rows, isSingleObject, 201)
+      }
       // maybeSingle() lookups by id (saved-listings POST) need the filter and "no row" must be null, not 406.
-      const rows = filterByEq(store.gpu_listings, searchParams)
-      if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
-      return sendRows(res, rows, isSingleObject)
+      if (req.method === 'GET') {
+        const rows = filterByEq(store.gpu_listings, searchParams)
+        if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
+        return sendRows(res, rows, isSingleObject)
+      }
     }
 
     // WALLETS
@@ -842,7 +709,20 @@ export function createMockSupabaseMiddleware() {
       const eqId = searchParams.get('id')?.replace(/^eq\./, '')
       const eqUserId = searchParams.get('user_id')?.replace(/^eq\./, '')
       const eqIdempotency = searchParams.get('idempotency_key')?.replace(/^eq\./, '')
+      const statusFilterParam = searchParams.get('status')
       const hasProvider = searchParams.get('provider_id') === 'not.is.null'
+
+      const matchesStatusFilter = (rowStatus) => {
+        if (!statusFilterParam) return true
+        if (statusFilterParam.startsWith('in.(') && statusFilterParam.endsWith(')')) {
+          const allowed = statusFilterParam.slice(4, -1).split(',').map((s) => s.trim())
+          return allowed.includes(rowStatus)
+        }
+        if (statusFilterParam.startsWith('eq.')) {
+          return rowStatus === statusFilterParam.slice(3)
+        }
+        return true
+      }
 
       if (req.method === 'GET') {
         let results = store.deployments
@@ -850,13 +730,16 @@ export function createMockSupabaseMiddleware() {
           results = results.filter((d) => d.id === eqId)
         }
         if (eqUserId) {
-          results = results.filter((d) => !d.user_id || d.user_id === eqUserId)
+          results = results.filter((d) => d.user_id === eqUserId)
         }
         if (eqIdempotency) {
           results = results.filter((d) => d.idempotency_key === eqIdempotency)
         }
         if (hasProvider) {
           results = results.filter((d) => Boolean(d.provider_id))
+        }
+        if (statusFilterParam) {
+          results = results.filter((d) => matchesStatusFilter(d.status))
         }
         if (isSingleObject) {
           return sendResponse(res, 200, results[0] || null)
@@ -899,7 +782,12 @@ export function createMockSupabaseMiddleware() {
       if (req.method === 'PATCH') {
         const body = await readJson(req)
         const id = searchParams.get('id')?.replace(/^eq\./, '')
-        const item = store.deployments.find((d) => d.id === id)
+        const item = store.deployments.find(
+          (d) =>
+            d.id === id &&
+            (!eqUserId || d.user_id === eqUserId) &&
+            matchesStatusFilter(d.status),
+        )
         if (item) {
           Object.assign(item, body, { updated_at: new Date().toISOString() })
           return sendResponse(res, 200, isSingleObject ? item : [item])
@@ -911,8 +799,65 @@ export function createMockSupabaseMiddleware() {
         const id = searchParams.get('id')?.replace(/^eq\./, '')
         if (id) {
           store.deployments = store.deployments.filter((d) => d.id !== id)
+          store.deployment_events = store.deployment_events.filter((e) => e.deployment_id !== id)
         }
         return sendResponse(res, 200, [])
+      }
+    }
+
+    // DEPLOYMENT EVENTS
+    if (table === 'deployment_events') {
+      const eqDeploymentId = searchParams.get('deployment_id')?.replace(/^eq\./, '')
+      const eqUserId = searchParams.get('user_id')?.replace(/^eq\./, '')
+      const limit = parseInt(searchParams.get('limit') || '0', 10)
+      const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
+
+      if (req.method === 'GET') {
+        let results = [...store.deployment_events]
+        if (eqDeploymentId) {
+          results = results.filter((e) => e.deployment_id === eqDeploymentId)
+        }
+        if (eqUserId) {
+          results = results.filter((e) => e.user_id === eqUserId)
+        }
+        results.sort((a, b) => {
+          const cmp = String(b.created_at || '').localeCompare(String(a.created_at || ''))
+          if (cmp !== 0) return cmp
+          return (b._seq || 0) - (a._seq || 0)
+        })
+        if (offset > 0) results = results.slice(offset)
+        if (limit > 0) results = results.slice(0, limit)
+        return sendResponse(res, 200, isSingleObject ? (results[0] || null) : results)
+      }
+
+      if (req.method === 'POST') {
+        const body = extractItemBody(await readJson(req))
+        if (
+          body.idempotency_key &&
+          store.deployment_events.some(
+            (e) => e.deployment_id === body.deployment_id && e.idempotency_key === body.idempotency_key,
+          )
+        ) {
+          return sendResponse(res, 409, { code: '23505', message: 'duplicate deployment event' })
+        }
+        const seq = store.deployment_events.length + 1
+        const row = {
+          id: body.id || crypto.randomUUID(),
+          deployment_id: body.deployment_id,
+          user_id: body.user_id || '',
+          event_type: body.event_type,
+          previous_status: body.previous_status ?? null,
+          new_status: body.new_status,
+          provider_id: body.provider_id ?? null,
+          provider_instance_id: body.provider_instance_id ?? null,
+          message: body.message ?? null,
+          metadata: body.metadata || {},
+          idempotency_key: body.idempotency_key ?? null,
+          created_at: body.created_at || new Date().toISOString(),
+          _seq: seq,
+        }
+        store.deployment_events.push(row)
+        return sendResponse(res, 201, isSingleObject ? row : [row])
       }
     }
 

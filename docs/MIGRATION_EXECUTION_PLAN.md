@@ -11,7 +11,8 @@ For the approvers (Anjana, Sathwik, Jyothi, diyal05) and whoever applies the mig
 
 | Migration | What it does | Approver(s) | Status | Applied to production |
 |---|---|---|---|---|
-| `000_baseline_schema.sql` | Recreates the 31 tables and 3 functions no other migration creates | Anjana | **Approved, for new environments only** | **Never.** Production already has all of it. |
+| `000_baseline_schema.sql` | Recreates the 32 tables and 3 functions no other migration creates | Anjana | **Approved, for new environments only** | **Never.** Production already has all of it. |
+| `038_saved_llm_models.sql` | Adds service-role-only persistence for the customer LLM model wishlist | Database owner and LLM portal owner | **Pending approval** | No |
 | `007_document_metadata_tenant_isolation.sql` | RAG document isolation columns | Jyothi (RAG owner) and Anjana (database) | **Pending Jyothi** | No |
 | `008_routing_decisions.sql` | Routing decision log table | diyal05 (author and owner) and Anjana | **Pending diyal05** | No |
 | `013_revoke_public_function_execute.sql` | Removes browser-role EXECUTE on 3 functions; closes default grants | Anjana | **Pending Anjana.** Not in this round's list; included so its status is visible. | No |

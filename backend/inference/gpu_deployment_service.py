@@ -12,11 +12,13 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import math
 import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from decimal import Decimal
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from inference.supabase_deployments import (
     DeploymentConflictError,
@@ -24,6 +26,7 @@ from inference.supabase_deployments import (
     SupabaseDeploymentRepository,
 )
 from inference.supabase_notifications import emit_deployment_lifecycle_notification
+from inference import wallet_billing
 from providers.base import BaseGpuProvider, ProviderError, ProviderInstanceNotFoundError, ProviderTimeoutError
 from providers.registry import ProviderRegistry, get_registry
 from providers.types import DEFAULT_SERVING_IMAGE, ContainerConfig, GpuOffering, InstanceStatusEnum, ProvisionRequest
@@ -44,6 +47,22 @@ STATUS_FROM_PROVIDER = {
     InstanceStatusEnum.FAILED: "failed",
 }
 ACTIVE_STATUSES = {"provisioning", "running", "stopped"}
+# deployments.hourly_rate is numeric(14,4) (migration 021); larger values overflow the column.
+MAX_HOURLY_RATE = 9_999_999_999.9999
+
+
+def offer_hourly_rate(offer: GpuOffering) -> float:
+    """The rate stored for a deployment: INR price, else USD, else the provider's original price (0 when none).
+    NaN, infinite, negative or out-of-range prices are refused before anything is written."""
+    rate = (
+        offer.hourly_price_inr
+        if offer.hourly_price_inr is not None
+        else (offer.hourly_price_usd if offer.hourly_price_usd is not None else (offer.original_price or 0.0))
+    )
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) \
+            or not 0 <= rate <= MAX_HOURLY_RATE:
+        raise DeploymentRequestError("The provider returned an invalid hourly price for this offer.")
+    return float(rate)
 
 
 class DeploymentNotFoundError(Exception):
@@ -56,6 +75,10 @@ class DeploymentRequestError(Exception):
 
 class DeploymentStateError(Exception):
     """The action is not allowed in the deployment's current state (HTTP 409)."""
+
+
+class InsufficientWalletBalanceError(Exception):
+    """The customer does not have positive wallet balance to start or resume a GPU deployment (HTTP 402)."""
 
 
 class DeploymentProvisioningError(Exception):
@@ -71,10 +94,64 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+RUN_USAGE_NAMESPACE = uuid.UUID("6f1d0c2e-9a8b-4c3d-8e7f-0a1b2c3d4e5f")  # usage id = uuid5(deployment id + run start)
+
+
+def run_usage_row(prior_status: Optional[str], saved: Optional[Dict[str, Any]], *, verified: bool = True) -> Optional[Dict[str, Any]]:
+    """The usage_records row for a run that has just closed: the deployment was 'running' and the saved row now has a
+    stopped_at. Runtime = stopped_at - started_at; amount = hourly_rate x hours, pro rata to the second (recorded,
+    not charged: billing_status 'unbilled'). verified=False when the provider could not confirm the stop time."""
+    if prior_status != "running" or not saved or saved.get("status") == "running":
+        return None
+    try:
+        started = datetime.fromisoformat(str(saved["started_at"]).replace("Z", "+00:00"))
+        stopped = datetime.fromisoformat(str(saved["stopped_at"]).replace("Z", "+00:00"))
+        rate = Decimal(str(saved.get("hourly_rate") or 0))
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return None
+    seconds = max(Decimal(0), Decimal(str((stopped - started).total_seconds())))
+    return {
+        "id": str(uuid.uuid5(RUN_USAGE_NAMESPACE, f"{saved['id']}:{saved['started_at']}")),
+        "user_id": saved["user_id"],
+        "organization_id": saved.get("organization_id"),
+        "deployment_id": saved["id"],
+        "gpu_model": saved.get("gpu_model"),
+        "duration_seconds": float(seconds.quantize(Decimal("0.001"))),
+        "amount": float((rate * seconds / 3600).quantize(Decimal("0.0001"))),
+        "currency": saved.get("currency") or "INR",
+        "recorded_at": saved["stopped_at"],
+        "metadata": {
+            "kind": "gpu_runtime", "billing_status": "unbilled", "verified": verified,
+            "provider_id": saved.get("provider_id"), "provider_instance_id": saved.get("provider_instance_id"),
+            "started_at": saved["started_at"], "stopped_at": saved["stopped_at"], "hourly_rate": float(rate),
+            "end_status": saved.get("status"),
+        },
+    }
+
+
+def record_run_usage(repo: Any, prior_status: Optional[str], saved: Optional[Dict[str, Any]], *, verified: bool = True) -> None:
+    """Persist the closed run's usage. Never fails the lifecycle call: an error is logged with the deployment id."""
+    row = run_usage_row(prior_status, saved, verified=verified)
+    recorder = getattr(repo, "record_usage", None)
+    if row is None or not callable(recorder):
+        return
+    try:
+        recorder(row)
+    except Exception as err:  # noqa: BLE001
+        logger.error("GPU usage for deployment %s (run from %s) was not recorded (%s).", row["deployment_id"],
+                     row["metadata"]["started_at"], type(err).__name__)
+        return
+    if verified and wallet_billing.billing_enabled():
+        # Charged once by the database (usage_charge: one-hour minimum, then pro rata). Unverified runs, notebook GPU
+        # usage, zero amounts and an insufficient balance are refused and stay unbilled for reconciliation.
+        wallet_billing.charge_gpu_usage(row["id"])
+
+
 def _status_fields(new_status: str, row: Dict[str, Any]) -> Dict[str, Any]:
     fields: Dict[str, Any] = {"status": new_status, "last_status_sync_at": _now()}
     if new_status == "running" and row.get("status") != "running":
         fields["started_at"] = _now()
+        fields["stopped_at"] = None  # a new run: the previous run's stop time no longer applies
     if new_status in ("stopped", "terminated", "failed") and row.get("status") not in ("stopped", "terminated", "failed"):
         fields["stopped_at"] = _now()
     return fields
@@ -121,6 +198,87 @@ class _KeyLockPool:
 _DEPLOYMENT_KEY_LOCKS = _KeyLockPool()
 
 
+def _normalize_history_event_type(event: str, *, new_status: Optional[str] = None) -> str:
+    clean = str(event or "").strip().lower()
+    if clean == "timed_out":
+        return "failed"
+    if clean in ("initiated", "provisioning", "running", "stopped", "resumed", "failed", "terminated"):
+        return clean
+    status = str(new_status or "").strip().lower()
+    if status in ("provisioning", "running", "stopped", "failed", "terminated"):
+        return status
+    return "provisioning"
+
+
+def record_deployment_lifecycle_event(
+    repo: Any,
+    event: str,
+    *,
+    user_id: str,
+    deployment: Dict[str, Any],
+    previous_status: Optional[str],
+    message: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Persist a confirmed deployment lifecycle event without masking primary operations."""
+    recorder = getattr(repo, "record_event", None)
+    if not callable(recorder):
+        return None
+    dep_id = str(deployment.get("id") or "").strip()
+    if not dep_id or not user_id:
+        return None
+    meta = deployment.get("metadata") if isinstance(deployment.get("metadata"), dict) else {}
+    seq = int(meta.get("lifecycle_seq") or 0)
+    new_status = str(deployment.get("status") or "").strip() or _normalize_history_event_type(event)
+    event_type = _normalize_history_event_type(event, new_status=new_status)
+    prev_key = (previous_status or "none").strip() or "none"
+    idempotency_key = f"dep:{dep_id}:seq:{seq}:{event_type}:{prev_key}"
+
+    default_messages = {
+        "initiated": "Deployment requested.",
+        "provisioning": "Provisioning GPU instance.",
+        "running": "GPU instance is running and ready.",
+        "stopped": "GPU instance stopped.",
+        "resumed": "GPU instance resumed.",
+        "failed": "GPU deployment failed.",
+        "terminated": "GPU instance terminated.",
+    }
+    raw_msg = message if message is not None else deployment.get("error_message")
+    final_message = (
+        str(raw_msg).strip()
+        if isinstance(raw_msg, str) and raw_msg.strip()
+        else default_messages.get(event_type, f"Deployment {event_type}.")
+    )
+    event_meta = {
+        "lifecycle_seq": seq,
+        "gpu_model": deployment.get("gpu_model"),
+        "region": deployment.get("region"),
+        "raw_event": str(event),
+        **(metadata or {}),
+    }
+    try:
+        return recorder({
+            "deployment_id": dep_id,
+            "user_id": user_id,
+            "event_type": event_type,
+            "previous_status": previous_status,
+            "new_status": new_status,
+            "provider_id": deployment.get("provider_id"),
+            "provider_instance_id": deployment.get("provider_instance_id"),
+            "message": final_message[:ERROR_MESSAGE_MAX],
+            "metadata": event_meta,
+            "idempotency_key": idempotency_key,
+        })
+    except DeploymentStoreError as err:
+        logger.warning(
+            "Failed to record lifecycle event %s for deployment %s (%s).",
+            event_type,
+            dep_id,
+            type(err).__name__,
+        )
+        return None
+
+
 class GpuDeploymentService:
     def __init__(
         self,
@@ -128,11 +286,23 @@ class GpuDeploymentService:
         ssh_repo: Any,
         registry: Optional[ProviderRegistry] = None,
         provider_timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
+        wallet_checker: Optional[Callable[[str], Optional[float]]] = None,
     ):
         self.repo = repo
         self.ssh_repo = ssh_repo
         self.registry = registry or get_registry()
         self.provider_timeout = provider_timeout
+        self.wallet_checker = wallet_checker
+
+    def _require_positive_wallet_balance(self, user_id: str) -> None:
+        """Fail closed unless a wallet balance > 0 is confirmed when a wallet checker is wired."""
+        if self.wallet_checker is None:
+            return
+        balance = self.wallet_checker(user_id)
+        if balance is None or float(balance) <= 0:
+            raise InsufficientWalletBalanceError(
+                "Insufficient wallet balance. Please add funds to your wallet before deploying a GPU."
+            )
 
     # Adapters are async; routes are sync (they run in Starlette's threadpool, which has no running event loop),
     # so each provider call gets its own short-lived loop.
@@ -290,6 +460,8 @@ class GpuDeploymentService:
         if keys and not provider.supports_ssh_keys:
             raise DeploymentRequestError(f"Provider '{provider.provider_id}' does not support SSH keys yet.")
 
+        self._require_positive_wallet_balance(user_id)
+
         deployment_id = str(uuid.UUID(deployment_id)) if deployment_id else str(uuid.uuid4())
         req_provider = provider_id.strip().lower() if isinstance(provider_id, str) and provider_id.strip() else None
         req_region = region.strip() if isinstance(region, str) and region.strip() else None
@@ -307,11 +479,7 @@ class GpuDeploymentService:
             "gpu_model": offer.name,
             "region": offer.region,
             "status": "provisioning",
-            "hourly_rate": (
-                offer.hourly_price_inr
-                if offer.hourly_price_inr is not None
-                else (offer.hourly_price_usd if offer.hourly_price_usd is not None else (offer.original_price or 0.0))
-            ),
+            "hourly_rate": offer_hourly_rate(offer),
             "currency": "INR" if offer.hourly_price_inr is not None else (offer.original_currency or "USD"),
             "provider_id": provider.provider_id,
             "idempotency_key": idempotency_key,
@@ -354,6 +522,14 @@ class GpuDeploymentService:
             user_id=user_id,
             deployment=row,
             previous_status=None,
+        )
+        record_deployment_lifecycle_event(
+            self.repo,
+            "initiated",
+            user_id=user_id,
+            deployment=row,
+            previous_status=None,
+            message="Deployment requested.",
         )
 
         request = ProvisionRequest(
@@ -470,8 +646,24 @@ class GpuDeploymentService:
             raise DeploymentStoreError(f"Deployment {deployment_id} was not found when recording provider instance.")
 
         new_status = updated.get("status")
-        if new_status == "running":
+        if new_status == "provisioning":
+            record_deployment_lifecycle_event(
+                self.repo,
+                "provisioning",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+                message=f"Provisioning instance {handle.provider_instance_id} on {provider.provider_id}.",
+            )
+        elif new_status == "running":
             emit_deployment_lifecycle_notification(
+                "running",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+            )
+            record_deployment_lifecycle_event(
+                self.repo,
                 "running",
                 user_id=user_id,
                 deployment=updated,
@@ -484,8 +676,22 @@ class GpuDeploymentService:
                 deployment=updated,
                 previous_status="provisioning",
             )
+            record_deployment_lifecycle_event(
+                self.repo,
+                "stopped",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+            )
         elif new_status == "terminated":
             emit_deployment_lifecycle_notification(
+                "terminated",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+            )
+            record_deployment_lifecycle_event(
+                self.repo,
                 "terminated",
                 user_id=user_id,
                 deployment=updated,
@@ -523,16 +729,22 @@ class GpuDeploymentService:
         deployment_id: str,
         expected_statuses: Tuple[str, ...],
         fields: Dict[str, Any],
+        *,
+        verified: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        """Atomically update a row only if its status still matches `expected_statuses`."""
+        """Atomically update a row only if its status still matches `expected_statuses`. A closed run's usage is
+        recorded; verified=False when the provider could not confirm when the instance stopped."""
         updater = getattr(self.repo, "update_if_status", None)
         if callable(updater):
             res = updater(user_id, deployment_id, expected_statuses, fields)
-            return res  # type: ignore[return-value]
-        current = self.repo.get(user_id, deployment_id)
-        if current is None or current.get("status") not in expected_statuses:
-            return None
-        return self.repo.update(user_id, deployment_id, fields)
+        else:
+            current = self.repo.get(user_id, deployment_id)
+            if current is None or current.get("status") not in expected_statuses:
+                return None
+            res = self.repo.update(user_id, deployment_id, fields)
+        if fields.get("stopped_at") and len(expected_statuses) == 1:
+            record_run_usage(self.repo, expected_statuses[0], res, verified=verified)
+        return res  # type: ignore[return-value]
 
     def _mark_failed(
         self,
@@ -563,6 +775,15 @@ class GpuDeploymentService:
                     deployment=updated,
                     previous_status="provisioning",
                     error_message=message,
+                )
+                record_deployment_lifecycle_event(
+                    self.repo,
+                    "timed_out" if is_timeout else "failed",
+                    user_id=user_id,
+                    deployment=updated,
+                    previous_status="provisioning",
+                    message=message,
+                    metadata={"timed_out": is_timeout},
                 )
                 return updated
             existing = self.repo.get(user_id, deployment_id)
@@ -672,6 +893,14 @@ class GpuDeploymentService:
                     previous_status="provisioning",
                     error_message=cleanup_fields.get("error_message"),
                 )
+                record_deployment_lifecycle_event(
+                    self.repo,
+                    "terminated" if released else "failed",
+                    user_id=user_id,
+                    deployment=saved,
+                    previous_status="provisioning",
+                    message=cleanup_fields.get("error_message"),
+                )
         except DeploymentStoreError as db_err:
             logger.error(
                 "Failed to record cleanup outcome for deployment %s (%s); row may remain in '%s' "
@@ -720,6 +949,13 @@ class GpuDeploymentService:
             return self._sync(row)
         return row
 
+    def list_events(self, user_id: str, deployment_id: str, *, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+        self._get_row(user_id, deployment_id)
+        lister = getattr(self.repo, "list_events", None)
+        if not callable(lister):
+            return {"events": [], "has_more": False}
+        return lister(user_id, deployment_id, limit=limit, offset=offset)
+
     def _sync(
         self,
         row: Dict[str, Any],
@@ -729,15 +965,18 @@ class GpuDeploymentService:
     ) -> Dict[str, Any]:
         """Refresh status and connection details from the provider. Provider errors keep the stored state."""
         prev_status = row.get("status")
+        verified = True
         try:
             provider = self.registry.get(row["provider_id"])  # inside try: an unregistered provider keeps the stored row
             status = self._run(provider.get_instance_status(row["provider_instance_id"]), row["provider_id"])
         except ProviderInstanceNotFoundError:
+            verified = False  # gone at the provider: when it stopped is unknown, so the run is not charged unreconciled
             fields = {**_status_fields("terminated", row), "error_message": "Instance no longer exists at the provider."}
         except ProviderError as err:
             logger.warning("Status sync failed for deployment %s (%s).", row["id"], type(err).__name__)
             if fallback_status is None:
                 return row
+            verified = False  # the provider did not confirm the new state: the stop time is ours, not charged unreconciled
             fields = _status_fields(fallback_status, row)
         else:
             fields = _status_fields(STATUS_FROM_PROVIDER[status.status], row)
@@ -753,17 +992,22 @@ class GpuDeploymentService:
 
         new_status = fields.get("status")
         if new_status and new_status != prev_status and prev_status is not None:
-            updated = self._update_if_status(row["user_id"], row["id"], (prev_status,), fields)
+            updated = self._update_if_status(row["user_id"], row["id"], (prev_status,), fields, verified=verified)
             if updated is None:
                 return self.repo.get(row["user_id"], row["id"]) or row
             if emit_notification:
-                self._emit_transition_notification(updated, prev_status=prev_status)
+                self._emit_transition_notification(updated, prev_status=prev_status, repo=self.repo)
             return updated
 
         return self.repo.update(row["user_id"], row["id"], fields) or {**row, **fields}
 
     @staticmethod
-    def _emit_transition_notification(deployment: Dict[str, Any], *, prev_status: Optional[str]) -> None:
+    def _emit_transition_notification(
+        deployment: Dict[str, Any],
+        *,
+        prev_status: Optional[str],
+        repo: Any = None,
+    ) -> None:
         new_status = deployment.get("status")
         if not new_status or new_status == prev_status:
             return
@@ -780,13 +1024,24 @@ class GpuDeploymentService:
             event = "initiated"
         else:
             return
+        uid = str(deployment.get("user_id") or "")
         emit_deployment_lifecycle_notification(
             event,
-            user_id=str(deployment.get("user_id") or ""),
+            user_id=uid,
             deployment=deployment,
             previous_status=prev_status,
             error_message=deployment.get("error_message"),
         )
+        if repo is not None:
+            record_deployment_lifecycle_event(
+                repo,
+                event,
+                user_id=uid,
+                deployment=deployment,
+                previous_status=prev_status,
+                message=deployment.get("error_message"),
+                metadata={"timed_out": bool(meta.get("provision_timed_out"))} if event == "timed_out" else None,
+            )
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────────────────────────────
     def stop(self, user_id: str, deployment_id: str) -> Dict[str, Any]:
@@ -801,6 +1056,7 @@ class GpuDeploymentService:
         row = self._get_row(user_id, deployment_id)
         if row["status"] != "stopped":
             raise DeploymentStateError(f"Only stopped deployments can be resumed (current: {row['status']}).")
+        self._require_positive_wallet_balance(user_id)
         provider = self.registry.get(row["provider_id"])
         # Stamped before the provider call: the reconciler times out 'provisioning' from this, not created_at,
         # so a resumed instance is never released as stuck. Increment lifecycle_seq so post-resume transitions
@@ -819,8 +1075,20 @@ class GpuDeploymentService:
                 deployment=updated,
                 previous_status="stopped",
             )
+            record_deployment_lifecycle_event(
+                self.repo,
+                "resumed",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="stopped",
+                message=(
+                    "GPU instance resumed and is running."
+                    if resumed_status == "running"
+                    else "GPU instance resumed and is provisioning."
+                ),
+            )
         elif resumed_status and resumed_status != "stopped":
-            self._emit_transition_notification(updated, prev_status="stopped")
+            self._emit_transition_notification(updated, prev_status="stopped", repo=self.repo)
         return updated
 
     def terminate(self, user_id: str, deployment_id: str) -> Dict[str, Any]:
@@ -828,14 +1096,15 @@ class GpuDeploymentService:
         prev_status = row["status"]
         if prev_status == "terminated":
             return row  # idempotent
+        verified = True
         if row.get("provider_instance_id"):
             provider = self.registry.get(row["provider_id"])
             try:
                 self._run(provider.terminate_instance(row["provider_instance_id"]), provider.provider_id)
             except ProviderInstanceNotFoundError:
-                pass  # already gone at the provider: record it as terminated
+                verified = False  # already gone at the provider: record it as terminated, stop time unconfirmed
         fields = _status_fields("terminated", row)
-        updated = self._update_if_status(user_id, deployment_id, (prev_status,), fields)
+        updated = self._update_if_status(user_id, deployment_id, (prev_status,), fields, verified=verified)
         if updated is None:
             return self.repo.get(user_id, deployment_id) or {**row, **fields}
         emit_deployment_lifecycle_notification(
@@ -843,5 +1112,13 @@ class GpuDeploymentService:
             user_id=user_id,
             deployment=updated,
             previous_status=prev_status,
+        )
+        record_deployment_lifecycle_event(
+            self.repo,
+            "terminated",
+            user_id=user_id,
+            deployment=updated,
+            previous_status=prev_status,
+            message="GPU resources permanently released and deployment terminated.",
         )
         return updated

@@ -4796,6 +4796,114 @@
   word-break: break-all;
 }
 
+.cx-deploy-unavailable-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.cx-deploy-created-cell {
+  font-size: 0.78rem;
+  color: var(--cx-text-2);
+  white-space: nowrap;
+}
+
+.cx-deploy-history {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--cx-line, rgba(255, 255, 255, 0.08));
+}
+
+.cx-deploy-history--top {
+  padding-top: 0;
+  padding-bottom: 16px;
+  border-top: 0;
+  border-bottom: 1px solid var(--cx-line, rgba(255, 255, 255, 0.08));
+}
+
+.cx-deploy-history-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cx-deploy-history-title {
+  margin: 0 0 2px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--cx-fg);
+}
+
+.cx-deploy-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cx-deploy-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  background: var(--cx-surface-2, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--cx-line, rgba(255, 255, 255, 0.08));
+}
+
+.cx-deploy-history-event-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--cx-fg);
+}
+
+.cx-deploy-history-timestamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--cx-accent, #72e6ac);
+}
+
+.cx-deploy-history-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cx-deploy-history-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cx-deploy-history-transition,
+.cx-deploy-history-provider {
+  font-size: 0.76rem;
+}
+
+.cx-deploy-history-msg {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--cx-text, var(--cx-fg));
+  word-break: break-word;
+}
+
+.cx-deploy-history-more {
+  display: flex;
+  justify-content: flex-start;
+}
+
 /* ── Orders & Purchase History ── */
 /* Text colours come from the theme tokens (--cx-text*), so they follow light/dark mode automatically. */
 .cx-order-number-mono {
@@ -5069,13 +5177,13 @@
   border-top-right-radius: var(--cx-r-md);
 }
 .cx-orders-col-id { width: 9%; }
-.cx-orders-col-workload { width: 21%; }
-.cx-orders-col-facility { width: 15%; }
+.cx-orders-col-workload { width: 19%; }
+.cx-orders-col-facility { width: 14%; }
 .cx-orders-col-date { width: 10%; }
-.cx-orders-col-duration { width: 12%; }
+.cx-orders-col-duration { width: 11%; }
 .cx-orders-col-cost { width: 10%; }
-.cx-orders-col-status { width: 11%; }
-.cx-orders-col-action { width: 12%; }
+.cx-orders-col-status { width: 10%; }
+.cx-orders-col-action { width: 17%; }
 .cx-orders-table th,
 .cx-orders-table td {
   vertical-align: middle;
@@ -7904,7 +8012,8 @@
   padding: 0 16px;
 }
 
-.cx-profile-page--embedded {
+.cx-profile-page--embedded,
+.cx-faq-page--embedded {
   gap: 20px;
 }
 

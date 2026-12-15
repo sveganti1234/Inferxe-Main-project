@@ -63,6 +63,7 @@ from inference.database import Base, get_db  # noqa: E402
 from inference.main import app  # noqa: E402
 from inference.models import InferenceRequest as InferenceRequestRecord  # noqa: E402
 from inference.routes import inference_service, run_inference as run_inference_route  # noqa: E402
+from inference.routing import summarize_usage  # noqa: E402
 from inference.schemas import InferenceRequest  # noqa: E402
 from inference.service import InferenceService  # noqa: E402
 from inference.supabase_api_keys import (  # noqa: E402
@@ -93,12 +94,23 @@ SUPABASE_INFERENCE_REQUEST_COLUMNS = {
     "deployment_id",
     "model_name",
     "provider_name",
+    "requested_model",
+    "request_group_id",
+    "attempt_no",
+    "route",
     "input_tokens",
     "output_tokens",
     "latency_ms",
     "status",
     "error_message",
     "cost",
+    "input_cost",
+    "output_cost",
+    "currency",
+    "usd_inr_rate",
+    "client_request_id",
+    "reservation_id",
+    "wallet_transaction_id",
     "created_at",
 }
 
@@ -128,12 +140,23 @@ class MockSupabaseTelemetryTransport:
             "deployment_id": row.get("deployment_id"),
             "model_name": row.get("model_name"),
             "provider_name": row.get("provider_name"),
+            "requested_model": row.get("requested_model"),
+            "request_group_id": row.get("request_group_id"),
+            "attempt_no": row.get("attempt_no", 1),
+            "route": row.get("route"),
             "input_tokens": row.get("input_tokens", 0),
             "output_tokens": row.get("output_tokens", 0),
             "latency_ms": row.get("latency_ms"),
             "status": row.get("status", "pending"),
             "error_message": row.get("error_message"),
             "cost": row.get("cost", 0.0),
+            "input_cost": row.get("input_cost"),
+            "output_cost": row.get("output_cost"),
+            "currency": row.get("currency", "INR"),
+            "usd_inr_rate": row.get("usd_inr_rate"),
+            "client_request_id": row.get("client_request_id"),
+            "reservation_id": row.get("reservation_id"),
+            "wallet_transaction_id": row.get("wallet_transaction_id"),
             "created_at": row.get("created_at") or datetime.now(timezone.utc).isoformat(),
         }
         with self._lock:
@@ -213,6 +236,53 @@ class MockSupabaseTelemetryTransport:
                             "message": 'duplicate key value violates unique constraint "inference_requests_pkey"',
                         }).encode(),
                     )
+                if parsed_body.get("status") not in {"pending", "success", "failed", "interrupted", "not_started"}:
+                    return (
+                        400,
+                        {"content-type": "application/json"},
+                        json.dumps({
+                            "code": "23514",
+                            "message": 'new row for relation "inference_requests" violates check constraint "inference_requests_status_check"',
+                        }).encode(),
+                    )
+                if parsed_body.get("status") == "not_started" and parsed_body.get("wallet_transaction_id") is not None:
+                    return (
+                        400,
+                        {"content-type": "application/json"},
+                        json.dumps({
+                            "code": "23514",
+                            "message": 'violates check constraint "inference_requests_not_started_unbilled_valid"',
+                        }).encode(),
+                    )
+                client_req_id = parsed_body.get("client_request_id")
+                attempt_no = parsed_body.get("attempt_no") if parsed_body.get("attempt_no") is not None else 1
+                if client_req_id is not None:
+                    for existing in self.rows.values():
+                        if (
+                            existing.get("user_id") == parsed_body.get("user_id")
+                            and existing.get("client_request_id") == client_req_id
+                            and (existing.get("attempt_no") if existing.get("attempt_no") is not None else 1) == attempt_no
+                        ):
+                            return (
+                                409,
+                                {"content-type": "application/json"},
+                                json.dumps({
+                                    "code": "23505",
+                                    "message": 'duplicate key value violates unique constraint "inference_requests_client_request_key"',
+                                }).encode(),
+                            )
+                wtx_id = parsed_body.get("wallet_transaction_id")
+                if wtx_id is not None:
+                    for existing in self.rows.values():
+                        if existing.get("wallet_transaction_id") == wtx_id:
+                            return (
+                                409,
+                                {"content-type": "application/json"},
+                                json.dumps({
+                                    "code": "23505",
+                                    "message": 'duplicate key value violates unique constraint "inference_requests_wallet_transaction_key"',
+                                }).encode(),
+                            )
 
                 stored = {
                     "id": row_id,
@@ -222,18 +292,29 @@ class MockSupabaseTelemetryTransport:
                     "deployment_id": parsed_body.get("deployment_id"),
                     "model_name": parsed_body.get("model_name"),
                     "provider_name": parsed_body.get("provider_name"),
+                    "requested_model": parsed_body.get("requested_model"),
+                    "request_group_id": parsed_body.get("request_group_id"),
+                    "attempt_no": parsed_body.get("attempt_no", 1),
+                    "route": parsed_body.get("route"),
                     "input_tokens": parsed_body["input_tokens"],
                     "output_tokens": parsed_body["output_tokens"],
                     "latency_ms": parsed_body.get("latency_ms"),
                     "status": parsed_body["status"],
                     "error_message": parsed_body.get("error_message"),
                     "cost": parsed_body["cost"],
+                    "input_cost": parsed_body.get("input_cost"),
+                    "output_cost": parsed_body.get("output_cost"),
+                    "currency": parsed_body.get("currency", "INR"),
+                    "usd_inr_rate": parsed_body.get("usd_inr_rate"),
+                    "client_request_id": client_req_id,
+                    "reservation_id": parsed_body.get("reservation_id"),
+                    "wallet_transaction_id": wtx_id,
                     "created_at": parsed_body.get("created_at") or datetime.now(timezone.utc).isoformat(),
                 }
                 self.rows[stored["id"]] = stored
                 return 201, {"content-type": "application/json"}, json.dumps([self._project(stored, select_cols)]).encode()
 
-            if method == "GET":
+            if method in {"GET", "PATCH"}:
                 filter_checks: List[Tuple[str, str, Optional[str]]] = []
                 for k, vals in query.items():
                     if k in ("select", "order", "limit"):
@@ -263,6 +344,56 @@ class MockSupabaseTelemetryTransport:
                     return True
 
                 matched = [row for row in self.rows.values() if _matches(row)]
+                if method == "PATCH":
+                    assert isinstance(parsed_body, dict)
+                    unknown_upd = set(parsed_body.keys()) - SUPABASE_INFERENCE_REQUEST_COLUMNS
+                    if unknown_upd:
+                        return (
+                            400,
+                            {"content-type": "application/json"},
+                            json.dumps({"code": "PGRST204", "message": f"Could not find columns {sorted(unknown_upd)}"}).encode(),
+                        )
+                    updated_rows = []
+                    for row in matched:
+                        candidate = {**row, **parsed_body}
+                        if (
+                            row.get("wallet_transaction_id") is not None
+                            and "wallet_transaction_id" in parsed_body
+                            and parsed_body["wallet_transaction_id"] != row.get("wallet_transaction_id")
+                        ):
+                            return (
+                                400,
+                                {"content-type": "application/json"},
+                                json.dumps({
+                                    "code": "IXR04",
+                                    "message": "wallet_transaction_id cannot be reassigned",
+                                }).encode(),
+                            )
+                        if candidate.get("status") == "not_started" and candidate.get("wallet_transaction_id") is not None:
+                            return (
+                                400,
+                                {"content-type": "application/json"},
+                                json.dumps({
+                                    "code": "23514",
+                                    "message": 'violates check constraint "inference_requests_not_started_unbilled_valid"',
+                                }).encode(),
+                            )
+                        new_wtx = candidate.get("wallet_transaction_id")
+                        if new_wtx is not None and any(
+                            other["id"] != row["id"] and other.get("wallet_transaction_id") == new_wtx
+                            for other in self.rows.values()
+                        ):
+                            return (
+                                409,
+                                {"content-type": "application/json"},
+                                json.dumps({
+                                    "code": "23505",
+                                    "message": 'duplicate key value violates unique constraint "inference_requests_wallet_transaction_key"',
+                                }).encode(),
+                            )
+                        row.update(parsed_body)
+                        updated_rows.append(self._project(row, select_cols))
+                    return 200, {"content-type": "application/json"}, json.dumps(updated_rows).encode()
                 order_expr = query.get("order", [""])[0]
                 if order_expr == "created_at.desc":
                     matched.sort(key=lambda r: r.get("created_at") or "", reverse=True)
@@ -360,6 +491,8 @@ class TestSupabaseTelemetryRepository(unittest.TestCase):
             {"user_id": "u1", "model_name": ""},
             {"user_id": "u1", "model_name": "m", "provider_name": " "},
             {"user_id": "u1", "model_name": "m", "status": "bogus"},
+            # Not in the inference_requests status CHECK; the database would reject it (timeouts are recorded as failed).
+            {"user_id": "u1", "model_name": "m", "status": "timeout"},
             {"user_id": "u1", "model_name": "m", "input_tokens": -1},
             {"user_id": "u1", "model_name": "m", "output_tokens": True},
             {"user_id": "u1", "model_name": "m", "latency_ms": -5},
@@ -794,6 +927,271 @@ class TestSupabaseTelemetryRepository(unittest.TestCase):
             self.assertEqual(req_obj.get_header("Prefer"), "return=representation")
             self.assertTrue(req_obj.full_url.startswith(f"{self.supabase_url}/rest/v1/inference_requests"))
 
+    def test_stage3_five_valid_statuses_and_invalid_timeout_rejected(self) -> None:
+        for st in ("pending", "success", "failed", "interrupted", "not_started"):
+            rec = self.repo.record_inference_request(
+                user_id="user-statuses",
+                model_name="groq/openai/gpt-oss-20b",
+                provider_name="groq",
+                status=st,
+            )
+            self.assertEqual(rec.status, st)
+
+        with self.assertRaises(SupabaseTelemetryValidationError):
+            self.repo.record_inference_request(
+                user_id="user-statuses",
+                model_name="groq/openai/gpt-oss-20b",
+                status="timeout",
+            )
+        with self.assertRaises(SupabaseTelemetryValidationError):
+            self.repo.record_inference_request(
+                user_id="user-statuses",
+                model_name="groq/openai/gpt-oss-20b",
+                status="not_started",
+                wallet_transaction_id=uuid.uuid4(),
+            )
+
+    def test_stage3_migration_033_round_trip_serialization_and_precision(self) -> None:
+        req_id = uuid.uuid4()
+        group_id = uuid.uuid4()
+        res_id = uuid.uuid4()
+        wtx_id = uuid.uuid4()
+        rec = self.repo.record_inference_request(
+            request_id=req_id,
+            user_id="user-m033",
+            model_name="groq/openai/gpt-oss-20b",
+            provider_name="groq",
+            requested_model="openai/gpt-oss-20b",
+            request_group_id=group_id,
+            attempt_no=2,
+            route="cheapest",
+            input_tokens=15,
+            output_tokens=25,
+            latency_ms=112,
+            status="success",
+            cost=Decimal("0.00012345"),
+            input_cost=Decimal("0.00004001"),
+            output_cost=Decimal("0.00008344"),
+            currency="INR",
+            usd_inr_rate=Decimal("92.550000"),
+            client_request_id="cli-req-033-1",
+            reservation_id=res_id,
+            wallet_transaction_id=wtx_id,
+        )
+        self.assertEqual(rec.requested_model, "openai/gpt-oss-20b")
+        self.assertEqual(rec.request_group_id, group_id)
+        self.assertEqual(rec.attempt_no, 2)
+        self.assertEqual(rec.route, "cheapest")
+        self.assertAlmostEqual(rec.cost, 0.00012345, places=8)
+        self.assertAlmostEqual(rec.input_cost, 0.00004001, places=8)
+        self.assertAlmostEqual(rec.output_cost, 0.00008344, places=8)
+        self.assertEqual(rec.currency, "INR")
+        self.assertAlmostEqual(rec.usd_inr_rate, 92.55, places=6)
+        self.assertEqual(rec.client_request_id, "cli-req-033-1")
+        self.assertEqual(rec.reservation_id, res_id)
+        self.assertEqual(rec.wallet_transaction_id, wtx_id)
+
+        listed = self.repo.list_user_inference_requests("user-m033", limit=5)
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0].reservation_id, res_id)
+        self.assertEqual(listed[0].wallet_transaction_id, wtx_id)
+        self.assertAlmostEqual(listed[0].input_cost, 0.00004001, places=8)
+        self.assertAlmostEqual(listed[0].output_cost, 0.00008344, places=8)
+
+    def test_stage3_patch_lifecycle_idempotency_and_wallet_link_protection(self) -> None:
+        req_id = uuid.uuid4()
+        res_id = uuid.uuid4()
+        wtx_1 = uuid.uuid4()
+        wtx_2 = uuid.uuid4()
+
+        pending = self.repo.record_inference_request(
+            request_id=req_id,
+            user_id="user-patch",
+            model_name="groq/openai/gpt-oss-20b",
+            provider_name="groq",
+            requested_model="auto",
+            route="fastest",
+            status="pending",
+            reservation_id=res_id,
+            client_request_id="patch-req-1",
+        )
+        self.assertEqual(pending.status, "pending")
+        self.assertIsNone(pending.wallet_transaction_id)
+
+        settled = self.repo.update_inference_request(
+            request_id=req_id,
+            user_id="user-patch",
+            status="success",
+            input_tokens=12,
+            output_tokens=18,
+            latency_ms=88,
+            cost=Decimal("0.00045678"),
+            input_cost=Decimal("0.00012345"),
+            output_cost=Decimal("0.00033333"),
+            currency="INR",
+            usd_inr_rate=92.55,
+            wallet_transaction_id=wtx_1,
+        )
+        self.assertEqual(settled.status, "success")
+        self.assertEqual(settled.wallet_transaction_id, wtx_1)
+        self.assertEqual(settled.total_tokens, 30)
+        self.assertAlmostEqual(settled.cost, 0.00045678, places=8)
+
+        # Idempotent replay with same wallet_transaction_id does not overwrite or conflict
+        replayed = self.repo.update_inference_request(
+            request_id=req_id,
+            user_id="user-patch",
+            status="success",
+            wallet_transaction_id=wtx_1,
+        )
+        self.assertEqual(replayed.wallet_transaction_id, wtx_1)
+
+        # Attempting to link a different wallet_transaction_id is rejected safely
+        with self.assertRaises(SupabaseTelemetryConflictError):
+            self.repo.update_inference_request(
+                request_id=req_id,
+                user_id="user-patch",
+                status="success",
+                wallet_transaction_id=wtx_2,
+            )
+
+        # Finalized record replay with finalized=no-op preserves existing row without PATCH
+        before_req_count = len(self.transport.requests)
+        noop = self.repo.update_inference_request(
+            request_id=req_id,
+            user_id="user-patch",
+            status="interrupted",
+        )
+        self.assertEqual(noop.status, "success")
+        self.assertEqual(len(self.transport.requests), before_req_count + 1)  # GET only, no PATCH
+
+    def test_stage3_duplicate_client_request_id_and_lookup(self) -> None:
+        self.repo.record_inference_request(
+            user_id="user-cli",
+            model_name="groq/openai/gpt-oss-20b",
+            provider_name="groq",
+            client_request_id="idem-123",
+            attempt_no=1,
+            status="pending",
+        )
+        found = self.repo.get_by_client_request(user_id="user-cli", client_request_id="idem-123", attempt_no=1)
+        self.assertIsNotNone(found)
+        self.assertEqual(found.client_request_id, "idem-123")
+
+        with self.assertRaises(SupabaseTelemetryConflictError) as ctx:
+            self.repo.record_inference_request(
+                user_id="user-cli",
+                model_name="groq/openai/gpt-oss-20b",
+                provider_name="groq",
+                client_request_id="idem-123",
+                attempt_no=1,
+                status="pending",
+            )
+        self.assertIn("client request ID", str(ctx.exception))
+
+        # Second attempt under the same client_request_id succeeds
+        attempt_2 = self.repo.record_inference_request(
+            user_id="user-cli",
+            model_name="openrouter/openai/gpt-oss-20b",
+            provider_name="openrouter",
+            client_request_id="idem-123",
+            attempt_no=2,
+            status="success",
+        )
+        self.assertEqual(attempt_2.attempt_no, 2)
+
+    def test_stage3_trigger_and_foreign_key_error_mapping(self) -> None:
+        cases = [
+            (400, {"code": "23503", "message": 'violates foreign key constraint "inference_requests_reservation_id_fkey"'}, SupabaseTelemetryValidationError),
+            (400, {"code": "23503", "message": 'violates foreign key constraint "inference_requests_wallet_transaction_id_fkey"'}, SupabaseTelemetryValidationError),
+            (400, {"code": "IXR01", "message": "inference_requests reservation belongs to another user"}, SupabaseTelemetryValidationError),
+            (400, {"code": "IXR02", "message": "inference_requests wallet_transaction belongs to another user"}, SupabaseTelemetryValidationError),
+            (400, {"code": "IXR03", "message": "wallet_transaction_id does not match reservation"}, SupabaseTelemetryValidationError),
+            (400, {"code": "IXR04", "message": "billing links immutable"}, SupabaseTelemetryConflictError),
+        ]
+        for http_status, payload, exc_cls in cases:
+            self.transport.next_response = (http_status, {"content-type": "application/json"}, json.dumps(payload).encode())
+            with self.assertRaises(exc_cls):
+                self.repo.record_inference_request(
+                    user_id="user-trigger",
+                    model_name="groq/openai/gpt-oss-20b",
+                    status="pending",
+                )
+
+    def test_stage3_summarize_usage_counts_all_statuses_and_eight_decimals(self) -> None:
+        rows = [
+            SupabaseInferenceTelemetryRecord(
+                id=uuid.uuid4(),
+                user_id="u1",
+                organization_id=None,
+                api_key_id=None,
+                deployment_id=None,
+                model_name="groq/m1",
+                provider_name="groq",
+                input_tokens=10,
+                output_tokens=5,
+                latency_ms=100,
+                status="success",
+                error_message=None,
+                cost=0.00000003,
+            ),
+            SupabaseInferenceTelemetryRecord(
+                id=uuid.uuid4(),
+                user_id="u1",
+                organization_id=None,
+                api_key_id=None,
+                deployment_id=None,
+                model_name="groq/m1",
+                provider_name="groq",
+                input_tokens=8,
+                output_tokens=2,
+                latency_ms=50,
+                status="interrupted",
+                error_message="Stream ended before completion.",
+                cost=0.00000002,
+            ),
+            SupabaseInferenceTelemetryRecord(
+                id=uuid.uuid4(),
+                user_id="u1",
+                organization_id=None,
+                api_key_id=None,
+                deployment_id=None,
+                model_name="groq/m1",
+                provider_name="groq",
+                input_tokens=0,
+                output_tokens=0,
+                latency_ms=None,
+                status="not_started",
+                error_message=None,
+                cost=0.0,
+            ),
+            SupabaseInferenceTelemetryRecord(
+                id=uuid.uuid4(),
+                user_id="u1",
+                organization_id=None,
+                api_key_id=None,
+                deployment_id=None,
+                model_name="groq/m1",
+                provider_name="groq",
+                input_tokens=0,
+                output_tokens=0,
+                latency_ms=40,
+                status="failed",
+                error_message="Upstream error",
+                cost=0.0,
+            ),
+        ]
+        summary = summarize_usage(rows)
+        self.assertEqual(summary["requests"], 4)
+        self.assertEqual(summary["successful"], 1)
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(summary["interrupted"], 1)
+        self.assertEqual(summary["not_started"], 1)
+        self.assertEqual(summary["cost"], 0.00000005)
+        self.assertEqual(summary["by_model"]["groq/m1"]["interrupted"], 1)
+        self.assertEqual(summary["by_model"]["groq/m1"]["not_started"], 1)
+        self.assertEqual(summary["by_model"]["groq/m1"]["cost"], 0.00000005)
+
 
 class TestSupabaseTelemetryFastAPIIntegration(unittest.TestCase):
     """End-to-end tests integrating `/api/v1/inference` and `InferenceService` with Supabase telemetry."""
@@ -961,7 +1359,7 @@ class TestSupabaseTelemetryFastAPIIntegration(unittest.TestCase):
             (
                 APITimeoutError(request=mock_http_req),
                 504,
-                "timeout",
+                "failed",  # DB CHECK has no "timeout" status
                 "Upstream request timed out.",
             ),
             (
@@ -1485,6 +1883,129 @@ class TestSupabaseTelemetryFastAPIIntegration(unittest.TestCase):
         self.assertNotIn(self.settings.service_role_key, joined_logs)
         self.assertNotIn(self.settings.url, joined_logs)
         self.assertNotIn(self.raw_key, joined_logs)
+
+    def test_stage4_route_headers_extract_client_request_id_for_inference_and_chat(self) -> None:
+        from unittest.mock import patch as mock_patch
+        from providers import llm_router
+
+        client_req_id = "route-idem-hdr-001"
+        res_id = str(uuid.uuid4())
+        wtx_id = str(uuid.uuid4())
+
+        fake_client = MagicMock()
+        fake_client.chat.completions.create.return_value = MagicMock(
+            model="openai/gpt-oss-20b",
+            choices=[MagicMock(message=MagicMock(content="ok-route"), finish_reason="stop")],
+            usage=MagicMock(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+
+        wallet_events = []
+
+        def fake_wallet_http(method: str, path: str, payload=None):
+            wallet_events.append((method, path, payload))
+            if path.startswith("/wallet/internal/balance/"):
+                return 200, {"balance": 50.0, "available_balance": 50.0}
+            if path == "/wallet/internal/reservations/reserve":
+                return 200, {"reservation_id": res_id, "status": "held", "amount": payload["amount"], "created": True}
+            if path == "/wallet/internal/reservations/settle":
+                return 200, {"reservation_id": res_id, "status": "settled", "transaction_id": wtx_id, "balance": 49.99}
+            raise AssertionError(f"Unexpected wallet call: {method} {path}")
+
+        old_groq_key = os.environ.get("GROQ_API_KEY")
+        old_billing = os.environ.get("LLM_WALLET_BILLING_ENABLED")
+        old_secret = os.environ.get("INFERXE_INTERNAL_SERVICE_SECRET")
+        old_client = llm_router._DEFAULT_ADAPTERS["groq"]._client
+        try:
+            os.environ["GROQ_API_KEY"] = "test-groq-route"
+            os.environ["LLM_WALLET_BILLING_ENABLED"] = "true"
+            os.environ["INFERXE_INTERNAL_SERVICE_SECRET"] = "stage4-route-secret"
+            llm_router._DEFAULT_ADAPTERS["groq"]._client = fake_client
+
+            with (
+                mock_patch("inference.service._http_json", side_effect=fake_wallet_http),
+                mock_patch("inference.chat_gateway._http_json", side_effect=fake_wallet_http),
+            ):
+                resp = self.client.post(
+                    "/api/v1/inference",
+                    json={"prompt": "Route Stage 4", "model": "groq/openai/gpt-oss-20b", "max_tokens": 30},
+                    headers={
+                        "Authorization": f"Bearer {self.raw_key}",
+                        "Idempotency-Key": client_req_id,
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+                body = resp.json()
+                self.assertEqual(body["reservation_id"], res_id)
+                self.assertEqual(body["wallet_transaction_id"], wtx_id)
+
+                # Retrying with identical Idempotency-Key returns 409 without duplicate reserve
+                dup_resp = self.client.post(
+                    "/api/v1/inference",
+                    json={"prompt": "Route Stage 4", "model": "groq/openai/gpt-oss-20b", "max_tokens": 30},
+                    headers={
+                        "Authorization": f"Bearer {self.raw_key}",
+                        "Idempotency-Key": client_req_id,
+                    },
+                )
+                self.assertEqual(dup_resp.status_code, 409)
+
+                # Non-streaming /api/v1/chat/completions extracts Idempotency-Key too
+                chat_resp = self.client.post(
+                    "/api/v1/chat/completions",
+                    json={
+                        "model": "groq/openai/gpt-oss-20b",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": 30,
+                        "stream": False,
+                    },
+                    headers={
+                        "Authorization": f"Bearer {self.raw_key}",
+                        "Idempotency-Key": "chat-route-idem-001",
+                    },
+                )
+                self.assertEqual(chat_resp.status_code, 200)
+                self.assertEqual(chat_resp.json()["reservation_id"], res_id)
+                self.assertEqual(chat_resp.json()["wallet_transaction_id"], wtx_id)
+
+                # Streaming /api/v1/chat/completions uses single reservation + settlement and never calls legacy accrue
+                stream_chunks = [
+                    MagicMock(choices=[MagicMock(delta=MagicMock(content="hel"), finish_reason=None)], usage=None),
+                    MagicMock(choices=[MagicMock(delta=MagicMock(content="lo"), finish_reason="stop")], usage=MagicMock(prompt_tokens=10, completion_tokens=5, total_tokens=15)),
+                ]
+                fake_client.chat.completions.create.return_value = iter(stream_chunks)
+                legacy_calls = []
+                with mock_patch("inference.service.accrue_and_settle_llm_cost", side_effect=lambda **kw: legacy_calls.append(kw)):
+                    stream_resp = self.client.post(
+                        "/api/v1/chat/completions",
+                        json={
+                            "model": "groq/openai/gpt-oss-20b",
+                            "messages": [{"role": "user", "content": "stream hi"}],
+                            "max_tokens": 30,
+                            "stream": True,
+                        },
+                        headers={
+                            "Authorization": f"Bearer {self.raw_key}",
+                            "Idempotency-Key": "chat-stream-idem-001",
+                        },
+                    )
+                self.assertEqual(stream_resp.status_code, 200)
+                self.assertEqual(legacy_calls, [])
+                sse_lines = [l for l in stream_resp.text.splitlines() if l.startswith("data: {")]
+                final_usage_ev = json.loads(sse_lines[-1][6:])
+                self.assertEqual(final_usage_ev["reservation_id"], res_id)
+                self.assertEqual(final_usage_ev["wallet_transaction_id"], wtx_id)
+                self.assertEqual(final_usage_ev["usage"]["completion_tokens"], 5)
+        finally:
+            llm_router._DEFAULT_ADAPTERS["groq"]._client = old_client
+            for k, old in (
+                ("GROQ_API_KEY", old_groq_key),
+                ("LLM_WALLET_BILLING_ENABLED", old_billing),
+                ("INFERXE_INTERNAL_SERVICE_SECRET", old_secret),
+            ):
+                if old is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old
 
 
 if __name__ == "__main__":

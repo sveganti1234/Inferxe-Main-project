@@ -22,6 +22,7 @@ ALLOW_REMOTE_VAR = "INFERXE_TEST_DATABASE_ALLOW_REMOTE"
 LIVE_TEST_MODULES = (
     "test_wallet_initialization.py",
     "test_wallet_idempotency.py",
+    "test_wallet_reservations.py",
     "test_multi_user_notifications.py",
     "test_workspace_settings.py",
     "test_gpu_runtime_monitoring.py",

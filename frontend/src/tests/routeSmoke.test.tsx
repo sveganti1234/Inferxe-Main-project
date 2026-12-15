@@ -130,8 +130,7 @@ describe('lazy routes resolve inside their shells', () => {
     ['/llm/models', 'LLM catalog'],
     ['/llm/wishlist', 'Your wishlist'],
     ['/llm/api-keys', 'API Keys'],
-    ['/llm/usage', 'Usage & Analytics'],
-    ['/llm/billing', 'Billing'],
+    ['/llm/billing', 'Billing & credits'],
     ['/llm/settings', 'User Profile & Organization'],
     ['/llm/support', 'Support'],
   ])('LLM portal page %s', async (path, heading) => {

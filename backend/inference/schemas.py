@@ -35,6 +35,11 @@ class InferenceRequest(BaseModel):
         le=2.0,
         description="Sampling temperature between 0.0 (deterministic) and 2.0 (creative)"
     )
+    client_request_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="Optional client idempotency key for safe request deduplication.",
+    )
 
     @field_validator("prompt")
     @classmethod
@@ -61,6 +66,8 @@ class InferenceResponse(BaseModel):
     latency_ms: Optional[int] = Field(default=None, ge=0, description="Provider round-trip time in milliseconds")
     cost: Optional[float] = Field(default=None, ge=0, description="Customer price for this request (INR), incl. Inferxe commission")
     currency: str = "INR"
+    reservation_id: Optional[str] = Field(default=None, description="Wallet reservation ID held for this request, if applicable")
+    wallet_transaction_id: Optional[str] = Field(default=None, description="Ledger debit transaction ID if settled immediately")
 
 
 class ErrorResponse(BaseModel):
@@ -85,6 +92,9 @@ class APIKeyCreateRequest(BaseModel):
     """Request payload to generate a new customer API key."""
     name: Optional[str] = Field(default="Default Key", max_length=100)
     environment: Optional[str] = Field(default="live", pattern="^(live|test)$")
+    # Optional: what the key may do (default: inference only) and when it stops working. Volume scopes need an expiry.
+    scopes: Optional[List[str]] = Field(default=None, min_length=1, max_length=3)
+    expires_in_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
 class APIKeyCreateResponse(BaseModel):
@@ -406,6 +416,57 @@ class GpuDeploymentResponse(BaseModel):
         )
 
 
+class GpuDeploymentEventResponse(BaseModel):
+    id: str
+    deployment_id: str
+    event_type: str
+    previous_status: Optional[str] = None
+    new_status: str
+    provider_id: Optional[str] = None
+    provider_instance_id: Optional[str] = None
+    message: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    created_at: Optional[str] = None
+
+    @classmethod
+    def from_row(cls, row: Dict[str, Any]) -> "GpuDeploymentEventResponse":
+        meta = row.get("metadata") or {}
+        if isinstance(meta, str):
+            try:
+                import json
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+        raw_created_at = row.get("created_at")
+        if hasattr(raw_created_at, "isoformat"):
+            created_at_str: Optional[str] = raw_created_at.isoformat()
+        elif raw_created_at is None or str(raw_created_at).strip() == "":
+            created_at_str = None
+        else:
+            created_at_str = str(raw_created_at)
+        return cls(
+            id=str(row["id"]),
+            deployment_id=str(row["deployment_id"]),
+            event_type=str(row["event_type"]),
+            previous_status=row.get("previous_status"),
+            new_status=str(row["new_status"]),
+            provider_id=row.get("provider_id"),
+            provider_instance_id=row.get("provider_instance_id"),
+            message=row.get("message"),
+            metadata=meta if isinstance(meta, dict) else {},
+            created_at=created_at_str,
+        )
+
+
+class GpuDeploymentEventsResponse(BaseModel):
+    success: bool = True
+    deployment_id: str
+    limit: int
+    offset: int
+    has_more: bool = False
+    events: List[GpuDeploymentEventResponse] = Field(default_factory=list)
+
+
 # ── Persistent Storage Volumes ───────────────────────────────────────────────────
 
 class StorageVolumeCreateRequest(BaseModel):
@@ -691,6 +752,11 @@ class ChatCompletionRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     stream: bool = False
     route: Literal["cheapest", "fastest"] = Field(default="cheapest", description="Inferxe: how a routed model picks its provider")
+    client_request_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="Optional client idempotency key for safe request deduplication.",
+    )
 
     @model_validator(mode="before")
     @classmethod

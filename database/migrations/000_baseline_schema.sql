@@ -26,7 +26,7 @@
 -- IF NOT EXISTS (004, 005, 009, 012), so those migrations are no-ops after it.
 --
 -- Rollback (new environment only; destroys every table listed above and their data):
---   DROP TABLE IF EXISTS <the 31 tables above> CASCADE;
+--   DROP TABLE IF EXISTS <the 32 tables above> CASCADE;
 --   DROP FUNCTION IF EXISTS public.sync_customer_profile(text, text, text, text), public.bump_admin_session_version(),
 --     public.set_updated_at() CASCADE;
 -- Never run the rollback against production.

@@ -7,6 +7,7 @@ import {
 import { authenticateCognitoRequest, readCustomerJsonBody, sendCustomerJson } from '../auth/customerAuth.js'
 import { extractAdminTokenFromRequest, verifyAdminSession, verifyAdminToken } from '../auth/adminAuth.js'
 import { getSupabaseAdminClient, isLocalMockSupabaseEnabled } from '../lib/supabase.js'
+import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
@@ -271,6 +272,81 @@ async function fetchNotificationsFromService8002(authHeader, queryString = '') {
   }
 }
 
+async function fetchWalletBalanceFromService8002(authHeader, userId) {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/wallet/balance`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) return null
+    const body = await res.json().catch(() => null)
+    if (!body || typeof body !== 'object' || body.balance === undefined || body.balance === null) return null
+    return {
+      user_id: body.user_id || userId,
+      balance: body.balance,
+      currency: body.currency || 'INR',
+      low_balance_alert_level: body.low_balance_alert_level || 'NORMAL',
+      updated_at: body.updated_at || null,
+    }
+  } catch (err) {
+    console.warn('[customer-api] Wallet balance service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+async function fetchWalletTransactionsFromService8002(authHeader, userId, queryString = 'limit=200&offset=0') {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/wallet/transactions/history${queryString ? `?${queryString}` : ''}`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) {
+      console.warn('[customer-api] Wallet history service fetch returned', res.status)
+      return null
+    }
+    const body = await res.json().catch(() => null)
+    if (!Array.isArray(body?.transactions)) return null
+    return body.transactions.map((t) => ({
+      id: String(t.id),
+      user_id: t.user_id || userId,
+      amount: t.amount,
+      balance_after: t.balance_after ?? null,
+      currency: t.currency || 'INR',
+      status: t.status || 'completed',
+      idempotency_key: null,
+      description: t.description || null,
+      created_at: t.created_at || null,
+      updated_at: t.updated_at || t.created_at || null,
+      transaction_type: t.transaction_type ?? t.type ?? null,
+      direction: t.direction ?? null,
+    }))
+  } catch (err) {
+    console.warn('[customer-api] Wallet history service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+function mergeWalletTransactionRows(primaryRows, secondaryRows) {
+  const byId = new Map()
+  for (const row of secondaryRows || []) {
+    if (row && row.id) byId.set(String(row.id), row)
+  }
+  for (const row of primaryRows || []) {
+    if (row && row.id) byId.set(String(row.id), row)
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const tb = Date.parse(b?.created_at || '') || 0
+    const ta = Date.parse(a?.created_at || '') || 0
+    return tb - ta
+  })
+}
+
 export async function postNotificationToService8002({
   userId,
   title,
@@ -424,15 +500,34 @@ async function getWorkspace(context, { req = null, useInjectedSupabase = false }
     : getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true })
         .catch((err) => (err?.code === 'MOCK_NOTIFICATIONS_DISABLED' ? [] : Promise.reject(err)))
 
+  const supabaseWalletPromise = getRows(supabase, 'wallets', WORKSPACE_SELECTS.wallets, 'user_id', claims.sub)
+    .catch(() => [])
+  const walletPromise = shouldFetchNotificationsFrom8002
+    ? Promise.all([
+        fetchWalletBalanceFromService8002(req.headers.authorization, claims.sub),
+        supabaseWalletPromise,
+      ]).then(([svcWallet, sbRows]) => (svcWallet ? [svcWallet] : sbRows))
+    : supabaseWalletPromise
+
+  const supabaseWalletTxPromise = getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true })
+  const walletTransactionsPromise = shouldFetchNotificationsFrom8002
+    ? Promise.all([
+        fetchWalletTransactionsFromService8002(req.headers.authorization, claims.sub),
+        supabaseWalletTxPromise.catch(() => []),
+      ]).then(([svcTx, sbTx]) => {
+        if (svcTx !== null) return mergeWalletTransactionRows(svcTx, sbTx)
+        return sbTx
+      })
+    : supabaseWalletTxPromise
+
   const queries = [
     getGpuCatalog(supabase).then(([providers]) => providers),
     getGpuCatalog(supabase).then(([, listings]) => listings),
     getRows(supabase, 'saved_gpu_listings', WORKSPACE_SELECTS.saved_gpu_listings, 'user_id', claims.sub),
     getRows(supabase, 'deployments', WORKSPACE_SELECTS.deployments, 'user_id', claims.sub, { newestFirst: true }),
     getRows(supabase, 'orders', WORKSPACE_SELECTS.orders, 'user_id', claims.sub, { newestFirst: true }),
-    getRows(supabase, 'wallets', WORKSPACE_SELECTS.wallets, 'user_id', claims.sub)
-      .catch(() => []),
-    getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true }),
+    walletPromise,
+    walletTransactionsPromise,
     getRows(supabase, 'api_keys', WORKSPACE_SELECTS.api_keys, 'user_id', claims.sub),
     getRows(supabase, 'ssh_public_keys', WORKSPACE_SELECTS.ssh_public_keys, 'user_id', claims.sub),
     notificationsPromise,
@@ -605,7 +700,62 @@ async function getInferenceRequestStats(supabase) {
 }
 
 const DEFAULT_STORAGE_QUOTA_BYTES = 10 * 1024 * 1024 * 1024 // 10 GB
-const MAX_SINGLE_UPLOAD_BYTES = 500 * 1024 * 1024 // 500 MB
+const PRODUCTION_MAX_UPLOAD_BYTES = 500 * 1024 * 1024 // 500 MB (unchanged)
+const DEVELOPMENT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024 // 50 MB: the development Supabase project's Free-plan upload limit
+
+/** Largest single upload. Development (INFERXE_ENV=development or INFERXE_DEVELOPMENT_SUPABASE_REF set, the same
+ * test as the production guard) gets 50 MB; everything else, including production (render.yaml), keeps 500 MB.
+ * Read per request so it follows the environment the server was started with. */
+export function maxSingleUploadBytes(env = process.env) {
+  return isProductionGuardActive(env) ? DEVELOPMENT_MAX_UPLOAD_BYTES : PRODUCTION_MAX_UPLOAD_BYTES
+}
+
+const INT32_MAX = 2147483647
+const CURRENCY_ERROR = 'currency must be a three-letter code such as INR or USD.'
+const MAX_MIME_TYPE_LENGTH = 128 // customer_workspace_files.mime_type is varchar(128)
+const MIME_TYPE_ERROR = `mime_type must be printable text of at most ${MAX_MIME_TYPE_LENGTH} characters.`
+
+// deployments.hourly_rate is numeric(14,4) (migration 021): values that round to 10^10 or more overflow (22003, returned as 503).
+const MAX_HOURLY_RATE = 9999999999.9999
+const HOURLY_RATE_ERROR = `hourly_rate must be a number from 0 to ${MAX_HOURLY_RATE}.`
+
+/** Missing -> 60 (unchanged default); returns null for anything the column cannot store. */
+// Must match backend/inference/auth.py hash_api_key: HMAC-SHA256 with INFERXE_API_KEY_HASH_SECRET (at least 32
+// characters) when it is set, else SHA-256. The Python verifier also accepts SHA-256 keys issued before the secret.
+export function hashApiKeySecret(secret, env = process.env) {
+  const serverSecret = String(env.INFERXE_API_KEY_HASH_SECRET || '').trim()
+  return serverSecret.length >= 32
+    ? crypto.createHmac('sha256', serverSecret).update(secret.trim()).digest('hex')
+    : crypto.createHash('sha256').update(secret.trim()).digest('hex')
+}
+
+const MAX_ORDER_TOTAL = 999999999999.99 // orders.total_cost numeric(14,2)
+
+function parseHourlyRate(value) {
+  if (value === undefined || value === null) return 60
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return value <= MAX_HOURLY_RATE ? value : null // anything above can round up past the column's range
+}
+
+/** deployments/orders.currency is char(3) with CHECK ^[A-Z]{3}$. Missing -> INR; returns null when invalid. */
+function parseCurrency(value) {
+  if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) return 'INR'
+  if (typeof value !== 'string') return null
+  const code = value.trim().toUpperCase()
+  return /^[A-Z]{3}$/.test(code) ? code : null
+}
+
+/** Missing -> application/octet-stream; returns null when it would not fit the column (checked before any upload). */
+function parseMimeType(value) {
+  if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) return 'application/octet-stream'
+  if (typeof value !== 'string') return null
+  const mime = value.trim()
+  return mime.length <= MAX_MIME_TYPE_LENGTH && /^[\x20-\x7e]+$/.test(mime) ? mime : null
+}
+
+function uploadLimitError(limit) {
+  return `File size exceeds the maximum upload limit of ${Math.round(limit / (1024 * 1024))} MB.`
+}
 
 function sanitizeStorageFileName(rawName) {
   if (typeof rawName !== 'string') return ''
@@ -653,6 +803,7 @@ async function calculateCustomerStorageUsage(supabase, userId) {
     available_bytes: availableBytes,
     total_files: totalFiles,
     quota_percent: quotaPercent,
+    max_upload_bytes: maxSingleUploadBytes(), // the browser shows and pre-checks this; the server enforces it
   }
 }
 
@@ -687,6 +838,28 @@ async function trustedStorageUsedBytes(supabase, userId) {
 
 // shortcut: per-process lock, correct while Render runs one instance; before scaling out, serialize with a Postgres
 // advisory lock (pg_advisory_xact_lock on the user id) inside an RPC instead.
+// Connection-level failures (no code: the request never reached PostgREST; 08 connection, 53 resources, 57 operator
+// intervention, 40 serialization/deadlock, PGRST00x connection) can succeed on a retry; data errors (22xxx, 23xxx) cannot.
+function isTransientDbError(error) {
+  const code = String(error?.code || '')
+  return !code || /^(08|53|57|40)/.test(code) || /^PGRST00/.test(code)
+}
+
+/** Upsert a customer_workspace_files row, retrying transient failures (it is idempotent on its unique key). */
+async function upsertWorkspaceFile(supabase, row, { attempts = 3, delayMs = 100 } = {}) {
+  let result
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    result = await supabase
+      .from('customer_workspace_files')
+      .upsert(row, { onConflict: 'user_id,folder_path,name' })
+      .select(WORKSPACE_SELECTS.customer_workspace_files)
+      .single()
+    if (!result.error || !isTransientDbError(result.error) || attempt === attempts) return result
+    await new Promise((resolve) => setTimeout(resolve, delayMs * attempt))
+  }
+  return result
+}
+
 const customerStorageLocks = new Map()
 /** Run one customer's quota check and write one at a time, so parallel requests cannot each pass the same check. */
 function withCustomerStorageLock(userId, task) {
@@ -864,9 +1037,15 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       const modelName = typeof body.model_name === 'string' ? body.model_name.trim() : ''
       const gpuModel = typeof body.gpu_model === 'string' ? body.gpu_model.trim() : ''
       const region = typeof body.region === 'string' ? body.region.trim() : 'Mumbai, IN'
-      const hourlyRate = typeof body.hourly_rate === 'number' && body.hourly_rate >= 0 ? body.hourly_rate : 60
-      const currency = typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim().toUpperCase() : 'INR'
+      const hourlyRate = parseHourlyRate(body.hourly_rate)
+      const currency = parseCurrency(body.currency)
 
+      if (hourlyRate === null) {
+        return sendJson(res, 400, { ok: false, error: HOURLY_RATE_ERROR })
+      }
+      if (!currency) {
+        return sendJson(res, 400, { ok: false, error: CURRENCY_ERROR })
+      }
       if (!name || name.length > 100) {
         return sendJson(res, 400, { ok: false, error: 'Endpoint name must be between 1 and 100 characters.' })
       }
@@ -875,6 +1054,21 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
       if (!gpuModel) {
         return sendJson(res, 400, { ok: false, error: 'A GPU selection is required for the deployment.' })
+      }
+
+      const walletRes = await supabase
+        .from('wallets')
+        .select('balance, currency')
+        .eq('user_id', claims.sub)
+        .maybeSingle()
+      if (walletRes.error) {
+        throw walletRes.error
+      }
+      if (!walletRes.data || Number(walletRes.data.balance) <= 0) {
+        return sendJson(res, 402, {
+          ok: false,
+          error: 'Insufficient wallet balance. Please add funds to your wallet before deploying a GPU.',
+        })
       }
 
       const id = crypto.randomUUID()
@@ -932,13 +1126,18 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       // Look up existing deployment to enforce ownership and detect genuine status changes
       const existing = await supabase
         .from('deployments')
-        .select('id, user_id, status, name, gpu_model, region')
+        .select('id, user_id, status, name, gpu_model, region, provider_id')
         .eq('id', deploymentId)
         .eq('user_id', claims.sub)
         .maybeSingle()
 
       if (existing.error) throw existing.error
       if (!existing.data) return sendJson(res, 404, { ok: false, error: 'Deployment was not found.' })
+      // A provider-backed GPU changes state only through the provider (POST /api/v1/gpu/deployments/{id}/stop,
+      // /resume, DELETE): writing the status here would let the database and the provider disagree.
+      if (existing.data.provider_id && body.status !== undefined) {
+        return sendJson(res, 409, { ok: false, error: 'Use Stop, Resume or Terminate for this GPU deployment; its status comes from the provider.' })
+      }
 
       const currentStatus = existing.data.status ? String(existing.data.status).toLowerCase().trim() : ''
       let nextStatus = null
@@ -952,6 +1151,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         updateData.status = nextStatus
         if (nextStatus === 'running') {
           updateData.started_at = new Date().toISOString()
+          updateData.stopped_at = null // a new run: the previous run's stop time no longer applies
         } else if (nextStatus === 'stopped' || nextStatus === 'terminated') {
           updateData.stopped_at = new Date().toISOString()
         }
@@ -1023,13 +1223,17 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
       const existing = await supabase
         .from('deployments')
-        .select('id, user_id, status, name, gpu_model')
+        .select('id, user_id, status, name, gpu_model, provider_id')
         .eq('id', deploymentId)
         .eq('user_id', claims.sub)
         .maybeSingle()
 
       if (existing.error) throw existing.error
       if (!existing.data) return sendJson(res, 404, { ok: false, error: 'Deployment was not found.' })
+      // Deleting the row would leave a provider GPU running (and billing) with no record: terminate it instead.
+      if (existing.data.provider_id) {
+        return sendJson(res, 409, { ok: false, error: 'Terminate this GPU deployment instead; its record is kept for usage history.' })
+      }
 
       const result = await supabase
         .from('deployments')
@@ -1069,15 +1273,19 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       const providerName = typeof body.provider_name === 'string' && body.provider_name.trim()
         ? body.provider_name.trim()
         : 'Inferxe Facility'
-      const durationMinutes = typeof body.duration_minutes === 'number' && body.duration_minutes > 0
-        ? body.duration_minutes
-        : 60
+      // orders.duration_minutes is integer: 1.5 or 1e12 used to fail in the database (503)
+      const durationMinutes = body.duration_minutes === undefined || body.duration_minutes === null ? 60 : body.duration_minutes
+      if (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0 || durationMinutes > INT32_MAX) {
+        return sendJson(res, 400, { ok: false, error: 'duration_minutes must be a positive whole number of minutes.' })
+      }
       const totalCost = typeof body.total_cost === 'number' && body.total_cost >= 0
         ? body.total_cost
         : 0
-      const currency = typeof body.currency === 'string' && body.currency.trim()
-        ? body.currency.trim().toUpperCase()
-        : 'INR'
+      if (totalCost > MAX_ORDER_TOTAL) { // orders.total_cost is numeric(14,2): larger values failed in the database (503)
+        return sendJson(res, 400, { ok: false, error: 'total_cost is too large.' })
+      }
+      const currency = parseCurrency(body.currency)
+      if (!currency) return sendJson(res, 400, { ok: false, error: CURRENCY_ERROR })
       const allowedStatuses = ['running', 'completed', 'cancelled', 'archived']
       const status = typeof body.status === 'string' && allowedStatuses.includes(body.status.toLowerCase().trim())
         ? body.status.toLowerCase().trim()
@@ -1107,7 +1315,14 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         total_cost: totalCost,
         currency,
         status,
-        details: typeof body.details === 'object' && body.details ? body.details : {},
+        // The checkout is simulated: the price is the client's quote and no payment is collected. Recorded by the server so
+        // client-sent "Paid & Settled" / transaction ids are never stored as if a payment happened.
+        details: {
+          ...(typeof body.details === 'object' && body.details && !Array.isArray(body.details) ? body.details : {}),
+          price_source: 'client_quote',
+          payment_status: 'Not collected',
+          transaction_id: null,
+        },
         created_at: now,
         updated_at: now,
       }
@@ -1136,8 +1351,17 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         updateData.status = nextStatus
       }
 
-      if (typeof body.details === 'object' && body.details) {
-        updateData.details = body.details
+      if (typeof body.details === 'object' && body.details && !Array.isArray(body.details)) {
+        // The server-recorded price source and payment state cannot be rewritten by the client (no payment is collected).
+        const current = await supabase.from('orders').select('details').eq('id', orderId).eq('user_id', claims.sub).maybeSingle()
+        if (current.error) throw current.error
+        if (!current.data) return sendJson(res, 404, { ok: false, error: 'Order was not found.' })
+        const stored = current.data.details && typeof current.data.details === 'object' ? current.data.details : {}
+        updateData.details = { ...body.details }
+        for (const key of ['price_source', 'payment_status', 'transaction_id']) {
+          if (key in stored) updateData.details[key] = stored[key]
+          else delete updateData.details[key]
+        }
       }
 
       const result = await supabase
@@ -1239,7 +1463,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
           organization_id: context.profile.organization_id,
           name,
           key_prefix: secret.slice(0, 15),
-          secret_hash: crypto.createHash('sha256').update(secret).digest('hex'),
+          secret_hash: hashApiKeySecret(secret),
         })
         .select(WORKSPACE_SELECTS.api_keys)
         .single()
@@ -1248,7 +1472,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       await insertCustomerNotificationSafe(supabase, {
         userId: claims.sub,
         title: 'API Key Created',
-        message: 'Your new API key was successfully created.',
+        message: `Your new API key "${name}" (${secret.slice(0, 15)}) was successfully created.`,
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {
@@ -1529,11 +1753,12 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       const body = await readCustomerJsonBody(req)
       const folderPath = sanitizeFolderPath(body.folder_path || '/')
       const name = sanitizeStorageFileName(body.name)
-      const mimeType = (typeof body.mime_type === 'string' && body.mime_type.trim()) || 'application/octet-stream'
+      const mimeType = parseMimeType(body.mime_type)
 
       if (folderPath === null || !name) {
         return sendJson(res, 400, { ok: false, error: 'Valid folder path and file name are required.' })
       }
+      if (!mimeType) return sendJson(res, 400, { ok: false, error: MIME_TYPE_ERROR })
 
       let buffer
       if (typeof body.content_base64 === 'string') {
@@ -1544,8 +1769,9 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         return sendJson(res, 400, { ok: false, error: 'File content must be provided in content or content_base64.' })
       }
 
-      if (buffer.length > MAX_SINGLE_UPLOAD_BYTES) {
-        return sendJson(res, 400, { ok: false, error: 'File size exceeds maximum upload limit of 500 MB.' })
+      const maxUpload = maxSingleUploadBytes()
+      if (buffer.length > maxUpload) {
+        return sendJson(res, 400, { ok: false, error: uploadLimitError(maxUpload) })
       }
 
       return await withCustomerStorageLock(claims.sub, async () => {
@@ -1577,27 +1803,27 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       })
       if (uploadRes.error) throw uploadRes.error
 
-      const upsertRes = await supabase
-        .from('customer_workspace_files')
-        .upsert(
-          {
-            user_id: claims.sub,
-            name,
-            path: fullPath,
-            folder_path: folderPath,
-            is_folder: false,
-            size_bytes: buffer.length,
-            mime_type: mimeType,
-            storage_bucket: 'workspace-files',
-            storage_path: storagePath,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id,folder_path,name' }
-        )
-        .select(WORKSPACE_SELECTS.customer_workspace_files)
-        .single()
+      const upsertRes = await upsertWorkspaceFile(supabase, {
+        user_id: claims.sub,
+        name,
+        path: fullPath,
+        folder_path: folderPath,
+        is_folder: false,
+        size_bytes: buffer.length,
+        mime_type: mimeType,
+        storage_bucket: 'workspace-files',
+        storage_path: storagePath,
+        updated_at: new Date().toISOString(),
+      })
 
-      if (upsertRes.error) throw upsertRes.error
+      if (upsertRes.error) {
+        // A new object with no row would be invisible to the customer but still count against their quota.
+        if (!replaced.data) {
+          await storage.remove([storagePath]).catch(() => {})
+        }
+        throw upsertRes.error
+      }
+
       const nextUsed = Math.max(0, usage.used_bytes - replacedBytes + buffer.length)
       const nextFiles = isReplacement ? usage.total_files : usage.total_files + 1
       const nextUsage = {
@@ -1605,9 +1831,15 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         total_bytes: usage.total_bytes,
         available_bytes: Math.max(0, usage.total_bytes - nextUsed),
         total_files: nextFiles,
-        quota_percent: usage.total_bytes > 0 ? Math.min(100, Math.round((nextUsed / usage.total_bytes) * 10000) / 100) : 0,
+        quota_percent: usage.total_bytes > 0
+          ? Math.min(100, Math.round((nextUsed / usage.total_bytes) * 10000) / 100)
+          : 0,
       }
-      return sendJson(res, 201, { ok: true, item: upsertRes.data, usage: nextUsage })
+      return sendJson(res, 201, {
+        ok: true,
+        item: upsertRes.data,
+        usage: nextUsage,
+      })
       })
     }
 
@@ -1615,7 +1847,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       const body = await readCustomerJsonBody(req)
       const folderPath = sanitizeFolderPath(body.folder_path || '/')
       const name = sanitizeStorageFileName(body.name)
-      const mimeType = (typeof body.mime_type === 'string' && body.mime_type.trim()) || 'application/octet-stream'
+      const mimeType = parseMimeType(body.mime_type)
       const storagePath = typeof body.storage_path === 'string' ? body.storage_path.trim() : ''
 
       if (folderPath === null || !name || !storagePath) {
@@ -1640,12 +1872,24 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
         return sendJson(res, 503, { ok: false, error: 'Storage usage cannot be verified right now. Please try again later.' })
       }
+      // An object a row already references (a re-upload replaced a registered file) is never deleted: the row
+      // would point at nothing. If the lookup fails we cannot tell, so the object is kept (an orphan beats data loss).
+      const registered = async () => {
+        const row = await supabase.from('customer_workspace_files').select('id')
+          .eq('user_id', claims.sub).eq('storage_path', storagePath).maybeSingle()
+        return Boolean(row.error || row.data)
+      }
+      const removeIfUnregistered = async () => {
+        if (!(await registered())) await storage.remove([storagePath]).catch(() => {})
+      }
       const discard = async (status, error) => {
-        await storage.remove([storagePath]).catch(() => {})
+        await removeIfUnregistered()
         return sendJson(res, status, { ok: false, error })
       }
-      if (sizeBytes > MAX_SINGLE_UPLOAD_BYTES) {
-        return discard(413, 'File size exceeds maximum upload limit of 500 MB.')
+      if (!mimeType) return discard(400, MIME_TYPE_ERROR)
+      const maxUpload = maxSingleUploadBytes()
+      if (sizeBytes > maxUpload) {
+        return discard(413, uploadLimitError(maxUpload))
       }
       if (usedResult.error || usedResult.used === null) {
         return sendJson(res, 503, { ok: false, error: 'Storage usage cannot be verified right now. Please try again later.' })
@@ -1657,27 +1901,25 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
       const fullPath = folderPath === '/' ? `/${name}` : `${folderPath}/${name}`
 
-      const upsertRes = await supabase
-        .from('customer_workspace_files')
-        .upsert(
-          {
-            user_id: claims.sub,
-            name,
-            path: fullPath,
-            folder_path: folderPath,
-            is_folder: false,
-            size_bytes: sizeBytes,
-            mime_type: mimeType,
-            storage_bucket: 'workspace-files',
-            storage_path: storagePath,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id,folder_path,name' }
-        )
-        .select(WORKSPACE_SELECTS.customer_workspace_files)
-        .single()
+      const upsertRes = await upsertWorkspaceFile(supabase, {
+        user_id: claims.sub,
+        name,
+        path: fullPath,
+        folder_path: folderPath,
+        is_folder: false,
+        size_bytes: sizeBytes,
+        mime_type: mimeType,
+        storage_bucket: 'workspace-files',
+        storage_path: storagePath,
+        updated_at: new Date().toISOString(),
+      })
 
-      if (upsertRes.error) throw upsertRes.error
+      if (upsertRes.error) {
+        // Retries are exhausted: an unregistered object would be invisible to the customer yet count against the quota.
+        // The client uploads again and re-registers (both steps are idempotent).
+        await removeIfUnregistered()
+        throw upsertRes.error
+      }
       return sendJson(res, 201, { ok: true, item: upsertRes.data })
       })
     }
@@ -1826,8 +2068,9 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         if (!Number.isSafeInteger(declared) || declared <= 0) {
           return sendJson(res, 400, { ok: false, error: 'size_bytes (the file size in bytes) is required for uploads.' })
         }
-        if (declared > MAX_SINGLE_UPLOAD_BYTES) {
-          return sendJson(res, 413, { ok: false, error: 'File size exceeds maximum upload limit of 500 MB.' })
+        const maxUpload = maxSingleUploadBytes()
+        if (declared > maxUpload) {
+          return sendJson(res, 413, { ok: false, error: uploadLimitError(maxUpload) })
         }
         if ((await trustedStorageUsedBytes(supabase, claims.sub)) + declared > DEFAULT_STORAGE_QUOTA_BYTES) {
           return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })

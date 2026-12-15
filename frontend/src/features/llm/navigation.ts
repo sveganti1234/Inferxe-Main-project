@@ -1,6 +1,5 @@
 import {
   Box,
-  ChartColumn,
   FlaskConical,
   Heart,
   KeyRound,
@@ -30,7 +29,6 @@ export const LLM_NAV: LlmNavItem[][] = [
     { to: LLM_PATHS.playground, label: 'Playground', icon: FlaskConical },
     { to: LLM_PATHS.apiKeys, label: 'API Keys', icon: KeyRound },
     { to: LLM_PATHS.ordersHistory, label: 'Orders & History', icon: ListOrdered },
-    { to: LLM_PATHS.usage, label: 'Usage & Analytics', icon: ChartColumn },
     { to: LLM_PATHS.billing, label: 'Billing', icon: Wallet },
   ],
   [

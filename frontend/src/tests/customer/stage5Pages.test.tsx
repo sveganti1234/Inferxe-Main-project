@@ -153,10 +153,10 @@ describe('Models page', () => {
           { id: `cerebras/llama3.1-8b`, owned_by: 'cerebras', enabled: true, model: LLAMA_8B, input_inr_per_1m: 10.64, output_inr_per_1m: 10.64 },
           { id: `openrouter/${LLAMA_8B}`, owned_by: 'openrouter', enabled: true, model: LLAMA_8B, input_inr_per_1m: 5.32, output_inr_per_1m: 8.51 },
           { id: 'openrouter/meta-llama/llama-3.1-70b-instruct', owned_by: 'openrouter', enabled: false, model: 'meta-llama/llama-3.1-70b-instruct', input_inr_per_1m: 76.6, output_inr_per_1m: 76.6 },
-          { id: 'groq/openai/gpt-oss-20b', owned_by: 'groq', enabled: true, model: 'openai/gpt-oss-20b', tags: ['reasoning'], input_inr_per_1m: 18.1, output_inr_per_1m: 38.3 },
-          { id: 'openrouter/openai/gpt-oss-20b', owned_by: 'openrouter', enabled: true, model: 'openai/gpt-oss-20b', tags: ['reasoning'], input_inr_per_1m: 3.2, output_inr_per_1m: 13.8 },
-          { id: 'openrouter/google/gemma-4-31b-it:free', owned_by: 'openrouter', enabled: false, model: 'google/gemma-4-31b-it:free', free: true, input_inr_per_1m: 0, output_inr_per_1m: 0 },
           { id: LLAMA_8B, owned_by: 'inferxe-router', enabled: true, providers: [] },
+          { id: 'openrouter/openai/gpt-oss-20b', owned_by: 'openrouter', enabled: true, model: 'openai/gpt-oss-20b', input_inr_per_1m: 3.2, output_inr_per_1m: 6.4 },
+          { id: 'groq/openai/gpt-oss-20b', owned_by: 'groq', enabled: true, model: 'openai/gpt-oss-20b', input_inr_per_1m: 18.1, output_inr_per_1m: 36.4 },
+          { id: 'openrouter/google/gemma-4-31b-it:free', owned_by: 'openrouter', enabled: false, model: 'google/gemma-4-31b-it:free', input_inr_per_1m: 0, output_inr_per_1m: 0 },
         ],
       })
   })
@@ -240,7 +240,7 @@ describe('Models page', () => {
     expect(card('openai/gpt-oss-20b')).toBeNull()
   })
 
-    it('searches, shows an empty state, and clears', async () => {
+  it('searches, shows an empty state, and clears', async () => {
     await renderLlm('/llm/models')
     const search = byLabel('Search models') as HTMLInputElement
     await setValue(search, 'zzzz-nothing')
