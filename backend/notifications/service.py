@@ -5,12 +5,13 @@ Enforces multi-user isolation, idempotency, wallet thresholds, and deployment li
 
 import contextlib
 import json
+import os
 import uuid
 import logging
 import threading
 from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import psycopg2
 from psycopg2.extras import RealDictCursor, execute_values
 from .db import DBConnection, protect_service_tables
@@ -22,7 +23,29 @@ logger = logging.getLogger("inferxe.notifications.service")
 class ProfileConflictError(Exception):
     """Raised when an email is already bound to a different Cognito subject."""
 
+
+class ReservationError(RuntimeError):
+    """Base typed error for wallet reservation & sub-paisa settlement failures."""
+
+
+class InsufficientAvailableBalanceError(ReservationError):
+    """Raised when wallets.balance minus active holds is insufficient (IXW01 -> HTTP 402)."""
+
+
+class ReservationNotFoundError(ReservationError):
+    """Raised when a wallet reservation cannot be found for the user (IXW02 -> HTTP 404)."""
+
+
+class ReservationConflictError(ReservationError):
+    """Raised on reservation state/idempotency/expiry conflicts (IXW03/IXW04/IXW05 -> HTTP 409)."""
+
+
+class ReservationFeatureDisabledError(ReservationError):
+    """Raised when reservation/036 functions are not deployed or disabled (fail closed -> HTTP 503)."""
+
+
 _SCHEMA_CACHE: Dict[str, Dict[str, str]] = {}
+_CAPABILITY_CACHE: Dict[str, bool] = {}
 _SCHEMA_LOCK = threading.Lock()
 
 
@@ -47,11 +70,138 @@ DEFAULT_GPU_CATALOG: Dict[str, Dict[str, Any]] = {
 PRIMARY_SUPERADMIN_ID = "d9a494cb-1e8d-4bca-8142-19687fa9138b"
 PRIMARY_SUPERADMIN_EMAIL = "admin@inferxe.com"
 
+ALLOWED_WALLET_TRANSACTION_TYPES = frozenset({"top_up", "usage_charge", "refund", "adjustment"})
+ALLOWED_DEBIT_TRANSACTION_TYPES = frozenset({"usage_charge", "adjustment"})
+ALLOWED_RESERVATION_KINDS = frozenset({"llm_inference", "gpu_runtime", "other"})
+_EXPIRE_ADVISORY_LOCK_KEY = "inferxe:wallet_expire_reservations"
+
+
+def _derive_usage_category(
+    *,
+    transaction_type: Optional[str],
+    source: Optional[str] = None,
+    transaction_reference: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
+    description: Optional[str] = None,
+) -> Optional[str]:
+    """Classify a usage debit row as 'llm_inference' or 'gpu_compute' without breaking schema types."""
+    tx_type = str(transaction_type or "").strip().lower()
+    if tx_type == "llm_usage":
+        return "llm_inference"
+    if tx_type != "usage_charge":
+        return None
+    clean_source = str(source or "").strip().lower()
+    clean_ref = str(transaction_reference or "").strip().lower()
+    clean_idem = str(idempotency_key or "").strip().lower()
+    clean_desc = str(description or "").strip().lower()
+    if (
+        clean_source == "llm_inference"
+        or clean_ref.startswith("llm_debit:")
+        or clean_idem.startswith("llm_debit:")
+        or clean_desc.startswith("llm inference")
+    ):
+        return "llm_inference"
+    return "gpu_compute"
+
 
 def clear_schema_cache() -> None:
-    """Clear cached PostgreSQL table column metadata (useful in unit tests)."""
+    """Clear cached PostgreSQL table column metadata and capability flags (useful in unit tests)."""
     with _SCHEMA_LOCK:
         _SCHEMA_CACHE.clear()
+        _CAPABILITY_CACHE.clear()
+
+
+def _has_reservation_functions(cur) -> bool:
+    """Return True if core reservation SQL functions (031/032) exist in the connected DB."""
+    with _SCHEMA_LOCK:
+        cached = _CAPABILITY_CACHE.get("reservations_032")
+    if cached is not None:
+        return cached
+    try:
+        cur.execute(
+            """
+            SELECT (
+              to_regprocedure('public.wallet_reserve(text,text,numeric,text,integer,jsonb)') IS NOT NULL
+              AND to_regprocedure('public.wallet_available_balance(text)') IS NOT NULL
+              AND to_regprocedure('public.wallet_release(text,uuid,text)') IS NOT NULL
+              AND to_regprocedure('public.wallet_expire_reservations(integer)') IS NOT NULL
+            ) AS ready;
+            """
+        )
+        row = cur.fetchone()
+    except Exception:
+        return False
+    if not isinstance(row, dict) or "ready" not in row:
+        return False
+    ready = bool(row["ready"])
+    if ready:
+        with _SCHEMA_LOCK:
+            _CAPABILITY_CACHE["reservations_032"] = True
+    return ready
+
+
+def _has_llm_subpaisa_settlement_036(cur) -> bool:
+    """Return True only when migration 036 functions and sub-paisa tables exist in this database."""
+    with _SCHEMA_LOCK:
+        cached = _CAPABILITY_CACHE.get("reservations_036")
+    if cached is not None:
+        return cached
+    try:
+        cur.execute(
+            """
+            SELECT (
+              to_regprocedure('public.wallet_settle_llm_usage(text,uuid,text,numeric,text)') IS NOT NULL
+              AND to_regclass('public.wallet_subpaisa_balances') IS NOT NULL
+              AND to_regclass('public.wallet_subpaisa_entries') IS NOT NULL
+            ) AS ready;
+            """
+        )
+        row = cur.fetchone()
+    except Exception:
+        return False
+    if not isinstance(row, dict) or "ready" not in row:
+        return False
+    ready = bool(row["ready"])
+    if ready:
+        with _SCHEMA_LOCK:
+            _CAPABILITY_CACHE["reservations_036"] = True
+    return ready
+
+
+def _to_whole_paise_positive(amount: Any) -> Decimal:
+    """Validate finite > 0 amount strictly in whole paise (2 decimal places)."""
+    if isinstance(amount, bool) or amount is None:
+        raise ValueError("Reservation amount must be greater than zero")
+    try:
+        dec = Decimal(str(amount))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Reservation amount must be greater than zero") from None
+    if not dec.is_finite() or dec <= 0:
+        raise ValueError("Reservation amount must be greater than zero")
+    paise = dec.quantize(Decimal("0.01"))
+    if dec != paise:
+        raise ValueError("Reservation amount must be in whole paise (at most 2 decimal places)")
+    return paise
+
+
+def _to_subpaisa_non_negative(amount: Any) -> Decimal:
+    """Validate finite >= 0 INR amount quantized to 8 decimal places (numeric(18,8))."""
+    if isinstance(amount, bool) or amount is None:
+        raise ValueError("Settlement cost must be a non-negative finite number")
+    try:
+        dec = Decimal(str(amount))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Settlement cost must be a non-negative finite number") from None
+    if not dec.is_finite() or dec < 0:
+        raise ValueError("Settlement cost must be zero or greater")
+    return dec.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
+
+
+def _settlement_feature_env_enabled() -> bool:
+    raw = (os.getenv("WALLET_RESERVATION_SETTLEMENT_ENABLED") or "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return True
 
 
 def _get_table_columns(cur, table_name: str) -> Dict[str, str]:
@@ -1673,31 +1823,99 @@ class NotificationService:
                 response["original_currency"] = norm_currency
             return response
 
+    @staticmethod
+    def _evaluate_low_balance_alert(
+        curr_alert_level: str,
+        new_balance: Decimal,
+    ) -> Tuple[str, bool, str, str, str]:
+        """Compute the next low-balance alert tier and alert copy when crossing into a stricter tier."""
+        new_alert_level = curr_alert_level
+        threshold_alert_needed = False
+        threshold_notif_type = "LOW_WALLET_BALANCE"
+        threshold_title = ""
+        threshold_msg = ""
+
+        if new_balance <= 0:
+            if curr_alert_level != "EXHAUSTED":
+                new_alert_level = "EXHAUSTED"
+                threshold_alert_needed = True
+                threshold_notif_type = "WALLET_EXHAUSTED"
+                threshold_title = "Wallet Balance Exhausted"
+                threshold_msg = (
+                    "Your wallet balance has reached ₹0.00. Please add funds to avoid GPU workload interruption."
+                )
+        elif new_balance <= 25.0:
+            if curr_alert_level not in ("CRITICAL", "EXHAUSTED"):
+                new_alert_level = "CRITICAL"
+                threshold_alert_needed = True
+                threshold_title = "Critical Wallet Balance Alert"
+                threshold_msg = f"Your wallet balance is critically low at ₹{new_balance:,.2f}. Active workloads may be suspended soon. Please recharge immediately."
+        elif new_balance <= 100.0:
+            if curr_alert_level not in ("WARNING", "CRITICAL", "EXHAUSTED"):
+                new_alert_level = "WARNING"
+                threshold_alert_needed = True
+                threshold_title = "Low Wallet Balance Warning"
+                threshold_msg = f"Your wallet balance is low at ₹{new_balance:,.2f}. Please top up your wallet to ensure uninterrupted GPU compute."
+        else:
+            new_alert_level = "NORMAL"
+
+        return new_alert_level, threshold_alert_needed, threshold_notif_type, threshold_title, threshold_msg
+
     @classmethod
     def process_wallet_debit(
         cls,
         user_id: str,
         amount: float,
         description: str = "GPU compute usage",
-        idempotency_key: Optional[str] = None
+        idempotency_key: Optional[str] = None,
+        *,
+        transaction_type: str = "usage_charge",
+        source: str = "customer",
+        transaction_reference: Optional[str] = None,
+        allow_partial_clamp: bool = False,
+        emit_debit_notification: bool = True,
     ) -> Dict[str, Any]:
         """
         Scenario C & D: Customer spends wallet balance.
+        - Validates transaction_type against the DB wallet_transactions contract.
         - Deducts wallet balance atomically.
-        - Records transaction.
-        - Sends WALLET_DEBIT notification.
+        - Records transaction with origin metadata (`source`, optional `transaction_reference`).
+        - Sends WALLET_DEBIT notification (when emit_debit_notification=True).
         - Evaluates Warning (<= 100) and Critical (<= 25) thresholds with state machine:
           only alerts when entering a new alert tier!
         All operations run in a single database transaction; if any step
         fails, the entire transaction (including the outbox event) rolls back.
         """
+        clean_tx_type = (transaction_type if transaction_type is not None else "usage_charge").strip()
+        if clean_tx_type not in ALLOWED_DEBIT_TRANSACTION_TYPES:
+            raise ValueError(
+                f"Unsupported debit transaction_type '{clean_tx_type}'. "
+                f"Allowed: {', '.join(sorted(ALLOWED_DEBIT_TRANSACTION_TYPES))}."
+            )
+
         try:
-            amount = _to_money(amount)  # rejects NaN/inf/<=0; Decimal arithmetic below
+            requested_amount = _to_money(amount)  # rejects NaN/inf/<=0; Decimal arithmetic below
         except ValueError:
             raise ValueError("Debit amount must be greater than zero") from None
 
+        clean_source = ((source or "customer").strip() or "customer")[:32]
+        clean_ref = (
+            transaction_reference.strip()[:255]
+            if isinstance(transaction_reference, str) and transaction_reference.strip()
+            else None
+        )
         # Fallback key uses the exact amount: int(amount) made different amounts collide.
-        idem_key = idempotency_key or f"wallet_debit_{user_id}_{amount}_{int(datetime.now().timestamp())}"
+        idem_key = idempotency_key or f"wallet_debit_{user_id}_{requested_amount}_{int(datetime.now().timestamp())}"
+
+        outbox_payload: Dict[str, Any] = {
+            "user_id": user_id,
+            "amount": float(requested_amount),
+            "description": description,
+            "transaction_type": clean_tx_type,
+            "source": clean_source,
+        }
+        if clean_ref:
+            outbox_payload["transaction_reference"] = clean_ref
 
         with _wallet_rules(), DBConnection(autocommit=False) as conn:
             cur = conn.cursor(cursor_factory=RealDictCursor)
@@ -1705,7 +1923,7 @@ class NotificationService:
             # Outbox idempotency check + insert in SAME transaction as wallet update
             evt_id, is_duplicate = cls.record_outbox_event(
                 event_type="WALLET_DEBIT",
-                payload={"user_id": user_id, "amount": float(amount), "description": description},
+                payload=outbox_payload,
                 idempotency_key=idem_key,
                 user_id=user_id,
                 cur=cur,
@@ -1716,49 +1934,30 @@ class NotificationService:
 
             cur.execute("SELECT balance, low_balance_alert_level FROM wallets WHERE user_id = %s FOR UPDATE;", (user_id,))
             wallet = cur.fetchone()
-            if not wallet or Decimal(str(wallet["balance"])) < amount:
+            curr_balance = Decimal(str(wallet["balance"])) if wallet else Decimal("0.00")
+            avail_balance = curr_balance
+            if wallet and _has_reservation_functions(cur):
+                cur.execute("SELECT public.wallet_available_balance(%s) AS available_balance;", (user_id,))
+                avail_row = cur.fetchone()
+                if avail_row and avail_row.get("available_balance") is not None:
+                    avail_balance = Decimal(str(avail_row["available_balance"]))
+            if not wallet or avail_balance <= 0 or (not allow_partial_clamp and avail_balance < requested_amount):
                 conn.rollback()
+                if wallet and curr_balance >= requested_amount > avail_balance and not allow_partial_clamp:
+                    raise ValueError(_WALLET_RULE_MESSAGES["IXW06"])
                 raise ValueError("Insufficient wallet balance for this transaction")
-            # Money held for requests in progress is not spendable (the wallet row is locked, so this is exact;
-            # migration 032 re-checks at commit and raises IXW06, mapped by _wallet_rules).
-            if _available_balance(cur, user_id, Decimal(str(wallet["balance"]))) < amount:
-                conn.rollback()
-                raise ValueError(_WALLET_RULE_MESSAGES["IXW06"])
 
-            curr_balance = Decimal(str(wallet["balance"]))
+            amount = min(avail_balance, requested_amount) if allow_partial_clamp else requested_amount
             new_balance = curr_balance - amount
             curr_alert_level = wallet.get("low_balance_alert_level") or "NORMAL"
 
-            # Determine new alert tier
-            new_alert_level = curr_alert_level
-            threshold_alert_needed = False
-            threshold_notif_type = "LOW_WALLET_BALANCE"
-            threshold_title = ""
-            threshold_msg = ""
-
-            if new_balance <= 0:
-                if curr_alert_level != "EXHAUSTED":
-                    new_alert_level = "EXHAUSTED"
-                    threshold_alert_needed = True
-                    threshold_notif_type = "WALLET_EXHAUSTED"
-                    threshold_title = "Wallet Balance Exhausted"
-                    threshold_msg = (
-                        f"Your wallet balance has reached ₹0.00. Please add funds to avoid GPU workload interruption."
-                    )
-            elif new_balance <= 25.0:
-                if curr_alert_level not in ("CRITICAL", "EXHAUSTED"):
-                    new_alert_level = "CRITICAL"
-                    threshold_alert_needed = True
-                    threshold_title = "Critical Wallet Balance Alert"
-                    threshold_msg = f"Your wallet balance is critically low at ₹{new_balance:,.2f}. Active workloads may be suspended soon. Please recharge immediately."
-            elif new_balance <= 100.0:
-                if curr_alert_level not in ("WARNING", "CRITICAL", "EXHAUSTED"):
-                    new_alert_level = "WARNING"
-                    threshold_alert_needed = True
-                    threshold_title = "Low Wallet Balance Warning"
-                    threshold_msg = f"Your wallet balance is low at ₹{new_balance:,.2f}. Please top up your wallet to ensure uninterrupted GPU compute."
-            else:
-                new_alert_level = "NORMAL"
+            (
+                new_alert_level,
+                threshold_alert_needed,
+                threshold_notif_type,
+                threshold_title,
+                threshold_msg,
+            ) = cls._evaluate_low_balance_alert(curr_alert_level, new_balance)
 
             cur.execute(
                 """
@@ -1772,43 +1971,63 @@ class NotificationService:
             tx_cols = _get_table_columns(cur, "wallet_transactions")
             tx_id = str(uuid.uuid4()) if tx_cols.get("id") == "uuid" else f"tx_{uuid.uuid4().hex[:10]}"
             tx_now = now_iso()
-            if "direction" in tx_cols and "transaction_type" in tx_cols:
+
+            if "direction" in tx_cols and "transaction_type" in tx_cols and clean_tx_type == "usage_charge" and clean_source == "customer" and not (clean_ref and "transaction_reference" in tx_cols):
                 cur.execute(
                     """
                     INSERT INTO wallet_transactions (id, user_id, transaction_type, direction, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source)
                     VALUES (%s, %s, 'usage_charge', 'debit', %s, %s, 'INR', 'completed', %s, %s, %s, %s, 'customer');
                     """,
-                    (tx_id, user_id, amount, new_balance, idem_key, description, tx_now, tx_now)
+                    (tx_id, user_id, amount, new_balance, idem_key, description, tx_now, tx_now),
                 )
             else:
+                cols = ["id", "user_id"]
+                placeholders = ["%s", "%s"]
+                params: List[Any] = [tx_id, user_id]
+                if "direction" in tx_cols and "transaction_type" in tx_cols:
+                    cols.extend(["transaction_type", "direction", "amount"])
+                    placeholders.extend(["%s", "'debit'", "%s"])
+                    params.extend([clean_tx_type, amount])
+                else:
+                    cols.append("amount")
+                    placeholders.append("%s")
+                    params.append(-amount)
+
+                cols.extend(["balance_after", "currency", "status", "idempotency_key", "description", "created_at", "updated_at", "source"])
+                placeholders.extend(["%s", "'INR'", "'completed'", "%s", "%s", "%s", "%s", "%s"])
+                params.extend([new_balance, idem_key, description, tx_now, tx_now, clean_source])
+
+                if clean_ref and "transaction_reference" in tx_cols:
+                    cols.append("transaction_reference")
+                    placeholders.append("%s")
+                    params.append(clean_ref)
+
                 cur.execute(
-                    """
-                    INSERT INTO wallet_transactions (id, user_id, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source)
-                    VALUES (%s, %s, %s, %s, 'INR', 'completed', %s, %s, %s, %s, 'customer');
-                    """,
-                    (tx_id, user_id, -amount, new_balance, idem_key, description, tx_now, tx_now)
+                    f"INSERT INTO wallet_transactions ({', '.join(cols)}) VALUES ({', '.join(placeholders)});",
+                    tuple(params),
                 )
 
-            # Standard Debit notification
-            cls._notify_owner(
-                cur,
-                user_id=user_id,
-                title="Wallet Debit Successful",
-                message=(
-                    f"₹{amount:,.2f} has been deducted from your wallet ({description}). "
-                    f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
-                ),
-                notification_type="WALLET_DEBIT",
-                metadata={
-                    "amount": float(amount),
-                    "remaining_balance": float(new_balance),
-                    "updated_balance": float(new_balance),
-                    "transaction_id": tx_id,
-                    "status": "completed",
-                    "description": description,
-                },
-                related_entity_id=tx_id
-            )
+            if emit_debit_notification:
+                cls._notify_owner(
+                    cur,
+                    user_id=user_id,
+                    title="Wallet Debit Successful",
+                    message=(
+                        f"₹{amount:,.2f} has been deducted from your wallet ({description}). "
+                        f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
+                    ),
+                    notification_type="WALLET_DEBIT",
+                    metadata={
+                        "amount": float(amount),
+                        "remaining_balance": float(new_balance),
+                        "updated_balance": float(new_balance),
+                        "transaction_id": tx_id,
+                        "status": "completed",
+                        "description": description,
+                        "source": clean_source,
+                    },
+                    related_entity_id=tx_id
+                )
 
             # Threshold transition alert if entered new tier
             if threshold_alert_needed:
@@ -1830,13 +2049,19 @@ class NotificationService:
 
             conn.commit()
 
-            return {
+            response: Dict[str, Any] = {
                 "status": "success",
                 "transaction_id": tx_id,
+                "transaction_type": clean_tx_type,
+                "source": clean_source,
                 "amount": float(amount),
+                "requested_amount": float(requested_amount),
                 "remaining_balance": float(new_balance),
                 "low_balance_alert": threshold_alert_needed,
             }
+            if clean_ref:
+                response["transaction_reference"] = clean_ref
+            return response
 
     @classmethod
     def process_wallet_refund(
@@ -2049,7 +2274,7 @@ class NotificationService:
 
     @staticmethod
     def get_wallet_balance(user_id: str) -> Dict[str, Any]:
-        """Returns the wallet balance for the authenticated user. Zero if no wallet record exists."""
+        """Returns wallet balance, held amount, and authoritative available balance for the user."""
         with DBConnection(autocommit=True) as conn:
             cur = conn.cursor(cursor_factory=RealDictCursor)
             cur.execute(
@@ -2061,24 +2286,319 @@ class NotificationService:
                 return {
                     "user_id": user_id,
                     "balance": 0.0,
-                    "available_balance": 0.0,
                     "held_amount": 0.0,
+                    "available_balance": 0.0,
                     "currency": "INR",
                     "low_balance_alert_level": "NORMAL",
                     "updated_at": None,
                 }
-            balance = Decimal(str(row["balance"]))
-            available = min(balance, _available_balance(cur, user_id, balance))
+            bal_dec = Decimal(str(row["balance"]))
+            avail_dec = bal_dec
+            if _has_reservation_functions(cur):
+                cur.execute("SELECT public.wallet_available_balance(%s) AS available_balance;", (user_id,))
+                avail_row = cur.fetchone()
+                if avail_row and avail_row.get("available_balance") is not None:
+                    avail_dec = Decimal(str(avail_row["available_balance"]))
+            else:
+                avail_dec = _available_balance(cur, user_id, bal_dec)
+            avail_dec = min(bal_dec, avail_dec)
+            held_dec = max(Decimal("0.00"), bal_dec - avail_dec)
             return {
                 "user_id": user_id,
-                "balance": float(balance),
+                "balance": float(bal_dec),
                 # Spendable now: the balance minus money held for requests in progress.
-                "available_balance": float(available),
-                "held_amount": float(balance - available),
+                "held_amount": float(held_dec),
+                "available_balance": float(avail_dec),
                 "currency": row["currency"],
                 "low_balance_alert_level": row["low_balance_alert_level"],
                 "updated_at": row["updated_at"],
             }
+
+    @classmethod
+    def reserve_wallet_funds(
+        cls,
+        *,
+        user_id: str,
+        reference: str,
+        amount: Any,
+        kind: str = "llm_inference",
+        ttl_seconds: int = 900,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Atomically reserve estimated funds via Postgres `wallet_reserve()`."""
+        clean_uid = (user_id or "").strip()
+        clean_ref = (reference or "").strip()
+        clean_kind = (kind or "llm_inference").strip()
+        if not clean_uid or len(clean_uid) > 128:
+            raise ValueError("Valid user_id (1..128 chars) is required")
+        if not clean_ref or len(clean_ref) > 200:
+            raise ValueError("Valid reference (1..200 chars) is required")
+        if clean_kind not in ALLOWED_RESERVATION_KINDS:
+            raise ValueError(f"Unsupported reservation kind '{clean_kind}'")
+        if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or not (30 <= ttl_seconds <= 86400):
+            raise ValueError("ttl_seconds must be an integer between 30 and 86400")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError("metadata must be a JSON object")
+        reserve_paise = _to_whole_paise_positive(amount)
+        meta_json = json.dumps(metadata or {})
+
+        def _invoke_reserve(c) -> Dict[str, Any]:
+            c.execute(
+                """
+                SELECT reservation_id, status, amount, expires_at, available_after, created
+                FROM public.wallet_reserve(%s, %s, %s, %s, %s, %s::jsonb);
+                """,
+                (clean_uid, clean_ref, reserve_paise, clean_kind, ttl_seconds, meta_json),
+            )
+            return c.fetchone()
+
+        with DBConnection(autocommit=False) as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            if not _has_reservation_functions(cur):
+                conn.rollback()
+                raise ReservationFeatureDisabledError("Wallet reservation functions (migration 032) are not installed.")
+
+            cur.execute("SAVEPOINT sp_wallet_reserve;")
+            try:
+                res_row = _invoke_reserve(cur)
+            except psycopg2.Error as exc:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_wallet_reserve;")
+                pgcode = getattr(exc, "pgcode", None)
+                if pgcode == "IXW01":
+                    # Expired un-reaped holds still reduce wallet_available_balance(); reap and retry once safely.
+                    cur.execute("SELECT public.wallet_expire_reservations(100) AS expired_count;")
+                    reap_row = cur.fetchone() or {}
+                    expired_cnt = int(reap_row.get("expired_count") or 0)
+                    if expired_cnt > 0:
+                        cur.execute("SAVEPOINT sp_wallet_reserve_retry;")
+                        try:
+                            res_row = _invoke_reserve(cur)
+                        except psycopg2.Error as retry_exc:
+                            cur.execute("ROLLBACK TO SAVEPOINT sp_wallet_reserve_retry;")
+                            conn.rollback()
+                            retry_code = getattr(retry_exc, "pgcode", None)
+                            if retry_code == "IXW01":
+                                raise InsufficientAvailableBalanceError("Insufficient available wallet balance for reservation") from None
+                            if retry_code == "IXW05":
+                                raise ReservationConflictError("Reference was already reserved with different terms") from None
+                            raise ValueError("Invalid wallet reservation parameters") from None
+                    else:
+                        conn.rollback()
+                        raise InsufficientAvailableBalanceError("Insufficient available wallet balance for reservation") from None
+                elif pgcode == "IXW05":
+                    conn.rollback()
+                    raise ReservationConflictError("Reference was already reserved with different terms") from None
+                elif pgcode == "IXW02":
+                    conn.rollback()
+                    raise ReservationNotFoundError("Wallet not found for reservation") from None
+                else:
+                    conn.rollback()
+                    raise ValueError("Invalid wallet reservation request") from None
+
+            conn.commit()
+            exp_val = res_row["expires_at"]
+            avail_after = float(res_row["available_after"]) if res_row.get("available_after") is not None else 0.0
+            return {
+                "reservation_id": str(res_row["reservation_id"]),
+                "status": str(res_row["status"]),
+                "amount": float(res_row["amount"]),
+                "expires_at": exp_val.isoformat() if hasattr(exp_val, "isoformat") else str(exp_val),
+                "available_balance": avail_after,
+                "available_after": avail_after,
+                "created": bool(res_row["created"]),
+            }
+
+    @classmethod
+    def settle_llm_reservation(
+        cls,
+        *,
+        user_id: str,
+        reservation_id: str,
+        request_key: str,
+        actual_cost_inr: Any,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Atomically settle an LLM reservation via migration 036 `wallet_settle_llm_usage()`.
+        Fails closed (ReservationFeatureDisabledError -> 503) if migration 036 is not deployed.
+        """
+        if not _settlement_feature_env_enabled():
+            raise ReservationFeatureDisabledError("LLM reservation settlement is disabled on this service.")
+
+        clean_uid = (user_id or "").strip()
+        clean_key = (request_key or "").strip()
+        if not clean_uid or len(clean_uid) > 128:
+            raise ValueError("Valid user_id (1..128 chars) is required")
+        if not clean_key or len(clean_key) > 200:
+            raise ValueError("Valid request_key (1..200 chars) is required")
+        try:
+            res_uuid = str(uuid.UUID(str(reservation_id).strip()))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("Invalid reservation_id UUID") from None
+        clean_cost = _to_subpaisa_non_negative(actual_cost_inr)
+        clean_desc = str(description).strip()[:500] if description is not None and str(description).strip() else None
+
+        with DBConnection(autocommit=False) as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            if not _has_llm_subpaisa_settlement_036(cur):
+                conn.rollback()
+                raise ReservationFeatureDisabledError(
+                    "LLM reservation sub-paisa settlement (migration 036) is not available on this database."
+                )
+
+            try:
+                cur.execute(
+                    """
+                    SELECT reservation_id, status, request_cost_inr, settled_amount, released_amount,
+                           pending_after, transaction_id, balance_after, idempotent_replay
+                    FROM public.wallet_settle_llm_usage(%s, %s::uuid, %s, %s, %s);
+                    """,
+                    (clean_uid, res_uuid, clean_key, clean_cost, clean_desc),
+                )
+                row = cur.fetchone()
+            except psycopg2.Error as exc:
+                conn.rollback()
+                pgcode = getattr(exc, "pgcode", None)
+                if pgcode == "IXW01":
+                    raise InsufficientAvailableBalanceError(
+                        "Insufficient unheld wallet balance for actual LLM usage cost"
+                    ) from None
+                if pgcode == "IXW02":
+                    raise ReservationNotFoundError("Wallet reservation not found") from None
+                if pgcode in {"IXW03", "IXW04", "IXW05"}:
+                    raise ReservationConflictError(
+                        "Reservation state or idempotency conflict during settlement"
+                    ) from None
+                raise ValueError("Invalid reservation settlement parameters") from None
+
+            settled_amt = Decimal(str(row["settled_amount"])) if row.get("settled_amount") is not None else Decimal("0.00")
+            balance_after = Decimal(str(row["balance_after"])) if row.get("balance_after") is not None else Decimal("0.00")
+            tx_id = str(row["transaction_id"]) if row.get("transaction_id") else None
+            is_replay = bool(row["idempotent_replay"])
+
+            # Maintain low-balance tier alerts cleanly in the same locked transaction when paise settled
+            if not is_replay and settled_amt > 0:
+                cur.execute("SELECT low_balance_alert_level FROM wallets WHERE user_id = %s;", (clean_uid,))
+                w_row = cur.fetchone() or {}
+                curr_alert = w_row.get("low_balance_alert_level") or "NORMAL"
+                new_alert, alert_needed, alert_type, alert_title, alert_msg = cls._evaluate_low_balance_alert(
+                    curr_alert, balance_after
+                )
+                if new_alert != curr_alert:
+                    cur.execute(
+                        "UPDATE wallets SET low_balance_alert_level = %s WHERE user_id = %s;",
+                        (new_alert, clean_uid),
+                    )
+                if alert_needed:
+                    cls._notify_owner(
+                        cur,
+                        user_id=clean_uid,
+                        title=alert_title,
+                        message=alert_msg,
+                        notification_type=alert_type,
+                        metadata={
+                            "balance": float(balance_after),
+                            "updated_balance": float(balance_after),
+                            "tier": new_alert,
+                            "transaction_id": tx_id,
+                            "status": "completed",
+                        },
+                        related_entity_id=tx_id or res_uuid,
+                    )
+
+            conn.commit()
+            pending_after = float(row["pending_after"]) if row.get("pending_after") is not None else 0.0
+            released_amt = float(row["released_amount"]) if row.get("released_amount") is not None else 0.0
+            return {
+                "reservation_id": str(row["reservation_id"]),
+                "status": str(row["status"]),
+                "request_cost_inr": float(row["request_cost_inr"]),
+                "settled_amount": float(settled_amt),
+                "released_amount": released_amt,
+                "pending_subpaisa_inr": pending_after,
+                "pending_after": pending_after,
+                "transaction_id": tx_id,
+                "balance": float(balance_after),
+                "balance_after": float(balance_after),
+                "idempotent_replay": is_replay,
+            }
+
+    @classmethod
+    def release_wallet_reservation(
+        cls,
+        *,
+        user_id: str,
+        reservation_id: str,
+        reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Idempotently release a held wallet reservation via Postgres `wallet_release()`."""
+        clean_uid = (user_id or "").strip()
+        if not clean_uid or len(clean_uid) > 128:
+            raise ValueError("Valid user_id (1..128 chars) is required")
+        try:
+            res_uuid = str(uuid.UUID(str(reservation_id).strip()))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("Invalid reservation_id UUID") from None
+        clean_reason = str(reason).strip()[:500] if reason is not None and str(reason).strip() else None
+
+        with DBConnection(autocommit=False) as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            if not _has_reservation_functions(cur):
+                conn.rollback()
+                raise ReservationFeatureDisabledError("Wallet reservation functions (migration 032) are not installed.")
+
+            try:
+                cur.execute(
+                    """
+                    SELECT reservation_id, status, released_amount, available_after
+                    FROM public.wallet_release(%s, %s::uuid, %s);
+                    """,
+                    (clean_uid, res_uuid, clean_reason),
+                )
+                row = cur.fetchone()
+            except psycopg2.Error as exc:
+                conn.rollback()
+                pgcode = getattr(exc, "pgcode", None)
+                if pgcode == "IXW02":
+                    raise ReservationNotFoundError("Wallet reservation not found") from None
+                if pgcode == "IXW03":
+                    raise ReservationConflictError("Reservation was already settled and cannot be released") from None
+                raise ValueError("Invalid reservation release parameters") from None
+
+            conn.commit()
+            avail_after = float(row["available_after"]) if row.get("available_after") is not None else 0.0
+            return {
+                "reservation_id": str(row["reservation_id"]),
+                "status": str(row["status"]),
+                "released_amount": float(row["released_amount"]),
+                "available_balance": avail_after,
+                "available_after": avail_after,
+            }
+
+    @staticmethod
+    def expire_stale_wallet_reservations(limit: int = 500) -> int:
+        """
+        Reap expired wallet holds under a non-blocking transaction advisory lock so concurrent
+        workers never pile up duplicate expiration passes.
+        """
+        clean_limit = max(1, min(int(limit), 10000))
+        with DBConnection(autocommit=False) as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            if not _has_reservation_functions(cur):
+                conn.rollback()
+                return 0
+            cur.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtext(%s)) AS acquired;",
+                (_EXPIRE_ADVISORY_LOCK_KEY,),
+            )
+            lock_row = cur.fetchone() or {}
+            if not lock_row.get("acquired"):
+                conn.rollback()
+                return 0
+            cur.execute("SELECT public.wallet_expire_reservations(%s) AS expired_count;", (clean_limit,))
+            res_row = cur.fetchone() or {}
+            conn.commit()
+            return int(res_row.get("expired_count") or 0)
 
     @staticmethod
     def fetch_wallet_transaction_history(
@@ -2098,11 +2618,20 @@ class NotificationService:
         with DBConnection(autocommit=True) as conn:
             cur = conn.cursor(cursor_factory=RealDictCursor)
 
+            tx_cols = _get_table_columns(cur, "wallet_transactions")
+            select_cols = [
+                "id", "user_id", "amount", "balance_after", "currency", "status",
+                "idempotency_key", "description", "created_at", "updated_at",
+                "transaction_type", "direction",
+            ]
+            if not tx_cols or "source" in tx_cols:
+                select_cols.append("source")
+            if "transaction_reference" in tx_cols:
+                select_cols.append("transaction_reference")
+
             cur.execute(
-                """
-                SELECT id, user_id, amount, balance_after, currency, status,
-                       idempotency_key, description, created_at, updated_at,
-                       transaction_type, direction
+                f"""
+                SELECT {', '.join(select_cols)}
                 FROM wallet_transactions
                 WHERE user_id = %s
                 ORDER BY created_at DESC
@@ -2114,17 +2643,33 @@ class NotificationService:
 
             transactions = []
             for row in rows:
-                transactions.append({
+                tx_source = row.get("source") or "customer"
+                tx_ref = row.get("transaction_reference")
+                tx_desc = row["description"] or ""
+                usage_category = _derive_usage_category(
+                    transaction_type=row["transaction_type"],
+                    source=tx_source,
+                    transaction_reference=tx_ref,
+                    idempotency_key=row.get("idempotency_key"),
+                    description=tx_desc,
+                )
+                item: Dict[str, Any] = {
                     "id": row["id"],
                     "type": row["transaction_type"],
                     "direction": row["direction"],
                     "amount": float(row["amount"]) if row["amount"] is not None else 0.0,
                     "currency": row["currency"],
                     "status": row["status"],
-                    "description": row["description"] or "",
+                    "description": tx_desc,
                     "balance_after": float(row["balance_after"]) if row["balance_after"] is not None else None,
                     "created_at": row["created_at"],
-                })
+                    "source": tx_source,
+                }
+                if tx_ref:
+                    item["transaction_reference"] = tx_ref
+                if usage_category:
+                    item["usage_category"] = usage_category
+                transactions.append(item)
 
             return {
                 "user_id": user_id,
@@ -2985,6 +3530,13 @@ class NotificationService:
         original_transaction_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Record a failed wallet/refund attempt (status='failed') and notify the customer without altering balance."""
+        clean_tx_type = (transaction_type if transaction_type is not None else "usage_charge").strip()
+        if clean_tx_type not in ALLOWED_WALLET_TRANSACTION_TYPES:
+            raise ValueError(
+                f"Unsupported transaction_type '{clean_tx_type}'. "
+                f"Allowed: {', '.join(sorted(ALLOWED_WALLET_TRANSACTION_TYPES))}."
+            )
+
         try:
             money_amount = _to_money(amount)
         except ValueError:
@@ -3006,7 +3558,7 @@ class NotificationService:
                 payload={
                     "user_id": user_id,
                     "amount": float(money_amount),
-                    "transaction_type": transaction_type,
+                    "transaction_type": clean_tx_type,
                     "reason": clean_reason,
                 },
                 idempotency_key=idem_key,
@@ -3034,7 +3586,7 @@ class NotificationService:
                             (id, user_id, transaction_type, direction, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source, parent_transaction_id)
                         VALUES (%s, %s, %s, %s, %s, %s, 'INR', 'failed', %s, %s, %s, %s, 'customer', %s);
                         """,
-                        (tx_id, user_id, transaction_type, direction, money_amount, current_balance, idem_key, clean_desc, tx_now, tx_now, parent_id),
+                        (tx_id, user_id, clean_tx_type, direction, money_amount, current_balance, idem_key, clean_desc, tx_now, tx_now, parent_id),
                     )
                 else:
                     cur.execute(
@@ -3043,7 +3595,7 @@ class NotificationService:
                             (id, user_id, transaction_type, direction, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source)
                         VALUES (%s, %s, %s, %s, %s, %s, 'INR', 'failed', %s, %s, %s, %s, 'customer');
                         """,
-                        (tx_id, user_id, transaction_type, direction, money_amount, current_balance, idem_key, clean_desc, tx_now, tx_now),
+                        (tx_id, user_id, clean_tx_type, direction, money_amount, current_balance, idem_key, clean_desc, tx_now, tx_now),
                     )
             else:
                 cur.execute(
@@ -3095,10 +3647,20 @@ class NotificationService:
                 (user_id,),
             )
             wallet_row = cur.fetchone()
+            tx_cols = _get_table_columns(cur, "wallet_transactions")
+            admin_select_cols = [
+                "id", "transaction_type", "direction", "amount", "balance_after", "currency", "status",
+                "description", "parent_transaction_id", "refunded_amount", "created_at", "updated_at",
+            ]
+            if not tx_cols or "source" in tx_cols:
+                admin_select_cols.append("source")
+            if not tx_cols or "idempotency_key" in tx_cols:
+                admin_select_cols.append("idempotency_key")
+            if "transaction_reference" in tx_cols:
+                admin_select_cols.append("transaction_reference")
             cur.execute(
-                """
-                SELECT id, transaction_type, direction, amount, balance_after, currency, status,
-                       description, parent_transaction_id, refunded_amount, created_at, updated_at
+                f"""
+                SELECT {', '.join(admin_select_cols)}
                 FROM wallet_transactions
                 WHERE user_id = %s
                 ORDER BY created_at DESC
@@ -3140,7 +3702,17 @@ class NotificationService:
 
             transactions = []
             for row in tx_rows:
-                transactions.append({
+                tx_source = row.get("source") or "customer"
+                tx_desc = row.get("description") or ""
+                tx_ref = row.get("transaction_reference")
+                usage_category = _derive_usage_category(
+                    transaction_type=row.get("transaction_type"),
+                    source=tx_source,
+                    transaction_reference=tx_ref,
+                    idempotency_key=row.get("idempotency_key"),
+                    description=tx_desc,
+                )
+                admin_item: Dict[str, Any] = {
                     "id": str(row["id"]),
                     "type": row.get("transaction_type"),
                     "direction": row.get("direction"),
@@ -3148,12 +3720,18 @@ class NotificationService:
                     "balance_after": float(row["balance_after"]) if row["balance_after"] is not None else None,
                     "currency": row.get("currency") or "INR",
                     "status": row.get("status") or "completed",
-                    "description": row.get("description") or "",
+                    "description": tx_desc,
+                    "source": tx_source,
                     "parent_transaction_id": str(row["parent_transaction_id"]) if row.get("parent_transaction_id") else None,
                     "refunded_amount": float(row["refunded_amount"]) if row.get("refunded_amount") is not None else 0.0,
                     "created_at": row.get("created_at"),
                     "updated_at": row.get("updated_at"),
-                })
+                }
+                if tx_ref:
+                    admin_item["transaction_reference"] = tx_ref
+                if usage_category:
+                    admin_item["usage_category"] = usage_category
+                transactions.append(admin_item)
 
             return {
                 "user_id": user_id,

@@ -2266,3 +2266,144 @@
 .llm-model-detail__card--side {
   gap: 14px;
 }
+
+/* ── Billing & Credits (/llm/billing) ── */
+.llm-billing-stat-hint {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.llm-billing-budget-hint {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.llm-billing-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--cx-border-2);
+  background: transparent;
+  color: var(--cx-accent);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.llm-billing-inline-btn:hover {
+  background: var(--cx-accent-soft);
+}
+.llm-billing-progress {
+  margin-top: 10px;
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--cx-border);
+  overflow: hidden;
+}
+.llm-billing-progress__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--cx-accent);
+  transition: width 0.25s ease;
+}
+.llm-billing-progress__fill.is-warn {
+  background: #f59e0b;
+}
+.llm-billing-pricing-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.llm-billing-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 220px;
+}
+.llm-billing-search svg {
+  position: absolute;
+  left: 11px;
+  color: var(--cx-text-3);
+  pointer-events: none;
+}
+.llm-billing-search .cx-input {
+  padding-left: 32px;
+  width: 100%;
+}
+.llm-billing-model-cell {
+  display: grid;
+  gap: 2px;
+}
+.llm-billing-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.llm-billing-try-link {
+  color: var(--cx-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.llm-billing-try-link:hover {
+  text-decoration: underline;
+}
+.llm-billing-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.llm-billing-preset {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--cx-border-2);
+  background: transparent;
+  color: var(--cx-text);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.llm-billing-preset:hover,
+.llm-billing-preset.is-active {
+  border-color: var(--cx-accent);
+  background: var(--cx-accent-soft);
+}
+.llm-billing-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+  color: var(--cx-text-2);
+  cursor: pointer;
+}
+.ov-model-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.ov-model-list__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.ov-model-list__row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.ov-model-list__name {
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  color: var(--ink);
+}

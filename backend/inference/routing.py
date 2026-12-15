@@ -156,18 +156,40 @@ def summarize_usage(records: List[Any]) -> Dict[str, Any]:
     by_model: Dict[str, Dict[str, Any]] = {}
     latencies = [r.latency_ms for r in records if r.latency_ms is not None]
     for r in records:
-        m = by_model.setdefault(r.model_name or "unknown", {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cost": 0.0})
+        m = by_model.setdefault(
+            r.model_name or "unknown",
+            {
+                "requests": 0,
+                "successful": 0,
+                "failed": 0,
+                "interrupted": 0,
+                "not_started": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost": 0.0,
+            },
+        )
         m["requests"] += 1
+        if r.status == "success":
+            m["successful"] += 1
+        elif r.status in ("failed", "timeout"):
+            m["failed"] += 1
+        elif r.status == "interrupted":
+            m["interrupted"] += 1
+        elif r.status == "not_started":
+            m["not_started"] += 1
         m["input_tokens"] += r.input_tokens
         m["output_tokens"] += r.output_tokens
-        m["cost"] = round(m["cost"] + r.cost, 6)
+        m["cost"] = round(m["cost"] + r.cost, 8)
     return {
         "requests": len(records),
         "successful": sum(1 for r in records if r.status == "success"),
         "failed": sum(1 for r in records if r.status in ("failed", "timeout")),
+        "interrupted": sum(1 for r in records if r.status == "interrupted"),
+        "not_started": sum(1 for r in records if r.status == "not_started"),
         "input_tokens": sum(r.input_tokens for r in records),
         "output_tokens": sum(r.output_tokens for r in records),
-        "cost": round(sum(r.cost for r in records), 6),
+        "cost": round(sum(r.cost for r in records), 8),
         "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else None,
         "by_model": by_model,
     }

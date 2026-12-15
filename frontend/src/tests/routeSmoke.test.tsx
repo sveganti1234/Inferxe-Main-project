@@ -129,8 +129,7 @@ describe('lazy routes resolve inside their shells', () => {
   it.each([
     ['/llm/models', 'LLM catalog'],
     ['/llm/api-keys', 'API Keys'],
-    ['/llm/usage', 'Usage & Analytics'],
-    ['/llm/billing', 'Billing'],
+    ['/llm/billing', 'Billing & credits'],
     ['/llm/settings', 'User Profile & Organization'],
     ['/llm/support', 'Support'],
   ])('LLM portal page %s', async (path, heading) => {

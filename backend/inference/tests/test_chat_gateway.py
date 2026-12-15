@@ -192,6 +192,41 @@ def test_stream_closed_mid_reply_still_records_usage(monkeypatch):
     assert recorded and recorded[0][2] == "interrupted" and recorded[0][4] == 1 and recorded[0][7] is False  # "hel" -> 1 estimated token
 
 
+def test_stream_mid_reply_upstream_error_classifies_partial_vs_zero_output(monkeypatch):
+    class MidFailAdapter(FakeAdapter):
+        def __init__(self, emit_delta: bool):
+            super().__init__("groq")
+            self.emit_delta = emit_delta
+
+        def chat_stream(self, **_):
+            if self.emit_delta:
+                yield "delta", "partial"
+            else:
+                yield "finish", None
+            raise _rate_limited()
+
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "groq", MidFailAdapter(emit_delta=True))
+    recorded_partial = []
+    list(gw.stream(model="groq/openai/gpt-oss-20b", messages=MSGS, max_tokens=50, temperature=0.2, route="cheapest", record=lambda *a: recorded_partial.append(a)))
+    assert recorded_partial and recorded_partial[0][2] == "interrupted" and recorded_partial[0][4] > 0
+
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "groq", MidFailAdapter(emit_delta=False))
+    recorded_zero = []
+    list(gw.stream(model="groq/openai/gpt-oss-20b", messages=MSGS, max_tokens=50, temperature=0.2, route="cheapest", record=lambda *a: recorded_zero.append(a)))
+    assert recorded_zero and recorded_zero[0][2] == "failed" and recorded_zero[0][4] == 0
+
+
+def test_billing_exposes_cost_breakdown_and_currency(monkeypatch):
+    adapters(monkeypatch)
+    out = call("groq/openai/gpt-oss-20b", [])
+    chunks = list(gw.stream(model="groq/openai/gpt-oss-20b", messages=MSGS, max_tokens=50, temperature=0.2, route="cheapest", record=lambda *a: None))
+    final_chunk = json.loads(chunks[-2][6:])
+    assert out["currency"] == "INR" and out["usd_inr_rate"] > 0
+    assert out["input_cost"] > 0 and out["output_cost"] > 0
+    assert out["cost"] == pytest.approx(out["input_cost"] + out["output_cost"], abs=1e-8)
+    assert final_chunk["currency"] == "INR" and final_chunk["usd_inr_rate"] > 0
+
+
 def test_catalogue_table_disables_and_adds_offers_and_survives_outage(monkeypatch):
     adapters(monkeypatch)
     router.set_catalog_loader(lambda: [
@@ -217,3 +252,557 @@ def test_models_list_has_pinned_routed_and_auto(monkeypatch):
     adapters(monkeypatch)
     ids = [m["id"] for m in gw.list_models()["data"]]
     assert {"groq/openai/gpt-oss-20b", "openai/gpt-oss-20b", "auto"} <= set(ids)
+
+
+# ── Stage 4: Non-Streaming Chat Reservation, Failover & Settlement ──────────────────────────────────────────
+
+
+def test_stage4_chat_failover_uses_single_reservation_and_tracks_attempts(monkeypatch):
+    import uuid
+    from inference.supabase_config import SupabaseSettings
+    from inference.supabase_telemetry import SupabaseTelemetryRepository
+    from inference.tests.test_supabase_telemetry import MockSupabaseTelemetryTransport
+
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage4-chat-secret")
+    adapters(monkeypatch, openrouter=True, groq=False)
+
+    telemetry_transport = MockSupabaseTelemetryTransport()
+    telemetry_repo = SupabaseTelemetryRepository(
+        settings=SupabaseSettings(url="https://unit.supabase.co", service_role_key="sb_secret_unit"),
+        transport=telemetry_transport,
+    )
+
+    wallet_calls = []
+    res_id = str(uuid.uuid4())
+    wtx_id = str(uuid.uuid4())
+
+    def wallet_transport(method, path, payload):
+        wallet_calls.append((method, path, payload))
+        if method == "GET" and path.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 50.0, "held_amount": 0.0, "available_balance": 50.0}
+        if path == "/wallet/internal/reservations/reserve":
+            return 200, {
+                "reservation_id": res_id,
+                "status": "held",
+                "amount": payload["amount"],
+                "available_balance": 50.0 - payload["amount"],
+                "created": True,
+            }
+        if path == "/wallet/internal/reservations/settle":
+            return 200, {
+                "reservation_id": res_id,
+                "status": "settled",
+                "transaction_id": wtx_id,
+                "released_amount": 0.01,
+                "balance": 49.99,
+            }
+        raise AssertionError(f"Unexpected wallet path {method} {path}")
+
+    out = gw.complete(
+        model="openai/gpt-oss-20b",
+        messages=MSGS,
+        max_tokens=100,
+        temperature=0.2,
+        route="cheapest",
+        record=lambda *a: None,
+        user_id="user-chat-1",
+        client_request_id="chat-failover-1",
+        telemetry_repo=telemetry_repo,
+        wallet_transport=wallet_transport,
+    )
+
+    assert out["provider"] == "groq"
+    assert out["reservation_id"] == res_id
+    assert out["wallet_transaction_id"] == wtx_id
+    assert [a["status"] for a in out["attempts"]] == ["failed", "success"]
+
+    # Exactly ONE reserve and ONE settle call across the whole failover flow
+    reserve_calls = [c for c in wallet_calls if c[1] == "/wallet/internal/reservations/reserve"]
+    settle_calls = [c for c in wallet_calls if c[1] == "/wallet/internal/reservations/settle"]
+    release_calls = [c for c in wallet_calls if c[1] == "/wallet/internal/reservations/release"]
+    assert len(reserve_calls) == 1
+    assert len(settle_calls) == 1
+    assert len(release_calls) == 0
+
+    # Verify both attempt telemetry rows share request_group_id, reservation_id, and client_request_id
+    rows = sorted(telemetry_transport.rows.values(), key=lambda r: r["attempt_no"])
+    assert len(rows) == 2
+    assert rows[0]["attempt_no"] == 1 and rows[0]["status"] == "failed" and rows[0]["wallet_transaction_id"] is None
+    assert rows[1]["attempt_no"] == 2 and rows[1]["status"] == "success" and rows[1]["wallet_transaction_id"] == wtx_id
+    assert rows[0]["request_group_id"] == rows[1]["request_group_id"]
+    assert rows[0]["reservation_id"] == res_id and rows[1]["reservation_id"] == res_id
+    assert rows[0]["client_request_id"] == "chat-failover-1" and rows[1]["client_request_id"] == "chat-failover-1"
+
+    # Duplicate client_request_id rejected before touching wallet or providers
+    with pytest.raises(gw.ChatGatewayError) as dup_exc:
+        gw.complete(
+            model="openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=100,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="user-chat-1",
+            client_request_id="chat-failover-1",
+            telemetry_repo=telemetry_repo,
+            wallet_transport=lambda *a: (_ for _ in ()).throw(AssertionError("should not reserve duplicate")),
+        )
+    assert dup_exc.value.status_code == 409
+
+
+def test_stage4_chat_all_providers_fail_releases_single_reservation(monkeypatch):
+    import uuid
+
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage4-chat-secret")
+    adapters(monkeypatch, openrouter=True, groq=True)
+
+    res_id = str(uuid.uuid4())
+    paths = []
+
+    def wallet_transport(method, path, payload):
+        paths.append(path)
+        if path.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 20.0, "available_balance": 20.0}
+        if path == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_id, "status": "held", "amount": payload["amount"], "created": True}
+        if path == "/wallet/internal/reservations/release":
+            return 200, {"reservation_id": res_id, "status": "released", "released_amount": 0.01}
+        raise AssertionError(f"Unexpected wallet path {path}")
+
+    with pytest.raises(gw.ChatGatewayError) as err:
+        gw.complete(
+            model="openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=100,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="user-chat-fail",
+            wallet_transport=wallet_transport,
+        )
+    assert err.value.status_code == 429
+    assert paths == [
+        "/wallet/internal/balance/user-chat-fail",
+        "/wallet/internal/reservations/reserve",
+        "/wallet/internal/reservations/release",
+    ]
+
+
+def test_stage4_chat_blocks_early_before_provider_on_402_or_503(monkeypatch):
+    called_provider = []
+
+    class SpyAdapter(FakeAdapter):
+        def chat_complete(self, **kw):
+            called_provider.append(True)
+            return super().chat_complete(**kw)
+
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage4-chat-secret")
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "groq", SpyAdapter("groq"))
+
+    with pytest.raises(gw.ChatGatewayError) as err_402:
+        gw.complete(
+            model="groq/openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=100,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="user-broke",
+            wallet_transport=lambda m, p, b: (200, {"balance": 10.0, "available_balance": 0.0}),
+        )
+    assert err_402.value.status_code == 402
+    assert called_provider == []
+
+    with pytest.raises(gw.ChatGatewayError) as err_503:
+        gw.complete(
+            model="groq/openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=100,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="user-down",
+            wallet_transport=lambda m, p, b: (_ for _ in ()).throw(ConnectionError("8002 down")),
+        )
+    with pytest.raises(gw.ChatGatewayError) as err_503:
+        gw.complete(
+            model="groq/openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=100,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="user-down",
+            wallet_transport=lambda m, p, b: (_ for _ in ()).throw(ConnectionError("8002 down")),
+        )
+    assert err_503.value.status_code == 503
+    assert called_provider == []
+
+
+# ── Stage 5: Streaming Reservation, Usage Tracking, Interruptions, Timeouts & Settlement ─────────────────────
+
+
+def _stage5_repo_and_transport():
+    import uuid
+    from inference.supabase_config import SupabaseSettings
+    from inference.supabase_telemetry import SupabaseTelemetryRepository
+    from inference.tests.test_supabase_telemetry import MockSupabaseTelemetryTransport
+
+    t = MockSupabaseTelemetryTransport()
+    repo = SupabaseTelemetryRepository(
+        settings=SupabaseSettings(url="https://unit.supabase.co", service_role_key="sb_secret_unit"),
+        transport=t,
+    )
+    return t, repo, uuid
+
+
+def test_stage5_stream_failover_under_one_reservation_and_settles_with_pending_patch(monkeypatch):
+    tel_t, tel_repo, uuid = _stage5_repo_and_transport()
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage5-secret")
+    adapters(monkeypatch, openrouter=True, groq=False)
+
+    res_id = str(uuid.uuid4())
+    wtx_id = str(uuid.uuid4())
+    wallet_calls = []
+
+    def wallet_transport(method, path, payload):
+        wallet_calls.append((method, path, payload))
+        if path.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 50.0, "available_balance": 50.0}
+        if path == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_id, "status": "held", "amount": payload["amount"], "created": True}
+        if path == "/wallet/internal/reservations/settle":
+            return 200, {"reservation_id": res_id, "status": "settled", "transaction_id": wtx_id, "balance": 49.99}
+        raise AssertionError(f"Unexpected wallet call {method} {path}")
+
+    events = gw.stream(
+        model="openai/gpt-oss-20b",
+        messages=MSGS,
+        max_tokens=100,
+        temperature=0.2,
+        route="cheapest",
+        record=lambda *a: None,
+        user_id="u-stream-fo",
+        client_request_id="stream-fo-1",
+        telemetry_repo=tel_repo,
+        wallet_transport=wallet_transport,
+    )
+    lines = list(events)
+    chunks = [json.loads(line[6:]) for line in lines if line.startswith("data: {")]
+    usage_chunk = chunks[-1]
+    assert usage_chunk["usage"] == {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+    assert usage_chunk["usage_estimated"] is False
+    assert usage_chunk["emitted_tokens"] == 2
+    assert usage_chunk["reservation_id"] == res_id
+    assert usage_chunk["wallet_transaction_id"] == wtx_id
+
+    # Exactly ONE reserve (before opening stream) and ONE settle
+    assert [p for _, p, _ in wallet_calls] == [
+        "/wallet/internal/balance/u-stream-fo",
+        "/wallet/internal/reservations/reserve",
+        "/wallet/internal/reservations/settle",
+    ]
+    rows = sorted(tel_t.rows.values(), key=lambda r: r["attempt_no"])
+    assert len(rows) == 2
+    assert rows[0]["attempt_no"] == 1 and rows[0]["status"] == "failed" and rows[0]["wallet_transaction_id"] is None
+    assert rows[1]["attempt_no"] == 2 and rows[1]["status"] == "success" and rows[1]["wallet_transaction_id"] == wtx_id
+    assert rows[0]["request_group_id"] == rows[1]["request_group_id"]
+    assert rows[0]["reservation_id"] == res_id and rows[1]["reservation_id"] == res_id
+
+    # Verify duplicate client_request_id rejects 409 without reserving
+    with pytest.raises(gw.ChatGatewayError) as dup:
+        gw.stream(
+            model="openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=100,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="u-stream-fo",
+            client_request_id="stream-fo-1",
+            telemetry_repo=tel_repo,
+            wallet_transport=lambda *a: (_ for _ in ()).throw(AssertionError("should not touch wallet")),
+        )
+    assert dup.value.status_code == 409
+
+
+def test_stage5_stream_missing_usage_chunk_and_settlement_retry(monkeypatch):
+    tel_t, tel_repo, uuid = _stage5_repo_and_transport()
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage5-secret")
+
+    class NoUsageAdapter(FakeAdapter):
+        def chat_stream(self, **_):
+            yield "delta", "abcd"
+            yield "delta", "efgh"
+            yield "finish", "stop"
+
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "groq", NoUsageAdapter("groq"))
+    res_id = str(uuid.uuid4())
+    wtx_id = str(uuid.uuid4())
+    settle_keys = []
+
+    def wallet_transport(method, path, payload):
+        if path.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 50.0, "available_balance": 50.0}
+        if path == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_id, "status": "held", "amount": payload["amount"], "created": True}
+        if path == "/wallet/internal/reservations/settle":
+            settle_keys.append(payload["request_key"])
+            if len(settle_keys) == 1:
+                raise TimeoutError("transient settle blip")
+            return 200, {"reservation_id": res_id, "status": "settled", "transaction_id": wtx_id, "balance": 49.99}
+        raise AssertionError(path)
+
+    lines = list(
+        gw.stream(
+            model="groq/openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=50,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="u-no-usage",
+            telemetry_repo=tel_repo,
+            wallet_transport=wallet_transport,
+        )
+    )
+    usage_chunk = [json.loads(line[6:]) for line in lines if line.startswith("data: {")][-1]
+    assert usage_chunk["usage_estimated"] is True
+    assert usage_chunk["emitted_tokens"] == 2  # "abcdefgh" -> 8 chars -> 2 tokens
+    assert len(settle_keys) == 2 and settle_keys[0] == settle_keys[1]  # idempotent retry on same request_key
+    row = next(iter(tel_t.rows.values()))
+    assert row["status"] == "success"
+    assert row["wallet_transaction_id"] == wtx_id
+    assert "estimate" in (row["error_message"] or "").lower()
+
+
+def test_stage5_stream_partial_failure_disconnect_and_timeout_handling(monkeypatch):
+    from openai import APITimeoutError
+
+    tel_t, tel_repo, uuid = _stage5_repo_and_transport()
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage5-secret")
+
+    # 1. Partial output followed by mid-stream timeout -> interrupted + settles partial usage
+    class PartialTimeoutAdapter(FakeAdapter):
+        def __init__(self):
+            super().__init__("groq")
+            self.closed = False
+
+        def chat_stream(self, **_):
+            try:
+                yield "delta", "half-answer"
+                raise APITimeoutError(request=router.httpx.Request("POST", "https://x"))
+            finally:
+                self.closed = True
+
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "groq", PartialTimeoutAdapter())
+    res_1 = str(uuid.uuid4())
+    wtx_1 = str(uuid.uuid4())
+    calls_1 = []
+
+    def wt_1(m, p, b):
+        calls_1.append((p, b))
+        if p.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 10.0, "available_balance": 10.0}
+        if p == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_1, "status": "held", "amount": b["amount"], "created": True}
+        if p == "/wallet/internal/reservations/settle":
+            return 200, {"reservation_id": res_1, "status": "settled", "transaction_id": wtx_1}
+        raise AssertionError(p)
+
+    lines = list(
+        gw.stream(
+            model="groq/openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=50,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="u-partial-to",
+            telemetry_repo=tel_repo,
+            wallet_transport=wt_1,
+        )
+    )
+    err_ev = json.loads(lines[-2][6:])
+    assert err_ev["error"]["type"] == "timeout_error"
+    assert [p for p, _ in calls_1] == [
+        "/wallet/internal/balance/u-partial-to",
+        "/wallet/internal/reservations/reserve",
+        "/wallet/internal/reservations/settle",
+    ]
+    row_1 = next(iter(tel_t.rows.values()))
+    assert row_1["status"] == "interrupted" and row_1["wallet_transaction_id"] == wtx_1 and row_1["output_tokens"] > 0
+
+    # 2. Client disconnect after partial output closes upstream stream and settles known usage as interrupted
+    upstream_closed = []
+
+    class InfiniteAdapter(FakeAdapter):
+        def chat_stream(self, **_):
+            def _gen():
+                try:
+                    yield "delta", "hel"
+                    yield "delta", "lo world"
+                finally:
+                    upstream_closed.append(True)
+
+            return _gen()
+
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "groq", InfiniteAdapter("groq"))
+    res_2 = str(uuid.uuid4())
+    wtx_2 = str(uuid.uuid4())
+    calls_2 = []
+
+    def wt_2(m, p, b):
+        calls_2.append(p)
+        if p.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 10.0, "available_balance": 10.0}
+        if p == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_2, "status": "held", "amount": b["amount"], "created": True}
+        if p == "/wallet/internal/reservations/settle":
+            return 200, {"reservation_id": res_2, "status": "settled", "transaction_id": wtx_2}
+        raise AssertionError(p)
+
+    ev_iter = gw.stream(
+        model="groq/openai/gpt-oss-20b",
+        messages=MSGS,
+        max_tokens=50,
+        temperature=0.2,
+        route="cheapest",
+        record=lambda *a: None,
+        user_id="u-disc",
+        telemetry_repo=tel_repo,
+        wallet_transport=wt_2,
+    )
+    next(ev_iter)
+    next(ev_iter)  # "hel" emitted
+    ev_iter.close()
+    assert upstream_closed == [True]
+    assert "/wallet/internal/reservations/settle" in calls_2
+    disc_rows = [r for r in tel_t.rows.values() if r["user_id"] == "u-disc"]
+    assert len(disc_rows) == 1 and disc_rows[0]["status"] == "interrupted" and disc_rows[0]["wallet_transaction_id"] == wtx_2
+
+    # 3. Pre-output timeout on all providers releases hold cleanly (no leak, 504)
+    class PreTimeoutAdapter(FakeAdapter):
+        def chat_stream(self, **_):
+            if True:
+                raise APITimeoutError(request=router.httpx.Request("POST", "https://x"))
+            yield
+
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "groq", PreTimeoutAdapter("groq"))
+    res_3 = str(uuid.uuid4())
+    calls_3 = []
+
+    def wt_3(m, p, b):
+        calls_3.append(p)
+        if p.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 10.0, "available_balance": 10.0}
+        if p == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_3, "status": "held", "amount": b["amount"], "created": True}
+        if p == "/wallet/internal/reservations/release":
+            return 200, {"reservation_id": res_3, "status": "released", "released_amount": 0.01}
+        raise AssertionError(p)
+
+    with pytest.raises(gw.ChatGatewayError) as to_exc:
+        gw.stream(
+            model="groq/openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=50,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="u-pre-to",
+            telemetry_repo=tel_repo,
+            wallet_transport=wt_3,
+        )
+    assert to_exc.value.status_code == 504
+    assert calls_3 == [
+        "/wallet/internal/balance/u-pre-to",
+        "/wallet/internal/reservations/reserve",
+        "/wallet/internal/reservations/release",
+    ]
+
+
+def test_stage5_stream_settle_503_preserves_hold_and_precheck_blocks_402_503(monkeypatch):
+    called_stream = []
+
+    class SpyAdapter(FakeAdapter):
+        def chat_stream(self, **kw):
+            called_stream.append(True)
+            return super().chat_stream(**kw)
+
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage5-secret")
+    monkeypatch.setitem(router._DEFAULT_ADAPTERS, "groq", SpyAdapter("groq"))
+
+    # 402 insufficient balance -> upstream never called
+    with pytest.raises(gw.ChatGatewayError) as e402:
+        gw.stream(
+            model="groq/openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=50,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="u-s-402",
+            wallet_transport=lambda m, p, b: (200, {"balance": 5.0, "available_balance": 0.0}),
+        )
+    assert e402.value.status_code == 402
+    assert called_stream == []
+
+    # 503 unavailable wallet on precheck -> upstream never called
+    with pytest.raises(gw.ChatGatewayError) as e503:
+        gw.stream(
+            model="groq/openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=50,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="u-s-503",
+            wallet_transport=lambda m, p, b: (_ for _ in ()).throw(ConnectionError("8002 down")),
+        )
+    assert e503.value.status_code == 503
+    assert called_stream == []
+
+    # Settlement returns 503 (e.g. migration 036 missing) -> fails closed, does NOT call release
+    tel_t, tel_repo, uuid = _stage5_repo_and_transport()
+    res_id = str(uuid.uuid4())
+    seen = []
+
+    def settle_503(m, p, b):
+        seen.append(p)
+        if p.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 10.0, "available_balance": 10.0}
+        if p == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_id, "status": "held", "amount": b["amount"], "created": True}
+        if p == "/wallet/internal/reservations/settle":
+            return 503, {"detail": "migration 036 missing"}
+        if p == "/wallet/internal/reservations/release":
+            raise AssertionError("Must NOT release reservation when stream settlement fails closed")
+        raise AssertionError(p)
+
+    lines = list(
+        gw.stream(
+            model="groq/openai/gpt-oss-20b",
+            messages=MSGS,
+            max_tokens=50,
+            temperature=0.2,
+            route="cheapest",
+            record=lambda *a: None,
+            user_id="u-s-settle503",
+            telemetry_repo=tel_repo,
+            wallet_transport=settle_503,
+        )
+    )
+    err_chunk = json.loads(lines[-2][6:])
+    assert err_chunk["error"]["type"] == "billing_error"
+    assert err_chunk["error"]["code"] == 503
+    assert "/wallet/internal/reservations/release" not in seen
+    row = next(iter(tel_t.rows.values()))
+    assert row["reservation_id"] == res_id and row["wallet_transaction_id"] is None
