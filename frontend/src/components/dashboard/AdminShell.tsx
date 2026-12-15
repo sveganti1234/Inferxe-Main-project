@@ -11,7 +11,6 @@ import {
   Cpu,
   ExternalLink,
   Globe,
-  HelpCircle,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -510,13 +509,6 @@ export function AdminShell() {
       title: 'PROVIDER MANAGEMENT',
       items: adminProviderManagementItems,
     },
-    {
-      title: 'SYSTEM_DIVIDER',
-      items: [
-        { label: 'Settings', to: '/dashboard/settings', icon: Settings },
-        { label: 'Help & Docs', to: '/dashboard/faq', icon: HelpCircle },
-      ],
-    },
   ]
 
   const searchableSections: AdminSearchSectionItem[] = [
@@ -671,18 +663,6 @@ export function AdminShell() {
             </nav>
 
             <div className="cx-sidebar__footer">
-              <div className="cx-quota" title="Cluster Fleet: 4 Nodes · 14 Users (64% capacity)">
-                <div className="cx-quota__head">
-                  <span>Cluster &amp; fleet</span>
-                  <strong>4 Nodes · 14 Users</strong>
-                </div>
-                <div className="cx-quota__bar" aria-hidden="true"><span style={{ width: '64%' }} /></div>
-                <div className="cx-quota__meta">
-                  <span>Dedicated NVLink</span>
-                  <span>64% load</span>
-                </div>
-                <div className="cx-quota__sub">Tier IV</div>
-              </div>
               <div className="cx-service" role="status" title={showRail ? undefined : `Signed in as ${roleLabel}`} {...railTip(`Signed in as ${roleLabel}`)}>
                 <span className="cx-dot cx-dot--live is-pulsing" aria-hidden="true" />
                 <span className="cx-service__text">Signed in as {roleLabel}</span>

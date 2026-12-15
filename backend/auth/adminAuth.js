@@ -26,6 +26,7 @@ import {
   revokeAdminSessionRecord,
   sanitizeAdminUser,
   setAdminAccountActiveStatus,
+  tryRepairAdminPasswordWithDevFallback,
   updateAdminAccountDetails,
   verifyAdminSessionRecord,
 } from './adminSessionStore.js'
@@ -2054,7 +2055,16 @@ export function createAdminAuthMiddleware(config = {}) {
           })
         }
 
-        const passwordCheck = await verifyPasswordWithReasonAsync(password, dbAdmin.password_hash)
+        let passwordCheck = await verifyPasswordWithReasonAsync(password, dbAdmin.password_hash)
+        if (!passwordCheck.valid) {
+          const repaired = await tryRepairAdminPasswordWithDevFallback(
+            { adminUser: dbAdmin, password },
+            supabaseClient,
+          )
+          if (repaired) {
+            passwordCheck = { valid: true, reason: 'ok' }
+          }
+        }
         if (!passwordCheck.valid) {
           if (
             passwordCheck.reason === 'malformed_hash' ||
