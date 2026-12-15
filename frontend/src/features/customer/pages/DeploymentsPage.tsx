@@ -2,7 +2,7 @@
  * Deployments — launch and manage GPU instances through the provider adapter API (8001 `/api/v1/gpu/*`).
  * Prices, providers and connection details come from the server; this page never sets them.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Activity,
@@ -27,14 +27,26 @@ import { usePageMeta } from '../../../lib/hooks'
 import { MODELS } from '../../../data/gpus'
 import { listSshKeys } from '../data/developer'
 import { CustomerApiError } from '../data/http'
-import { filterDeployments, selectBurn, toDeploymentView, type DeploymentView } from '../data/marketplace'
-import { formatCurrency, formatDateTime, formatInteger, humaniseCode } from '../data/selectors'
+import {
+  canonicalOfferId,
+  explainUnavailableOffer,
+  filterDeployments,
+  formatOfferHourlyRate,
+  matchGpuOffering,
+  selectBurn,
+  toDeploymentView,
+  type DeploymentView,
+} from '../data/marketplace'
+import { formatCurrency, formatDeploymentTimestamp, formatInteger, humaniseCode } from '../data/selectors'
 import {
   createGpuDeployment,
+  fetchGpuDeploymentEvents,
   fetchGpuDeployments,
   fetchGpuOfferings,
+  fetchGpuProviders,
   runGpuDeploymentAction,
   type GpuDeploymentAction,
+  type GpuDeploymentEvent,
   type GpuOffering,
   announceNotificationsChanged,
 } from '../data/serviceClients'
@@ -61,21 +73,30 @@ const offerKey = (o: GpuOffering) => `${o.provider_id}:${o.gpu_id}`
 const newIdempotencyKey = () =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
-/** Best offering for a GPU hint from a link (gpu id or display name such as "NVIDIA L40S"). */
-function matchOffer(offers: GpuOffering[], hint: string): GpuOffering | undefined {
-  const q = hint.trim().toLowerCase()
-  if (!q) return undefined
-  return (
-    offers.find((o) => o.gpu_id.toLowerCase() === q) ??
-    offers.find((o) => o.name.toLowerCase() === q) ??
-    offers.find((o) => o.name.toLowerCase().includes(q))
-  )
-}
-
 const ACTION_DONE: Record<GpuDeploymentAction, string> = {
   stop: 'stopped',
   resume: 'resumed',
   terminate: 'terminated',
+}
+
+const EVENT_TONE: Record<string, 'success' | 'warning' | 'danger' | 'info' | 'neutral'> = {
+  initiated: 'info',
+  provisioning: 'warning',
+  running: 'success',
+  stopped: 'neutral',
+  resumed: 'info',
+  failed: 'danger',
+  terminated: 'danger',
+}
+
+const EVENT_LABEL: Record<string, string> = {
+  initiated: 'Deployment Initiated',
+  provisioning: 'Deployment Provisioning',
+  running: 'Deployment Running',
+  stopped: 'Deployment Stopped',
+  resumed: 'Deployment Resumed',
+  failed: 'Deployment Failed',
+  terminated: 'Deployment Terminated',
 }
 
 const DEPLOYABLE_MODELS = MODELS.slice(0, 2)
@@ -94,8 +115,11 @@ export default function DeploymentsPage() {
 
   // Action states
   const [busyId, setBusyId] = useState<string | null>(null)
+  const actionInFlightRef = useRef<Set<string>>(new Set())
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
+  const [terminateError, setTerminateError] = useState<string | null>(null)
+  const [createError, setCreateError] = useState<string | null>(null)
 
   // Dialog states
   const [createOpen, setCreateOpen] = useState(false)
@@ -103,29 +127,77 @@ export default function DeploymentsPage() {
   const [terminateTarget, setTerminateTarget] = useState<DeploymentView | null>(null)
   const [copiedText, setCopiedText] = useState<string | null>(null)
 
-  // Create form: offerings and SSH keys load only while the dialog is open.
+  // Deployment history events for the open Details dialog
+  const [eventsState, setEventsState] = useState<{
+    items: GpuDeploymentEvent[]
+    loading: boolean
+    loadingMore: boolean
+    error: string | null
+    hasMore: boolean
+  }>({ items: [], loading: false, loadingMore: false, error: null, hasMore: false })
+  const [eventsRefreshTick, setEventsRefreshTick] = useState(0)
+
+  // Create form: offerings, providers and SSH keys load only while the dialog is open.
   const offerings = useAsyncResource(fetchGpuOfferings, { cacheKey: 'gpu-offerings', enabled: createOpen })
+  const providersRes = useAsyncResource(fetchGpuProviders, { cacheKey: 'gpu-providers', enabled: createOpen })
   const sshKeys = useAsyncResource(listSshKeys, { cacheKey: 'ssh-keys', enabled: createOpen })
+  const allOfferings = useMemo(() => offerings.state.data ?? [], [offerings.state.data])
   const offers = useMemo(
-    () => (offerings.state.data ?? []).filter((o) => o.is_available && o.available_quantity > 0),
-    [offerings.state.data],
+    () => allOfferings.filter((o) => o.is_available && o.available_quantity > 0),
+    [allOfferings],
   )
   const [formData, setFormData] = useState({ name: '', modelName: DEPLOYABLE_MODELS[1].name, offerKey: '', sshKeyIds: [] as string[] })
+  const [offerIdHint, setOfferIdHint] = useState('')
   const [gpuHint, setGpuHint] = useState('')
+  const [gpuIdHint, setGpuIdHint] = useState('')
+  const [vramHint, setVramHint] = useState<number | null>(null)
+  const [providerHint, setProviderHint] = useState('')
+  const [regionHint, setRegionHint] = useState('')
+  const [unlockGpuSelection, setUnlockGpuSelection] = useState(false)
   const [llmOriginated, setLlmOriginated] = useState(false)
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey)
   const [createSubmitting, setCreateSubmitting] = useState(false)
-  const isGpuLocked = Boolean(gpuHint.trim())
-  const matchedOffer = useMemo(() => matchOffer(offers, gpuHint), [offers, gpuHint])
+  const hasGpuConstraint = Boolean(offerIdHint.trim() || gpuHint.trim() || gpuIdHint.trim())
+  const isGpuLocked = hasGpuConstraint && !unlockGpuSelection
+  const offerMatchCriteria = useMemo(
+    () => ({
+      offerId: offerIdHint,
+      gpu: gpuHint,
+      gpuId: gpuIdHint,
+      vramGb: vramHint,
+      provider: providerHint,
+      region: regionHint,
+    }),
+    [offerIdHint, gpuHint, gpuIdHint, vramHint, providerHint, regionHint],
+  )
+  const matchedOffer = useMemo(
+    () => matchGpuOffering(offers, offerMatchCriteria),
+    [offers, offerMatchCriteria],
+  )
+  const matchedUnavailableOffer = useMemo(
+    () => (!matchedOffer ? matchGpuOffering(allOfferings, offerMatchCriteria) : undefined),
+    [matchedOffer, allOfferings, offerMatchCriteria],
+  )
+  const unavailableDiagnostic = useMemo(
+    () => explainUnavailableOffer(offerMatchCriteria, allOfferings, providersRes.state.data ?? []),
+    [offerMatchCriteria, allOfferings, providersRes.state.data],
+  )
   const selectedOffer = isGpuLocked
     ? matchedOffer
     : offers.find((o) => offerKey(o) === formData.offerKey) ?? offers[0]
 
   // Pre-fill from URL query params (e.g. from GPU Marketplace "Select & Deploy →")
+  const refreshOfferings = offerings.refresh
+  const refreshProviders = providersRes.refresh
   useEffect(() => {
+    const offerIdParam = searchParams.get('offer_id')
     const gpuParam = searchParams.get('gpu')
+    const gpuIdParam = searchParams.get('gpu_id')
+    const vramParam = Number(searchParams.get('vram_gb') || '')
+    const providerParam = searchParams.get('provider')
+    const regionParam = searchParams.get('region')
     const modelParam = searchParams.get('model')
-    if (gpuParam || modelParam || searchParams.get('action') === 'new') {
+    if (offerIdParam || gpuParam || gpuIdParam || modelParam || searchParams.get('action') === 'new') {
       const model =
         (modelParam && DEPLOYABLE_MODELS.find((m) => m.name.toLowerCase().includes(modelParam.toLowerCase()))) ||
         DEPLOYABLE_MODELS[1]
@@ -135,29 +207,67 @@ export default function DeploymentsPage() {
         modelName: model.name,
         offerKey: '',
       }))
+      setOfferIdHint(offerIdParam ?? '')
       setGpuHint(gpuParam ?? '')
+      setGpuIdHint(gpuIdParam ?? '')
+      setVramHint(Number.isFinite(vramParam) && vramParam > 0 ? Math.round(vramParam) : null)
+      setProviderHint(providerParam ?? '')
+      setRegionHint(regionParam ?? '')
+      setUnlockGpuSelection(false)
+      setCreateError(null)
       setLlmOriginated(Boolean(modelParam && modelParam.trim()))
       setCreateOpen(true)
     }
   }, [searchParams])
 
   const handleOpenCreate = () => {
+    setOfferIdHint('')
     setGpuHint('')
+    setGpuIdHint('')
+    setVramHint(null)
+    setProviderHint('')
+    setRegionHint('')
+    setUnlockGpuSelection(false)
     setLlmOriginated(false)
+    setCreateError(null)
     setFormData((f) => ({ ...f, offerKey: '' }))
+    if (offerings.state.data) refreshOfferings()
+    if (providersRes.state.data) refreshProviders()
     setCreateOpen(true)
   }
 
-  // Clear query params when create dialog closes
+  // Clear query params and transient modal state when create dialog closes
   const handleCloseCreate = () => {
     setCreateOpen(false)
+    setOfferIdHint('')
     setGpuHint('')
+    setGpuIdHint('')
+    setVramHint(null)
+    setProviderHint('')
+    setRegionHint('')
+    setUnlockGpuSelection(false)
     setLlmOriginated(false)
-    if (searchParams.get('model') || searchParams.get('gpu') || searchParams.get('action')) {
+    setCreateError(null)
+    if (
+      searchParams.get('model') ||
+      searchParams.get('offer_id') ||
+      searchParams.get('gpu') ||
+      searchParams.get('gpu_id') ||
+      searchParams.get('vram_gb') ||
+      searchParams.get('provider') ||
+      searchParams.get('region') ||
+      searchParams.get('listing_id') ||
+      searchParams.get('action')
+    ) {
       const next = new URLSearchParams(searchParams)
       next.delete('model')
+      next.delete('offer_id')
       next.delete('gpu')
+      next.delete('gpu_id')
+      next.delete('vram_gb')
+      next.delete('provider')
       next.delete('region')
+      next.delete('listing_id')
       next.delete('action')
       setSearchParams(next, { replace: true })
     }
@@ -188,26 +298,140 @@ export default function DeploymentsPage() {
     return () => window.clearInterval(timer)
   }, [provisioningCount, refreshDeployments])
 
+  const selectedDeploymentId = selectedDeployment?.id ?? null
+  const selectedDeploymentStatus = selectedDeployment?.recordedStatus ?? null
+
+  // Keep open Deployment Details synced when deployments list refreshes or finishes provisioning
+  useEffect(() => {
+    if (!selectedDeploymentId) return
+    const fresh = rows.find((r) => r.id === selectedDeploymentId)
+    if (!fresh) return
+    setSelectedDeployment((prev) => {
+      if (!prev || prev.id !== fresh.id) return prev
+      if (
+        prev.recordedStatus === fresh.recordedStatus &&
+        prev.endpointUrl === fresh.endpointUrl &&
+        prev.errorMessage === fresh.errorMessage &&
+        prev.stoppedAt === fresh.stoppedAt &&
+        prev.startedAt === fresh.startedAt
+      ) {
+        return prev
+      }
+      return fresh
+    })
+  }, [rows, selectedDeploymentId])
+
+  // Fetch deployment history only while the Details modal is open
+  useEffect(() => {
+    if (!selectedDeploymentId) {
+      setEventsState({ items: [], loading: false, loadingMore: false, error: null, hasMore: false })
+      return
+    }
+    const ac = new AbortController()
+    setEventsState((prev) => ({ ...prev, loading: true, error: null }))
+    fetchGpuDeploymentEvents(selectedDeploymentId, { limit: 20, offset: 0, signal: ac.signal })
+      .then((page) => {
+        if (ac.signal.aborted) return
+        setEventsState({
+          items: page.events,
+          loading: false,
+          loadingMore: false,
+          error: null,
+          hasMore: page.hasMore,
+        })
+      })
+      .catch((err) => {
+        if (ac.signal.aborted) return
+        setEventsState({
+          items: [],
+          loading: false,
+          loadingMore: false,
+          error: err instanceof Error ? err.message : 'Could not load deployment history.',
+          hasMore: false,
+        })
+      })
+    return () => ac.abort()
+  }, [selectedDeploymentId, selectedDeploymentStatus, eventsRefreshTick])
+
+  const loadOlderEvents = useCallback(async () => {
+    if (!selectedDeploymentId || eventsState.loadingMore || !eventsState.hasMore) return
+    setEventsState((prev) => ({ ...prev, loadingMore: true, error: null }))
+    try {
+      const page = await fetchGpuDeploymentEvents(selectedDeploymentId, {
+        limit: 20,
+        offset: eventsState.items.length,
+      })
+      setEventsState((prev) => {
+        const seen = new Set(prev.items.map((e) => e.id))
+        const merged = [...prev.items, ...page.events.filter((e) => !seen.has(e.id))]
+        return {
+          items: merged,
+          loading: false,
+          loadingMore: false,
+          error: null,
+          hasMore: page.hasMore,
+        }
+      })
+    } catch (err) {
+      setEventsState((prev) => ({
+        ...prev,
+        loadingMore: false,
+        error: err instanceof Error ? err.message : 'Could not load older deployment history.',
+      }))
+    }
+  }, [selectedDeploymentId, eventsState.loadingMore, eventsState.hasMore, eventsState.items.length])
+
   // Filtered rows for the table
   const filteredRows = useMemo(
     () => filterDeployments(rows, searchQuery, statusFilter),
     [rows, searchQuery, statusFilter],
   )
 
+  const openTerminateDialog = (d: DeploymentView) => {
+    setTerminateError(null)
+    setTerminateTarget(d)
+  }
+
+  const closeTerminateDialog = () => {
+    if (terminateTarget && actionInFlightRef.current.has(terminateTarget.id)) return
+    setTerminateError(null)
+    setTerminateTarget(null)
+  }
+
   const handleAction = async (d: DeploymentView, action: GpuDeploymentAction) => {
+    if (actionInFlightRef.current.has(d.id)) return
+    actionInFlightRef.current.add(d.id)
     setBusyId(d.id)
-    setActionError(null)
+    if (action === 'terminate') {
+      setTerminateError(null)
+    } else {
+      setActionError(null)
+    }
     setActionSuccess(null)
     try {
       const updated = await runGpuDeploymentAction(d.id, action)
       setActionSuccess(`Deployment "${d.name}" ${ACTION_DONE[action]} (now ${humaniseCode(updated.status)}).`)
-      if (action === 'terminate') setTerminateTarget(null)
+      if (action === 'terminate') {
+        setTerminateTarget(null)
+        setTerminateError(null)
+      }
+      if (selectedDeploymentId === d.id) {
+        setSelectedDeployment(toDeploymentView(updated))
+        setEventsRefreshTick((t) => t + 1)
+      }
       announceNotificationsChanged()
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : `Could not ${action} the deployment.`)
-    } finally {
-      setBusyId(null)
       deployments.refresh()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `Could not ${action} the deployment.`
+      if (action === 'terminate') {
+        setTerminateError(message)
+      } else {
+        setActionError(message)
+      }
+      deployments.refresh()
+    } finally {
+      actionInFlightRef.current.delete(d.id)
+      setBusyId((curr) => (curr === d.id ? null : curr))
     }
   }
 
@@ -219,22 +443,46 @@ export default function DeploymentsPage() {
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (createSubmitting) return
     if (!formData.name.trim()) {
-      setActionError('Endpoint name cannot be empty.')
+      setCreateError('Endpoint name cannot be empty.')
       return
     }
-    if (!selectedOffer) {
-      setActionError('Choose an available GPU.')
+    if (!selectedOffer || !selectedOffer.is_available || selectedOffer.available_quantity <= 0) {
+      setCreateError('The selected GPU offer is not available right now. Please refresh or choose another GPU.')
+      refreshOfferings()
       return
     }
     setCreateSubmitting(true)
+    setCreateError(null)
     setActionError(null)
     try {
+      // Revalidate live provider availability right before submitting.
+      const latestOfferings = await fetchGpuOfferings()
+      const liveAvailable = latestOfferings.filter((o) => o.is_available && o.available_quantity > 0)
+      const confirmedOffer = matchGpuOffering(liveAvailable, {
+        offerId: canonicalOfferId(selectedOffer),
+        gpu: selectedOffer.name,
+        gpuId: selectedOffer.gpu_id,
+        vramGb: selectedOffer.vram_gb,
+        provider: selectedOffer.provider_id,
+        region: selectedOffer.region,
+      })
+      if (!confirmedOffer) {
+        refreshOfferings()
+        refreshProviders()
+        setCreateError(
+          `${selectedOffer.name} on ${selectedOffer.provider_id} (${selectedOffer.region}) is no longer available. Live offerings have been refreshed.`,
+        )
+        return
+      }
+
       const created = await createGpuDeployment({
         name: formData.name.trim(),
         model_name: formData.modelName,
-        gpu_id: selectedOffer.gpu_id,
-        provider_id: selectedOffer.provider_id,
+        gpu_id: confirmedOffer.gpu_id,
+        provider_id: confirmedOffer.provider_id,
+        region: confirmedOffer.region,
         ssh_key_ids: formData.sshKeyIds,
         idempotency_key: idempotencyKey,
         ...(llmOriginated ? { source_portal: 'llm' as const } : {}),
@@ -242,7 +490,7 @@ export default function DeploymentsPage() {
       setIdempotencyKey(newIdempotencyKey())
       if (created.status === 'failed') {
         // A retry with the kept key returns the earlier attempt's record; it failed, so the next try starts fresh.
-        setActionError(`Deployment "${created.name}" could not be launched. Try again.`)
+        setCreateError(`Deployment "${created.name}" could not be launched. Try again.`)
         announceNotificationsChanged()
         return
       }
@@ -253,8 +501,14 @@ export default function DeploymentsPage() {
     } catch (err) {
       // A 4xx means the request was refused, so the next try needs a new key. Network errors and 5xx keep the key:
       // a gateway timeout does not end the backend request, and a retry returns its record instead of a second GPU.
-      if (err instanceof CustomerApiError && err.status !== null && err.status < 500) setIdempotencyKey(newIdempotencyKey())
-      setActionError(err instanceof Error ? err.message : 'Failed to create deployment.')
+      const isClientRefusal = err instanceof CustomerApiError && err.status !== null && err.status < 500
+      if (isClientRefusal) {
+        setIdempotencyKey(newIdempotencyKey())
+        if (err.status === 404 || err.status === 409 || err.status === 422) {
+          refreshOfferings()
+        }
+      }
+      setCreateError(err instanceof Error ? err.message : 'Failed to create deployment.')
       announceNotificationsChanged()
     } finally {
       setCreateSubmitting(false)
@@ -333,6 +587,15 @@ export default function DeploymentsPage() {
       },
     },
     {
+      key: 'createdAt',
+      header: 'CREATED (IST)',
+      render: (d) => (
+        <span className="cx-mono cx-deploy-created-cell">
+          {formatDeploymentTimestamp(d.createdAt)}
+        </span>
+      ),
+    },
+    {
       key: 'actions',
       header: <span className="cx-sr-only">Actions</span>,
       render: (d) => {
@@ -370,7 +633,7 @@ export default function DeploymentsPage() {
               size="sm"
               onClick={() => setSelectedDeployment(d)}
               aria-label={`View details for ${d.name}`}
-              title="Deployment details"
+              title="Deployment details and history"
             >
               <Eye size={13} />
             </Button>
@@ -378,7 +641,7 @@ export default function DeploymentsPage() {
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => setTerminateTarget(d)}
+                onClick={() => openTerminateDialog(d)}
                 disabled={isBusy}
                 aria-label={`Terminate deployment ${d.name}`}
                 title="Terminate instance"
@@ -646,6 +909,11 @@ export default function DeploymentsPage() {
         }
       >
         <form onSubmit={handleCreateSubmit} className="cx-deploy-form">
+          {createError ? (
+            <Notice tone="danger" icon={<X size={16} />}>
+              {createError}
+            </Notice>
+          ) : null}
           <div className="cx-form-group">
             <label className="cx-label" htmlFor="cx-deploy-name">
               Endpoint Name <span className="cx-required">*</span>
@@ -692,7 +960,7 @@ export default function DeploymentsPage() {
                   id="cx-deploy-gpu"
                   type="text"
                   className="cx-input"
-                  value={selectedOffer ? selectedOffer.name : gpuHint}
+                  value={selectedOffer ? selectedOffer.name : (gpuHint || gpuIdHint)}
                   readOnly
                 />
                 {offerings.state.status === 'error' ? (
@@ -702,9 +970,25 @@ export default function DeploymentsPage() {
                 ) : !offerings.state.data ? (
                   <span className="cx-hint">Checking GPU availability…</span>
                 ) : !selectedOffer ? (
-                  <span className="cx-hint" role="alert">
-                    {gpuHint} is not available right now.
-                  </span>
+                  <div className="cx-deploy-unavailable-wrap">
+                    <span className="cx-hint" role="alert">
+                      {unavailableDiagnostic}
+                    </span>
+                    {offers.length > 0 ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setCreateError(null)
+                          setUnlockGpuSelection(true)
+                          setFormData((f) => ({ ...f, offerKey: offerKey(offers[0]) }))
+                        }}
+                      >
+                        Choose another available GPU
+                      </Button>
+                    ) : null}
+                  </div>
                 ) : null}
               </>
             ) : offerings.state.status === 'error' ? (
@@ -720,11 +1004,14 @@ export default function DeploymentsPage() {
                 id="cx-deploy-gpu"
                 className="cx-input cx-select"
                 value={selectedOffer ? offerKey(selectedOffer) : ''}
-                onChange={(e) => setFormData({ ...formData, offerKey: e.target.value })}
+                onChange={(e) => {
+                  setCreateError(null)
+                  setFormData({ ...formData, offerKey: e.target.value })
+                }}
               >
                 {offers.map((o) => (
                   <option key={offerKey(o)} value={offerKey(o)}>
-                    {o.name} ({o.vram_gb} GB) · {o.provider_id} · {o.region} — ₹{o.hourly_price_inr}/hr
+                    {o.name} ({o.vram_gb} GB) · {o.provider_id} · {o.region} — {formatOfferHourlyRate(o)}
                     {o.pricing_type === 'spot' ? ' (spot)' : ''}
                   </option>
                 ))}
@@ -761,14 +1048,62 @@ export default function DeploymentsPage() {
 
           <div className="cx-deploy-calc-summary">
             <div className="cx-deploy-calc-row">
+              <span className="cx-muted">GPU ID:</span>
+              <span className="cx-mono">
+                {selectedOffer
+                  ? selectedOffer.gpu_id
+                  : matchedUnavailableOffer
+                    ? matchedUnavailableOffer.gpu_id
+                    : '—'}
+              </span>
+            </div>
+            <div className="cx-deploy-calc-row">
+              <span className="cx-muted">Offer ID:</span>
+              <span className="cx-mono">
+                {selectedOffer
+                  ? canonicalOfferId(selectedOffer)
+                  : matchedUnavailableOffer
+                    ? canonicalOfferId(matchedUnavailableOffer)
+                    : '—'}
+              </span>
+            </div>
+            <div className="cx-deploy-calc-row">
+              <span className="cx-muted">VRAM:</span>
+              <span className="cx-mono">
+                {selectedOffer
+                  ? `${selectedOffer.vram_gb} GB`
+                  : matchedUnavailableOffer
+                    ? `${matchedUnavailableOffer.vram_gb} GB`
+                    : '—'}
+              </span>
+            </div>
+            <div className="cx-deploy-calc-row">
               <span className="cx-muted">Estimated Hourly Burn:</span>
               <span className="cx-mono cx-deploy-rate-bold">
-                {selectedOffer ? `₹${selectedOffer.hourly_price_inr}/hr` : '—'}
+                {formatOfferHourlyRate(selectedOffer)}
               </span>
             </div>
             <div className="cx-deploy-calc-row">
               <span className="cx-muted">Provider · Region:</span>
-              <span className="cx-mono">{selectedOffer ? `${selectedOffer.provider_id} · ${selectedOffer.region}` : '—'}</span>
+              <span className="cx-mono">
+                {selectedOffer
+                  ? `${selectedOffer.provider_name || selectedOffer.provider_id} · ${selectedOffer.region}`
+                  : '—'}
+              </span>
+            </div>
+            <div className="cx-deploy-calc-row">
+              <span className="cx-muted">Availability:</span>
+              <span>
+                {selectedOffer ? (
+                  <StatusPill tone="success" dot>
+                    {selectedOffer.available_quantity} available ({selectedOffer.pricing_type === 'spot' ? 'spot' : 'on-demand'})
+                  </StatusPill>
+                ) : isGpuLocked && offerings.state.data ? (
+                  <StatusPill tone="danger">Unavailable</StatusPill>
+                ) : (
+                  <span className="cx-muted">—</span>
+                )}
+              </span>
             </div>
             <div className="cx-deploy-calc-row">
               <span className="cx-muted">Initial State:</span>
@@ -782,7 +1117,8 @@ export default function DeploymentsPage() {
       <Dialog
         open={selectedDeployment !== null}
         title={selectedDeployment?.name || 'Deployment Details'}
-        description="Endpoint connectivity and instance details."
+        description="Endpoint connectivity, lifecycle timestamps, and deployment history."
+        size="wide"
         onClose={() => setSelectedDeployment(null)}
         footer={
           <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
@@ -799,6 +1135,79 @@ export default function DeploymentsPage() {
                 {selectedDeployment.errorMessage}
               </Notice>
             ) : null}
+
+            <section className="cx-deploy-history cx-deploy-history--top" aria-label="Deployment History">
+              <div className="cx-deploy-history-head">
+                <div>
+                  <h3 className="cx-deploy-history-title">Deployment History</h3>
+                  <p className="cx-hint">Chronological lifecycle events · Date & Time in Asia/Kolkata (IST)</p>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setEventsRefreshTick((t) => t + 1)}
+                  disabled={eventsState.loading}
+                  aria-label="Refresh deployment history"
+                >
+                  <RefreshCw size={13} className={eventsState.loading ? 'cx-spin' : ''} style={{ marginRight: 5 }} />
+                  Refresh
+                </Button>
+              </div>
+
+              {eventsState.loading && eventsState.items.length === 0 ? (
+                <p className="cx-hint">Loading deployment history…</p>
+              ) : eventsState.error && eventsState.items.length === 0 ? (
+                <p className="cx-hint" role="alert">{eventsState.error}</p>
+              ) : eventsState.items.length === 0 ? (
+                <p className="cx-hint">No lifecycle events recorded for this deployment yet.</p>
+              ) : (
+                <ol className="cx-deploy-history-list">
+                  {eventsState.items.map((ev) => (
+                    <li key={ev.id} className="cx-deploy-history-item">
+                      <div className="cx-deploy-history-body">
+                        <div className="cx-deploy-history-badges">
+                          <span className="cx-deploy-history-event-label">
+                            {EVENT_LABEL[ev.event_type] ?? `Deployment ${humaniseCode(ev.event_type)}`}
+                          </span>
+                          <StatusPill tone={EVENT_TONE[ev.event_type] ?? 'neutral'}>
+                            {humaniseCode(ev.event_type)}
+                          </StatusPill>
+                          {ev.previous_status && ev.previous_status !== ev.new_status ? (
+                            <span className="cx-mono cx-muted cx-deploy-history-transition">
+                              {humaniseCode(ev.previous_status)} → {humaniseCode(ev.new_status)}
+                            </span>
+                          ) : null}
+                          {ev.provider_id ? (
+                            <span className="cx-mono cx-muted cx-deploy-history-provider">{ev.provider_id}</span>
+                          ) : null}
+                        </div>
+                        <div className="cx-mono cx-deploy-history-timestamp">
+                          <Clock size={12} aria-hidden="true" />
+                          <span>{formatDeploymentTimestamp(ev.created_at)}</span>
+                        </div>
+                        {ev.message ? <p className="cx-deploy-history-msg">{ev.message}</p> : null}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+
+              {eventsState.hasMore ? (
+                <div className="cx-deploy-history-more">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={loadOlderEvents}
+                    disabled={eventsState.loadingMore}
+                  >
+                    {eventsState.loadingMore ? 'Loading…' : 'Load older events'}
+                  </Button>
+                </div>
+              ) : null}
+            </section>
+
             <dl className="cx-deploy-details-dl">
               <div>
                 <dt>DEPLOYMENT ID</dt>
@@ -913,20 +1322,20 @@ export default function DeploymentsPage() {
 
               <div>
                 <dt>CREATED AT</dt>
-                <dd>{formatDateTime(selectedDeployment.createdAt)}</dd>
+                <dd>{formatDeploymentTimestamp(selectedDeployment.createdAt)}</dd>
               </div>
 
               {selectedDeployment.startedAt ? (
                 <div>
                   <dt>STARTED AT</dt>
-                  <dd>{formatDateTime(selectedDeployment.startedAt)}</dd>
+                  <dd>{formatDeploymentTimestamp(selectedDeployment.startedAt)}</dd>
                 </div>
               ) : null}
 
               {selectedDeployment.stoppedAt ? (
                 <div>
                   <dt>STOPPED AT</dt>
-                  <dd>{formatDateTime(selectedDeployment.stoppedAt)}</dd>
+                  <dd>{formatDeploymentTimestamp(selectedDeployment.stoppedAt)}</dd>
                 </div>
               ) : null}
             </dl>
@@ -964,13 +1373,14 @@ export default function DeploymentsPage() {
       {/* Confirmation Dialog for Terminate */}
       <ConfirmDialog
         open={terminateTarget !== null}
-        title={`Terminate deployment "${terminateTarget?.name}"?`}
-        description="This permanently shuts down the GPU instance and releases it at the provider. The record stays in your history. This cannot be undone."
+        title={`Terminate deployment "${terminateTarget?.name ?? 'deployment'}"?`}
+        description="This permanently shuts down the GPU instance and releases allocated GPU resources at the provider. Your deployment record and history remain preserved, and active hourly spend stops."
         confirmLabel="Terminate deployment"
         onConfirm={() => terminateTarget && handleAction(terminateTarget, 'terminate')}
-        onCancel={() => setTerminateTarget(null)}
+        onCancel={closeTerminateDialog}
         danger
-        busy={busyId === terminateTarget?.id}
+        busy={Boolean(terminateTarget && busyId === terminateTarget.id)}
+        error={terminateError}
       />
     </>
   )

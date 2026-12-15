@@ -1,4 +1,4 @@
-﻿"""
+"""
 SQLAlchemy engine, session management, and PostgreSQL database initialization
 for the Inferxe Inference API.
 """
@@ -172,10 +172,10 @@ def create_app_engine(db_url: str = DATABASE_URL):
             # plaintext. An explicit ?sslmode= in the URL still wins (e.g. a local test database).
             if "sslmode" not in db_url_parsed.query and (db_url_parsed.host or "").strip("[]").lower() not in LOCAL_DB_HOSTS:
                 connect_args["sslmode"] = "require"
-        # Legacy path only serves startup checks and /health, and shares the Supavisor
-        # session-mode pool with the notifications service: hold at most one connection.
+        # Hold at most one idle connection to share Supavisor session slots with 8002,
+        # while allowing brief overflow when the background reconciler and a user request overlap.
         engine_kwargs["pool_size"] = 1
-        engine_kwargs["max_overflow"] = 0
+        engine_kwargs["max_overflow"] = 2
         engine_kwargs["pool_timeout"] = 5
         engine_url = db_url_parsed
     else:

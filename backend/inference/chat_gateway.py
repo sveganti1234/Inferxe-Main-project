@@ -35,6 +35,7 @@ from providers.llm_router import (
     canonical_model,
     customer_price_per_1m,
     gateway_catalog,
+    model_tags,
     price_usage,
     resolve_gateway_model,
     route_candidates,
@@ -79,13 +80,20 @@ class ChatGatewayError(Exception):
         self.provider = provider
 
 
-def _endpoints(model: str, route: str) -> List[Tuple[str, OpenAICompatibleChatAdapter, str]]:
+def _endpoints(model: str, route: str, requires_vision: bool = False) -> List[Tuple[str, OpenAICompatibleChatAdapter, str]]:
     """(gateway id, adapter, upstream model) to try, best first."""
+    tags = model_tags()
     if model in configured_models()[1]:
         if not nvidia_key_configured():
             raise ChatGatewayError(503, "NVIDIA is not enabled on this server.", reason="provider_unconfigured", provider="nvidia")
+        if requires_vision and "vision" not in tags.get(model, ()):
+            raise ChatGatewayError(422, "Image attachments require a vision-capable model. Choose Auto or a model tagged for vision.")
         return [(model, _NVIDIA, model)]
     ids = route_candidates(model, route, latency_ms={k: v["p50_latency_ms"] for k, v in _cached_stats().items() if v["p50_latency_ms"] is not None})
+    if requires_vision:
+        ids = [model_id for model_id in ids if "vision" in tags.get(model_id, ())]
+        if not ids:
+            raise ChatGatewayError(422, "Image attachments require a vision-capable model. Choose Auto or a model tagged for vision.")
     if not ids:
         known = model == AUTO_MODEL or any(
             canonical_model(m["id"]) == model or m["id"] == model or model in m["tags"] for m in gateway_catalog())
@@ -120,12 +128,12 @@ def _billing(model_id: str, usage: Dict[str, int]) -> Dict[str, Any]:
     return {"cost": price_usage(model_id, usage["prompt_tokens"], usage["completion_tokens"])["customer_cost"], "currency": "INR"}
 
 
-def complete(*, model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float, route: str, record: Recorder,
+def complete(*, model: str, messages: List[Dict[str, Any]], max_tokens: int, temperature: float, route: str, record: Recorder,
              reserve: Optional[Reserver] = None) -> Dict[str, Any]:
     """One chat completion as an OpenAI `chat.completion` object, plus provider, cost, currency and attempts."""
     attempts: List[Dict[str, Any]] = []
     last: Optional[BaseException] = None
-    endpoints = _endpoints(model, route)
+    endpoints = _endpoints(model, route, _messages_have_images(messages))
     if reserve is not None:
         reserve([model_id for model_id, _adapter, _upstream in endpoints])
     for model_id, adapter, upstream in endpoints:
@@ -164,7 +172,7 @@ def _sse(payload: Dict[str, Any]) -> str:
 def stream(
     *,
     model: str,
-    messages: List[Dict[str, str]],
+    messages: List[Dict[str, Any]],
     max_tokens: int,
     temperature: float,
     route: str,
@@ -179,7 +187,7 @@ def stream(
     with an `error` event. Raises ChatGatewayError before the first event when no endpoint can answer, so the route can
     still return an ordinary HTTP error.
     """
-    endpoints = _endpoints(model, route)
+    endpoints = _endpoints(model, route, _messages_have_images(messages))
     if reserve is not None:
         reserve([model_id for model_id, _adapter, _upstream in endpoints])
     attempts: List[Dict[str, Any]] = []
@@ -283,10 +291,26 @@ def _relay(
                    "Stream ended before completion.", verified)
 
 
-def _estimated_usage(messages: List[Dict[str, str]], out_chars: int, model_id: str) -> Dict[str, int]:
+def _messages_have_images(messages: List[Dict[str, Any]]) -> bool:
+    return any(
+        isinstance(message.get("content"), list)
+        and any(isinstance(part, dict) and part.get("type") == "image_url" for part in message["content"])
+        for message in messages
+    )
+
+
+def _estimated_usage(messages: List[Dict[str, Any]], out_chars: int, model_id: str) -> Dict[str, int]:
     # shortcut: ~4 characters per token when the provider sends no usage; ask providers for usage (all four do today).
     logger.warning("No usage reported for %s; billing an estimate.", model_id)
-    prompt = max(1, sum(len(m.get("content") or "") for m in messages) // 4)
+    text = sum(
+        len(content) if isinstance(content, str) else sum(
+            len(part.get("text") or "") if isinstance(part, dict) and part.get("type") == "text" else 16
+            for part in content if isinstance(part, (str, dict))
+        )
+        for message in messages
+        for content in [message.get("content") or ""]
+    )
+    prompt = max(1, text // 4)
     completion = math.ceil(out_chars / 4)
     return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
 

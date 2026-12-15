@@ -282,14 +282,24 @@ class OpenAICompatibleChatAdapter(BaseLlmChatAdapter):
         return model
 
     @staticmethod
-    def _chat_messages(messages: List[Dict[str, str]], system_prompt: Optional[str]) -> List[Dict[str, str]]:
-        chat_messages: List[Dict[str, str]] = []
+    def _chat_messages(messages: List[Dict[str, Any]], system_prompt: Optional[str]) -> List[Dict[str, Any]]:
+        chat_messages: List[Dict[str, Any]] = []
         if system_prompt and system_prompt.strip():
             chat_messages.append({"role": "system", "content": system_prompt.strip()})
         for msg in messages:
             role = str(msg.get("role") or "").strip().lower()
-            content = str(msg.get("content") or "").strip()
-            if role in ("user", "assistant", "system") and content and not (role == "system" and system_prompt):
+            content = msg.get("content")
+            if isinstance(content, list) and all(
+                isinstance(part, dict) and part.get("type") == "text" for part in content
+            ):
+                content = "\n".join(str(part.get("text") or "") for part in content).strip()
+            if isinstance(content, str):
+                content = content.strip()
+            if (
+                role in ("user", "assistant", "system")
+                and ((isinstance(content, str) and content) or (isinstance(content, list) and content))
+                and not (role == "system" and system_prompt)
+            ):
                 chat_messages.append({"role": role, "content": content})
         if not any(m["role"] == "user" for m in chat_messages):
             raise ValueError("At least one user message is required")

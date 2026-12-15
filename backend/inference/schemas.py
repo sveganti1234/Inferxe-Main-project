@@ -2,8 +2,11 @@
 Pydantic data validation schemas for the Inferxe Inference API.
 """
 
+import base64
+import binascii
+import re
 import uuid
-from typing import Literal, Optional, List, Any, Dict
+from typing import Annotated, Literal, Optional, List, Any, Dict, Union
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
@@ -406,6 +409,57 @@ class GpuDeploymentResponse(BaseModel):
         )
 
 
+class GpuDeploymentEventResponse(BaseModel):
+    id: str
+    deployment_id: str
+    event_type: str
+    previous_status: Optional[str] = None
+    new_status: str
+    provider_id: Optional[str] = None
+    provider_instance_id: Optional[str] = None
+    message: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    created_at: Optional[str] = None
+
+    @classmethod
+    def from_row(cls, row: Dict[str, Any]) -> "GpuDeploymentEventResponse":
+        meta = row.get("metadata") or {}
+        if isinstance(meta, str):
+            try:
+                import json
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+        raw_created_at = row.get("created_at")
+        if hasattr(raw_created_at, "isoformat"):
+            created_at_str: Optional[str] = raw_created_at.isoformat()
+        elif raw_created_at is None or str(raw_created_at).strip() == "":
+            created_at_str = None
+        else:
+            created_at_str = str(raw_created_at)
+        return cls(
+            id=str(row["id"]),
+            deployment_id=str(row["deployment_id"]),
+            event_type=str(row["event_type"]),
+            previous_status=row.get("previous_status"),
+            new_status=str(row["new_status"]),
+            provider_id=row.get("provider_id"),
+            provider_instance_id=row.get("provider_instance_id"),
+            message=row.get("message"),
+            metadata=meta if isinstance(meta, dict) else {},
+            created_at=created_at_str,
+        )
+
+
+class GpuDeploymentEventsResponse(BaseModel):
+    success: bool = True
+    deployment_id: str
+    limit: int
+    offset: int
+    has_more: bool = False
+    events: List[GpuDeploymentEventResponse] = Field(default_factory=list)
+
+
 # ── Persistent Storage Volumes ───────────────────────────────────────────────────
 
 class StorageVolumeCreateRequest(BaseModel):
@@ -606,26 +660,138 @@ class InternalChatCompletionRequest(BaseModel):
 
 
 CHAT_MAX_TOTAL_CHARS = 100_000
+CHAT_MAX_IMAGE_BYTES = 4 * 1024 * 1024
+CHAT_MAX_TOTAL_IMAGE_BYTES = 8 * 1024 * 1024
+CHAT_MAX_IMAGES = 8
+CHAT_MAX_TOTAL_IMAGE_URL_CHARS = 11_200_000
+
+
+class ChatImageURL(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    url: str = Field(..., max_length=5_600_000)
+    detail: Literal["auto", "low", "high"] = "auto"
+
+    @field_validator("url")
+    @classmethod
+    def validate_inline_image(cls, value: str) -> str:
+        match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]*={0,2})", value)
+        if not match:
+            raise ValueError("Images must be inline PNG, JPEG, or WebP data.")
+        mime, encoded = match.groups()
+        if not encoded or len(encoded) % 4:
+            raise ValueError("Image data is invalid.")
+        padding = len(encoded) - len(encoded.rstrip("="))
+        decoded_size = len(encoded) * 3 // 4 - padding
+        if decoded_size < 12:
+            raise ValueError("Image data is invalid.")
+        if decoded_size > CHAT_MAX_IMAGE_BYTES:
+            raise ValueError(f"Each image must be no larger than {CHAT_MAX_IMAGE_BYTES // (1024 * 1024)} MB.")
+        try:
+            header = base64.b64decode(encoded[:16], validate=True)
+            base64.b64decode(encoded[-4:], validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("Image data is invalid.") from exc
+        is_valid_image = (
+            mime == "png" and header.startswith(b"\x89PNG\r\n\x1a\n")
+            or mime == "jpeg" and header.startswith(b"\xff\xd8\xff")
+            or mime == "webp" and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+        )
+        if not is_valid_image:
+            raise ValueError("Image data does not match its declared format.")
+        return value
+
+
+class ChatTextContentPart(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    type: Literal["text"]
+    text: str = Field(..., max_length=CHAT_MAX_TOTAL_CHARS)
+
+
+class ChatImageContentPart(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    type: Literal["image_url"]
+    image_url: ChatImageURL
+
+
+ChatContentPart = Annotated[Union[ChatTextContentPart, ChatImageContentPart], Field(discriminator="type")]
+
+
+class ChatCompletionMessage(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: Union[str, List[ChatContentPart]] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def restrict_images_to_user_messages(self) -> "ChatCompletionMessage":
+        if isinstance(self.content, list):
+            if len(self.content) > 5:
+                raise ValueError("A message may contain at most 5 content parts.")
+            if self.role != "user":
+                raise ValueError("Only user messages may contain image content.")
+        return self
 
 
 class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request (POST /api/v1/chat/completions). Unknown OpenAI fields are ignored.
 
-    shortcut: text-only `content` strings; accept OpenAI content-part lists when vision models are offered.
+    Accept text-only content or OpenAI text/image_url parts. Image URLs are restricted to inline PNG, JPEG, or WebP data.
     """
     model: str = Field(..., min_length=1, max_length=160, description='"<provider>/<model>", "<model>" (routed) or "auto"')
-    messages: List[InternalChatMessage] = Field(..., min_length=1, max_length=50)
+    messages: List[ChatCompletionMessage] = Field(..., min_length=1, max_length=50)
     max_tokens: Optional[int] = Field(default=None, ge=1, le=4096)
     max_completion_tokens: Optional[int] = Field(default=None, ge=1, le=4096, description="Newer OpenAI name for max_tokens")
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     stream: bool = False
     route: Literal["cheapest", "fastest"] = Field(default="cheapest", description="Inferxe: how a routed model picks its provider")
 
+    @model_validator(mode="before")
+    @classmethod
+    def limit_inline_image_payload(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or not isinstance(value.get("messages"), list):
+            return value
+        image_count = 0
+        image_url_chars = 0
+        for message in value["messages"]:
+            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                continue
+            for part in message["content"]:
+                image_url = part.get("image_url") if isinstance(part, dict) and part.get("type") == "image_url" else None
+                url = image_url.get("url") if isinstance(image_url, dict) else None
+                if isinstance(url, str):
+                    image_count += 1
+                    image_url_chars += len(url)
+        if image_count > CHAT_MAX_IMAGES:
+            raise ValueError(f"messages may contain at most {CHAT_MAX_IMAGES} images in total.")
+        if image_url_chars > CHAT_MAX_TOTAL_IMAGE_URL_CHARS:
+            raise ValueError("messages contain too much image data.")
+        return value
+
     @field_validator("messages")
     @classmethod
-    def validate_size(cls, v: List[InternalChatMessage]) -> List[InternalChatMessage]:
-        if sum(len(m.content) for m in v) > CHAT_MAX_TOTAL_CHARS:
+    def validate_size(cls, v: List[ChatCompletionMessage]) -> List[ChatCompletionMessage]:
+        total_chars = 0
+        total_image_bytes = 0
+        image_count = 0
+        for message in v:
+            if isinstance(message.content, str):
+                total_chars += len(message.content)
+                continue
+            for part in message.content:
+                if isinstance(part, ChatTextContentPart):
+                    total_chars += len(part.text)
+                else:
+                    image_count += 1
+                    encoded = part.image_url.url.partition(",")[2]
+                    padding = len(encoded) - len(encoded.rstrip("="))
+                    total_image_bytes += len(encoded) * 3 // 4 - padding
+        if total_chars > CHAT_MAX_TOTAL_CHARS:
             raise ValueError(f"messages may hold at most {CHAT_MAX_TOTAL_CHARS} characters in total.")
+        if image_count > CHAT_MAX_IMAGES:
+            raise ValueError(f"messages may contain at most {CHAT_MAX_IMAGES} images in total.")
+        if total_image_bytes > CHAT_MAX_TOTAL_IMAGE_BYTES:
+            raise ValueError(f"messages may contain at most {CHAT_MAX_TOTAL_IMAGE_BYTES // (1024 * 1024)} MB of image data.")
         if not any(m.role == "user" for m in v):
             raise ValueError("At least one user message is required.")
         return v

@@ -194,6 +194,87 @@ class _KeyLockPool:
 _DEPLOYMENT_KEY_LOCKS = _KeyLockPool()
 
 
+def _normalize_history_event_type(event: str, *, new_status: Optional[str] = None) -> str:
+    clean = str(event or "").strip().lower()
+    if clean == "timed_out":
+        return "failed"
+    if clean in ("initiated", "provisioning", "running", "stopped", "resumed", "failed", "terminated"):
+        return clean
+    status = str(new_status or "").strip().lower()
+    if status in ("provisioning", "running", "stopped", "failed", "terminated"):
+        return status
+    return "provisioning"
+
+
+def record_deployment_lifecycle_event(
+    repo: Any,
+    event: str,
+    *,
+    user_id: str,
+    deployment: Dict[str, Any],
+    previous_status: Optional[str],
+    message: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Persist a confirmed deployment lifecycle event without masking primary operations."""
+    recorder = getattr(repo, "record_event", None)
+    if not callable(recorder):
+        return None
+    dep_id = str(deployment.get("id") or "").strip()
+    if not dep_id or not user_id:
+        return None
+    meta = deployment.get("metadata") if isinstance(deployment.get("metadata"), dict) else {}
+    seq = int(meta.get("lifecycle_seq") or 0)
+    new_status = str(deployment.get("status") or "").strip() or _normalize_history_event_type(event)
+    event_type = _normalize_history_event_type(event, new_status=new_status)
+    prev_key = (previous_status or "none").strip() or "none"
+    idempotency_key = f"dep:{dep_id}:seq:{seq}:{event_type}:{prev_key}"
+
+    default_messages = {
+        "initiated": "Deployment requested.",
+        "provisioning": "Provisioning GPU instance.",
+        "running": "GPU instance is running and ready.",
+        "stopped": "GPU instance stopped.",
+        "resumed": "GPU instance resumed.",
+        "failed": "GPU deployment failed.",
+        "terminated": "GPU instance terminated.",
+    }
+    raw_msg = message if message is not None else deployment.get("error_message")
+    final_message = (
+        str(raw_msg).strip()
+        if isinstance(raw_msg, str) and raw_msg.strip()
+        else default_messages.get(event_type, f"Deployment {event_type}.")
+    )
+    event_meta = {
+        "lifecycle_seq": seq,
+        "gpu_model": deployment.get("gpu_model"),
+        "region": deployment.get("region"),
+        "raw_event": str(event),
+        **(metadata or {}),
+    }
+    try:
+        return recorder({
+            "deployment_id": dep_id,
+            "user_id": user_id,
+            "event_type": event_type,
+            "previous_status": previous_status,
+            "new_status": new_status,
+            "provider_id": deployment.get("provider_id"),
+            "provider_instance_id": deployment.get("provider_instance_id"),
+            "message": final_message[:ERROR_MESSAGE_MAX],
+            "metadata": event_meta,
+            "idempotency_key": idempotency_key,
+        })
+    except DeploymentStoreError as err:
+        logger.warning(
+            "Failed to record lifecycle event %s for deployment %s (%s).",
+            event_type,
+            dep_id,
+            type(err).__name__,
+        )
+        return None
+
+
 class GpuDeploymentService:
     def __init__(
         self,
@@ -424,6 +505,14 @@ class GpuDeploymentService:
             deployment=row,
             previous_status=None,
         )
+        record_deployment_lifecycle_event(
+            self.repo,
+            "initiated",
+            user_id=user_id,
+            deployment=row,
+            previous_status=None,
+            message="Deployment requested.",
+        )
 
         request = ProvisionRequest(
             deployment_id=deployment_id,
@@ -539,8 +628,24 @@ class GpuDeploymentService:
             raise DeploymentStoreError(f"Deployment {deployment_id} was not found when recording provider instance.")
 
         new_status = updated.get("status")
-        if new_status == "running":
+        if new_status == "provisioning":
+            record_deployment_lifecycle_event(
+                self.repo,
+                "provisioning",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+                message=f"Provisioning instance {handle.provider_instance_id} on {provider.provider_id}.",
+            )
+        elif new_status == "running":
             emit_deployment_lifecycle_notification(
+                "running",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+            )
+            record_deployment_lifecycle_event(
+                self.repo,
                 "running",
                 user_id=user_id,
                 deployment=updated,
@@ -553,8 +658,22 @@ class GpuDeploymentService:
                 deployment=updated,
                 previous_status="provisioning",
             )
+            record_deployment_lifecycle_event(
+                self.repo,
+                "stopped",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+            )
         elif new_status == "terminated":
             emit_deployment_lifecycle_notification(
+                "terminated",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="provisioning",
+            )
+            record_deployment_lifecycle_event(
+                self.repo,
                 "terminated",
                 user_id=user_id,
                 deployment=updated,
@@ -638,6 +757,15 @@ class GpuDeploymentService:
                     deployment=updated,
                     previous_status="provisioning",
                     error_message=message,
+                )
+                record_deployment_lifecycle_event(
+                    self.repo,
+                    "timed_out" if is_timeout else "failed",
+                    user_id=user_id,
+                    deployment=updated,
+                    previous_status="provisioning",
+                    message=message,
+                    metadata={"timed_out": is_timeout},
                 )
                 return updated
             existing = self.repo.get(user_id, deployment_id)
@@ -747,6 +875,14 @@ class GpuDeploymentService:
                     previous_status="provisioning",
                     error_message=cleanup_fields.get("error_message"),
                 )
+                record_deployment_lifecycle_event(
+                    self.repo,
+                    "terminated" if released else "failed",
+                    user_id=user_id,
+                    deployment=saved,
+                    previous_status="provisioning",
+                    message=cleanup_fields.get("error_message"),
+                )
         except DeploymentStoreError as db_err:
             logger.error(
                 "Failed to record cleanup outcome for deployment %s (%s); row may remain in '%s' "
@@ -795,6 +931,13 @@ class GpuDeploymentService:
             return self._sync(row)
         return row
 
+    def list_events(self, user_id: str, deployment_id: str, *, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+        self._get_row(user_id, deployment_id)
+        lister = getattr(self.repo, "list_events", None)
+        if not callable(lister):
+            return {"events": [], "has_more": False}
+        return lister(user_id, deployment_id, limit=limit, offset=offset)
+
     def _sync(
         self,
         row: Dict[str, Any],
@@ -835,13 +978,18 @@ class GpuDeploymentService:
             if updated is None:
                 return self.repo.get(row["user_id"], row["id"]) or row
             if emit_notification:
-                self._emit_transition_notification(updated, prev_status=prev_status)
+                self._emit_transition_notification(updated, prev_status=prev_status, repo=self.repo)
             return updated
 
         return self.repo.update(row["user_id"], row["id"], fields) or {**row, **fields}
 
     @staticmethod
-    def _emit_transition_notification(deployment: Dict[str, Any], *, prev_status: Optional[str]) -> None:
+    def _emit_transition_notification(
+        deployment: Dict[str, Any],
+        *,
+        prev_status: Optional[str],
+        repo: Any = None,
+    ) -> None:
         new_status = deployment.get("status")
         if not new_status or new_status == prev_status:
             return
@@ -858,13 +1006,24 @@ class GpuDeploymentService:
             event = "initiated"
         else:
             return
+        uid = str(deployment.get("user_id") or "")
         emit_deployment_lifecycle_notification(
             event,
-            user_id=str(deployment.get("user_id") or ""),
+            user_id=uid,
             deployment=deployment,
             previous_status=prev_status,
             error_message=deployment.get("error_message"),
         )
+        if repo is not None:
+            record_deployment_lifecycle_event(
+                repo,
+                event,
+                user_id=uid,
+                deployment=deployment,
+                previous_status=prev_status,
+                message=deployment.get("error_message"),
+                metadata={"timed_out": bool(meta.get("provision_timed_out"))} if event == "timed_out" else None,
+            )
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────────────────────────────
     def stop(self, user_id: str, deployment_id: str) -> Dict[str, Any]:
@@ -897,8 +1056,20 @@ class GpuDeploymentService:
                 deployment=updated,
                 previous_status="stopped",
             )
+            record_deployment_lifecycle_event(
+                self.repo,
+                "resumed",
+                user_id=user_id,
+                deployment=updated,
+                previous_status="stopped",
+                message=(
+                    "GPU instance resumed and is running."
+                    if resumed_status == "running"
+                    else "GPU instance resumed and is provisioning."
+                ),
+            )
         elif resumed_status and resumed_status != "stopped":
-            self._emit_transition_notification(updated, prev_status="stopped")
+            self._emit_transition_notification(updated, prev_status="stopped", repo=self.repo)
         return updated
 
     def terminate(self, user_id: str, deployment_id: str) -> Dict[str, Any]:
@@ -922,5 +1093,13 @@ class GpuDeploymentService:
             user_id=user_id,
             deployment=updated,
             previous_status=prev_status,
+        )
+        record_deployment_lifecycle_event(
+            self.repo,
+            "terminated",
+            user_id=user_id,
+            deployment=updated,
+            previous_status=prev_status,
+            message="GPU resources permanently released and deployment terminated.",
         )
         return updated

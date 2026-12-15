@@ -159,7 +159,7 @@ NEEDED_BY = {
                                                            "and an append-only ledger (refund updates still allowed)",
     "025_wallet_reservations.sql": "wallet holds before inference and settlement of the actual cost (LLM inference "
                                    "billing calls them when WALLET_BILLING_ENABLED is on)",
-    "026_model_free_flag_and_positive_gpu_prices.sql": "is_free on the LLM catalogue (sets it on the one free model; "
+    "026_model_free_flag_and_positive_gpu_prices.sql": "is_free on the LLM catalogue (sets it on every seeded zero-price model; "
                                                        "prices unchanged) and GPU prices above 0",
     "027_gpu_usage_billing.sql": "one-hour-minimum GPU billing figures, verification and reconciliation of usage, notebook "
                                  "link (GPU runs charged when WALLET_BILLING_ENABLED is on; notebook charging refused)",

@@ -118,12 +118,18 @@ export function GpuListingCard({
   const healthStatus = (healthItem?.health_status || '').toLowerCase()
   const blockedByStatus = listingStatus === 'paused' || listingStatus === 'maintenance'
   const blockedByHealth = healthStatus === 'critical' || healthStatus === 'unavailable'
-  const deployDisabled = blockedByStatus || blockedByHealth
+  const blockedBySample = Boolean(listing.isSample)
+  const blockedByOffer = Boolean(listing.deployDisabled)
+  const deployDisabled = blockedByStatus || blockedByHealth || blockedBySample || blockedByOffer
   const deployLabel =
-    listingStatus === 'maintenance'
+    blockedBySample
+      ? 'Demo Sample — Not Deployable'
+      : listingStatus === 'maintenance'
       ? 'Under Maintenance'
       : listingStatus === 'paused'
       ? 'Paused'
+      : blockedByOffer
+      ? 'No Active Provider Offer'
       : blockedByHealth
       ? 'Health Unavailable'
       : 'Select & Deploy →'
@@ -173,8 +179,14 @@ export function GpuListingCard({
         <div className="cx-listing__chips">
           {listing.providerName ? <StatusPill>{listing.providerName}</StatusPill> : null}
           {listing.architecture ? <StatusPill tone="info">{listing.architecture}</StatusPill> : null}
-          {listing.isSample ? <StatusPill tone="warning">Sample</StatusPill> : null}
+          {listing.dataSource === 'mock' ? <StatusPill tone="info">Dev Mock Provider</StatusPill> : null}
+          {listing.isSample ? <StatusPill tone="warning">Demo Sample</StatusPill> : null}
         </div>
+        {listing.unavailableReason && !listing.isSample ? (
+          <p className="cx-hint" role="note" style={{ marginTop: 4 }}>
+            {listing.unavailableReason}
+          </p>
+        ) : null}
 
         {specs.length > 0 ? (
           <dl className="cx-kv cx-listing__specs">

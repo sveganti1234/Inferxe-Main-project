@@ -868,10 +868,12 @@ def billing_024_029(srv, r):
     r.ok("025: 8 more concurrent holds of 2.50 against 12.50: exactly 5 held", debits, ["IXW01"] * 3 + ["held"] * 5)
 
     # 026 ─ pricing
-    r.ok("026: the seeded free model is flagged free with both prices still 0; no other model is free",
+    r.ok("026: every seeded zero-price model is flagged free with both prices still 0",
          (one(cur, "select is_free::text || ' ' || input_usd_per_1m || ' ' || output_usd_per_1m from llm_model_endpoints "
                    "where id = 'openrouter/nvidia/nemotron-3.5-lightning:free'"),
-          one(cur, "select count(*) from llm_model_endpoints where is_free")), ("true 0.000000 0.000000", 1))
+          one(cur, "select count(*) from llm_model_endpoints where is_free"),
+          one(cur, "select count(*) from llm_model_endpoints where input_usd_per_1m = 0 and output_usd_per_1m = 0 and not is_free")),
+         ("true 0.000000 0.000000", 9, 0))
     cur.execute("begin")
     ins = "insert into llm_model_endpoints (id, input_usd_per_1m, output_usd_per_1m, is_free) values ('groq/{}', {}, {}, {})"
     r.ok("026: a zero-priced model must be marked free, a free model cannot carry a price, prices cannot be negative",
