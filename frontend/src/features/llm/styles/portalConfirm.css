@@ -1,0 +1,129 @@
+/* LLM portal account confirmation (LlmGuard). Loaded before the portal's own styles, so it carries its own tokens. */
+.llm-confirm {
+  --c-brand: #72e6ac;
+  --c-brand-2: #8cf2bd;
+  --c-ink: #04180f;
+  --c-text: #f0f5f0;
+  --c-text-3: #9fb2a6;
+  --c-line: rgba(190, 255, 220, 0.12);
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(60% 50% at 20% 10%, rgba(114, 230, 172, 0.14), transparent 70%),
+    radial-gradient(50% 50% at 85% 90%, rgba(114, 230, 172, 0.08), transparent 70%),
+    #07120d;
+  color: var(--c-text);
+  font-family: inherit;
+}
+.llm-confirm__card {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 34px 30px 26px;
+  border: 1px solid var(--c-line);
+  border-radius: 22px;
+  background: linear-gradient(160deg, rgba(20, 40, 30, 0.85), rgba(8, 18, 13, 0.9));
+  box-shadow: 0 30px 70px -30px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.02) inset;
+  text-align: center;
+  animation: llm-confirm-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.llm-confirm__title {
+  margin: 6px 0 0;
+  font-size: 1.35rem;
+  font-weight: 650;
+}
+.llm-confirm__sub {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--c-text-3);
+}
+.llm-confirm__account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--c-line);
+  border-radius: 14px;
+  background: rgba(114, 230, 172, 0.06);
+  text-align: left;
+}
+.llm-confirm__avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(114, 230, 172, 0.14);
+  color: var(--c-brand);
+}
+.llm-confirm__who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.llm-confirm__who strong,
+.llm-confirm__who small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.llm-confirm__who small {
+  color: var(--c-text-3);
+}
+.llm-confirm__primary,
+.llm-confirm__secondary {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.llm-confirm__primary {
+  margin-top: 6px;
+  border: 0;
+  background: linear-gradient(180deg, var(--c-brand-2), var(--c-brand));
+  color: var(--c-ink);
+  box-shadow: 0 10px 28px -12px rgba(114, 230, 172, 0.6);
+}
+.llm-confirm__primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 32px -12px rgba(114, 230, 172, 0.75);
+}
+.llm-confirm__secondary {
+  border: 1px solid var(--c-line);
+  background: transparent;
+  color: var(--c-text);
+}
+.llm-confirm__secondary:hover {
+  background: rgba(114, 230, 172, 0.06);
+}
+.llm-confirm__primary:focus-visible,
+.llm-confirm__secondary:focus-visible {
+  outline: 2px solid var(--c-brand);
+  outline-offset: 2px;
+}
+@keyframes llm-confirm-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .llm-confirm__card {
+    animation: none;
+  }
+}

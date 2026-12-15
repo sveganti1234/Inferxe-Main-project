@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
 import { ArrowLeft, LogOut, PanelLeft } from 'lucide-react'
 import { Logo } from '../../../components/Logo'
-import { getSession, performSignOut } from '../../../lib/authStore'
+import { decodeJwt, getSession, performSignOut } from '../../../lib/authStore'
+import { ConsoleSignalsContext, useConsoleSignals } from '../../customer/shell/useConsoleSignals'
 import { useConsoleTheme } from '../../customer/shell/useConsoleTheme'
+import { CustomerToastViewport } from '../../customer/ui/CustomerToast'
 import { LLM_NAV } from '../navigation'
 import { LLM_PORTAL_PATH } from '../paths'
 import { LlmTopbar } from './LlmTopbar'
@@ -13,6 +15,7 @@ export function LlmShell() {
   const [session, setSession] = useState(() => getSession())
   const [collapsed, setCollapsed] = useState(false)
   const { theme, toggleTheme } = useConsoleTheme()
+  const signals = useConsoleSignals('llm')
 
   useEffect(() => {
     const refresh = () => setSession(getSession())
@@ -27,8 +30,10 @@ export function LlmShell() {
   const name = session?.user.fullName || session?.user.email || 'Account'
   const email = session?.user.email || null
   const initials = name.charAt(0).toUpperCase()
+  const sessionUserId = session?.user?.id || (session?.token ? String(decodeJwt(session.token)?.sub || '') : '') || null
 
   return (
+    <ConsoleSignalsContext.Provider value={signals}>
     <div className={`llm-app${collapsed ? ' is-collapsed' : ''}`} data-llm-theme={theme}>
       <div className="llm-frame">
         <aside className="llm-side" aria-label="LLM portal">
@@ -91,6 +96,7 @@ export function LlmShell() {
             displayName={name}
             email={email}
             initials={initials}
+            unreadCount={signals.unreadCount}
             theme={theme}
             onToggleTheme={toggleTheme}
             onToggleNav={() => setCollapsed((c) => !c)}
@@ -104,6 +110,8 @@ export function LlmShell() {
           </div>
         </div>
       </div>
+      <CustomerToastViewport userId={sessionUserId} portal="llm" />
     </div>
+    </ConsoleSignalsContext.Provider>
   )
 }

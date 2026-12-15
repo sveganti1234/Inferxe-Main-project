@@ -52,6 +52,8 @@ describe('LLM portal API keys', () => {
   })
 
   it('creates a named key and shows its secret once', async () => {
+    const onChange = vi.fn()
+    window.addEventListener('inferxe_notifications_change', onChange)
     vi.mocked(createBackendApiKey).mockResolvedValue({ ok: true, data: { id: 'k3', name: 'CI', key_prefix: 'inf_live_qqqqq', api_key: 'inf_live_SECRET', environment: 'live', created_at: '' } })
     await click(button('Create API key'))
     const input = document.getElementById('llm-key-name') as HTMLInputElement
@@ -60,6 +62,8 @@ describe('LLM portal API keys', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await click(button('Create key'))
+    window.removeEventListener('inferxe_notifications_change', onChange)
+    expect(onChange).toHaveBeenCalledTimes(1)
     expect(createBackendApiKey).toHaveBeenCalledWith('CI', 'live')
     expect(text()).toContain('inf_live_SECRET')
     expect(button('Done').disabled).toBe(true) // must acknowledge first
@@ -69,11 +73,37 @@ describe('LLM portal API keys', () => {
   })
 
   it('revokes only after confirmation', async () => {
+    const onChange = vi.fn()
+    window.addEventListener('inferxe_notifications_change', onChange)
     vi.mocked(revokeBackendApiKey).mockResolvedValue({ ok: true })
     await click(button('Revoke Prod'))
     expect(revokeBackendApiKey).not.toHaveBeenCalled()
     await click(button('Revoke key'))
+    window.removeEventListener('inferxe_notifications_change', onChange)
+    expect(onChange).toHaveBeenCalledTimes(1)
     expect(revokeBackendApiKey).toHaveBeenCalledWith('k1')
     expect(fetchBackendApiKeys).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not trigger notification refresh when create or revoke fails', async () => {
+    const onChange = vi.fn()
+    window.addEventListener('inferxe_notifications_change', onChange)
+
+    vi.mocked(createBackendApiKey).mockResolvedValue({ ok: false, error: 'Create failed' })
+    await click(button('Create API key'))
+    const input = document.getElementById('llm-key-name') as HTMLInputElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'FailKey')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(button('Create key'))
+    expect(onChange).not.toHaveBeenCalled()
+    await click(button('Cancel'))
+
+    vi.mocked(revokeBackendApiKey).mockResolvedValue({ ok: false, error: 'Revoke failed' })
+    await click(button('Revoke Prod'))
+    await click(button('Revoke key'))
+    window.removeEventListener('inferxe_notifications_change', onChange)
+    expect(onChange).not.toHaveBeenCalled()
   })
 })

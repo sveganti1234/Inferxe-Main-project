@@ -17,14 +17,17 @@ import hmac
 import json
 import logging
 import os
+import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 logger = logging.getLogger("inferxe.notifications.helper")
 
@@ -32,7 +35,119 @@ _ROOT_DIR = str(Path(__file__).resolve().parents[2])
 if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
-_INTERNAL_HTTP_TIMEOUT_SECONDS = 3.0
+_INTERNAL_HTTP_TIMEOUT_SECONDS = 10.0
+DEFAULT_LLM_HIGH_LATENCY_MS = 10_000
+DEFAULT_LLM_DEDUP_WINDOW_SECONDS = 300
+
+_LLM_NOTIF_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_LLM_NOTIF_LOCK = threading.Lock()
+_SENSITIVE_META_KEYS = frozenset({
+    "prompt",
+    "prompts",
+    "messages",
+    "completion",
+    "response",
+    "api_key",
+    "key_prefix",
+    "api_key_prefix",
+    "raw_key",
+    "secret",
+    "secret_key",
+    "secret_hash",
+    "private_key",
+    "token",
+    "authorization",
+})
+_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._:/-]+")
+
+
+def get_llm_high_latency_ms() -> int:
+    """Return configured high-latency threshold in ms (env LLM_HIGH_LATENCY_MS)."""
+    raw = (os.environ.get("LLM_HIGH_LATENCY_MS") or "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val >= 1:
+                return val
+        except ValueError:
+            logger.warning("Invalid LLM_HIGH_LATENCY_MS value %r; using default %d.", raw, DEFAULT_LLM_HIGH_LATENCY_MS)
+    return DEFAULT_LLM_HIGH_LATENCY_MS
+
+
+def get_llm_dedup_window_seconds() -> int:
+    """Return time-window bucket size (seconds) for deduplicating repeated operational LLM alerts."""
+    raw = (os.environ.get("LLM_NOTIFICATION_DEDUP_WINDOW_SECONDS") or "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val >= 1:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_LLM_DEDUP_WINDOW_SECONDS
+
+
+def llm_time_bucket(window_seconds: Optional[int] = None, now: Optional[float] = None) -> int:
+    win = max(1, int(window_seconds or get_llm_dedup_window_seconds()))
+    ts = now if now is not None else time.time()
+    return int(ts // win)
+
+
+def _safe_key_part(value: Optional[str], fallback: str = "default") -> str:
+    clean = _ID_SAFE_RE.sub("_", str(value or "").strip())
+    return clean[:64] if clean else fallback
+
+
+def _human_model_name(model_id: Optional[str]) -> str:
+    raw = str(model_id or "").strip()
+    if not raw:
+        return "the selected model"
+    return raw[:120]
+
+
+def _strip_sensitive_metadata(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    clean: Dict[str, Any] = {}
+    if isinstance(metadata, dict):
+        for k, v in metadata.items():
+            key = str(k).strip()
+            if not key or key.lower() in _SENSITIVE_META_KEYS:
+                continue
+            clean[key] = v
+    return clean
+
+
+def _sanitize_llm_metadata(metadata: Optional[Dict[str, Any]], *, event: str) -> Dict[str, Any]:
+    clean = _strip_sensitive_metadata(metadata)
+    clean["portal"] = "llm"
+    clean["llm_event"] = event
+    return clean
+
+
+def _get_llm_executor() -> ThreadPoolExecutor:
+    global _LLM_NOTIF_EXECUTOR
+    with _LLM_NOTIF_LOCK:
+        if _LLM_NOTIF_EXECUTOR is None:
+            _LLM_NOTIF_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="inferxe-llm-notif")
+        return _LLM_NOTIF_EXECUTOR
+
+
+def _should_dispatch_async(async_dispatch: Optional[bool]) -> bool:
+    if async_dispatch is not None:
+        return bool(async_dispatch)
+    if os.environ.get("INFERXE_SYNC_NOTIFICATIONS") == "1":
+        return False
+    if os.environ.get("INFERXE_TEST_MODE") == "1":
+        return False
+    return True
+
+
+def flush_llm_notification_dispatch() -> None:
+    """Wait briefly for queued background notification dispatches (primarily useful in tests)."""
+    exec_ref = _LLM_NOTIF_EXECUTOR
+    if exec_ref is not None:
+        exec_ref.shutdown(wait=True)
+        with _LLM_NOTIF_LOCK:
+            globals()["_LLM_NOTIF_EXECUTOR"] = None
 
 
 def _resolve_internal_service_secret() -> str:
@@ -141,6 +256,8 @@ def _insert_via_postgres(
     metadata: Dict[str, Any],
     idempotency_key: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
+    from psycopg2.extras import RealDictCursor
+
     from backend.notifications import db as notif_db
     from backend.notifications.service import NotificationService
 
@@ -149,7 +266,7 @@ def _insert_via_postgres(
         return None
 
     with notif_db.DBConnection(autocommit=False) as conn:
-        cur = conn.cursor()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("SELECT 1 FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
         if cur.fetchone() is None:
             conn.rollback()
@@ -225,7 +342,7 @@ def insert_customer_notification_safe(
         logger.warning("Skipping notification insertion: missing user_id.")
         return None
 
-    clean_metadata = metadata if isinstance(metadata, dict) else {}
+    clean_metadata = _strip_sensitive_metadata(metadata)
     clean_related = str(related_entity_id) if related_entity_id else None
     clean_idem = str(idempotency_key).strip() if idempotency_key else None
 
@@ -346,6 +463,13 @@ _LIFECYCLE_TEMPLATES = {
     "terminated": ("GPU Deployment Terminated", "GPU_DEPLOYMENT"),
 }
 
+_LLM_DEPLOYMENT_LIFECYCLE_TEMPLATES = {
+    "initiated": ("Model Deployment Initiated", "LLM_MODEL_DEPLOYMENT_INITIATED"),
+    "running": ("Model Deployment Ready", "LLM_MODEL_DEPLOYMENT_READY"),
+    "failed": ("Model Deployment Failed", "LLM_MODEL_DEPLOYMENT_FAILED"),
+    "timed_out": ("Model Deployment Timed Out", "LLM_MODEL_DEPLOYMENT_FAILED"),
+}
+
 
 def emit_deployment_lifecycle_notification(
     event: str,
@@ -358,6 +482,8 @@ def emit_deployment_lifecycle_notification(
 ) -> Optional[Dict[str, Any]]:
     """
     Build and safely dispatch a customer GPU deployment lifecycle notification to port 8002 / PostgreSQL.
+    LLM-originated model deployments (tagged via metadata.portal == 'llm' or metadata.llm_model) emit
+    LLM_MODEL_DEPLOYMENT_* directly without firing duplicate GPU notifications.
     Never raises exceptions so GPU deployment operations cannot be interrupted by notification failures.
     """
     try:
@@ -367,21 +493,42 @@ def emit_deployment_lifecycle_notification(
             logger.warning("Skipping GPU deployment notification (%s): missing deployment_id or user_id.", event)
             return None
 
-        title, notif_type = _LIFECYCLE_TEMPLATES.get(
-            event,
-            (f"GPU Deployment {event.replace('_', ' ').title()}", "GPU_DEPLOYMENT"),
+        meta = deployment.get("metadata") if isinstance(deployment.get("metadata"), dict) else {}
+        llm_model = str(meta.get("llm_model") or deployment.get("model_name") or "").strip()
+        is_llm_deployment = (
+            meta.get("workload") != "notebook"
+            and (str(meta.get("portal") or "").strip().lower() == "llm" or bool(str(meta.get("llm_model") or "").strip()))
         )
+
+        if is_llm_deployment and event in _LLM_DEPLOYMENT_LIFECYCLE_TEMPLATES:
+            title, notif_type = _LLM_DEPLOYMENT_LIFECYCLE_TEMPLATES[event]
+        else:
+            title, notif_type = _LIFECYCLE_TEMPLATES.get(
+                event,
+                (f"GPU Deployment {event.replace('_', ' ').title()}", "GPU_DEPLOYMENT"),
+            )
         dep_name = str(deployment.get("name") or f"deployment-{dep_id[:8]}").strip()
         gpu_model = str(deployment.get("gpu_model") or "GPU").strip()
         region = str(deployment.get("region") or "").strip()
         provider_id = str(deployment.get("provider_id") or "").strip()
         status_val = str(deployment.get("status") or "").strip()
         reason = str(error_message or deployment.get("error_message") or "").strip()
-        meta = deployment.get("metadata") if isinstance(deployment.get("metadata"), dict) else {}
         cycle = int(meta.get("lifecycle_seq") or 0)
 
         where = f" in {region}" if region else ""
-        if event == "initiated":
+        if is_llm_deployment and event in _LLM_DEPLOYMENT_LIFECYCLE_TEMPLATES:
+            model_desc = llm_model or dep_name
+            if event == "initiated":
+                message = f'Dedicated model deployment "{dep_name}" for {model_desc} on {gpu_model}{where} has been initiated.'
+            elif event == "running":
+                message = f'Model deployment "{dep_name}" ({model_desc} on {gpu_model}{where}) is now ready.'
+            elif event == "failed":
+                detail = f" Reason: {reason}" if reason else ""
+                message = f'Model deployment "{dep_name}" ({model_desc} on {gpu_model}{where}) failed.{detail}'
+            else:
+                detail = f" {reason}" if reason else " Provisioning exceeded the allowed timeout."
+                message = f'Model deployment "{dep_name}" ({model_desc} on {gpu_model}{where}) timed out.{detail}'
+        elif event == "initiated":
             message = f'Deployment "{dep_name}" ({gpu_model}{where}) has been initiated and is provisioning.'
         elif event == "running":
             message = f'Deployment "{dep_name}" ({gpu_model}{where}) is now running and ready.'
@@ -418,6 +565,10 @@ def emit_deployment_lifecycle_notification(
             "provider_id": provider_id or None,
             "lifecycle_seq": cycle,
         }
+        if is_llm_deployment:
+            payload_meta["portal"] = "llm"
+            if llm_model:
+                payload_meta["llm_model"] = llm_model
         if reason:
             payload_meta["error_message"] = reason[:500]
 
@@ -438,3 +589,273 @@ def emit_deployment_lifecycle_notification(
             exc,
         )
         return None
+
+
+def emit_llm_notification(
+    event: str,
+    *,
+    user_id: str,
+    notification_type: str,
+    title: str,
+    message: str,
+    related_entity_id: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
+    async_dispatch: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Shared fail-safe dispatcher for all LLM Portal notifications to port 8002 / PostgreSQL.
+    Uses non-blocking background execution by default outside test mode so inference latency is never impacted.
+    """
+    clean_uid = str(user_id or "").strip()
+    if not clean_uid:
+        logger.warning("Skipping LLM notification (%s): missing verified user_id.", event)
+        return None
+
+    clean_meta = _sanitize_llm_metadata(metadata, event=event)
+    clean_related = str(related_entity_id).strip() if related_entity_id else None
+    clean_idem = str(idempotency_key).strip() if idempotency_key else None
+
+    def _deliver() -> Optional[Dict[str, Any]]:
+        try:
+            return insert_customer_notification_safe(
+                user_id=clean_uid,
+                title=str(title),
+                message=str(message),
+                notification_type=str(notification_type),
+                related_entity_id=clean_related,
+                metadata=clean_meta,
+                idempotency_key=clean_idem,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "LLM notification dispatch failed (event=%s, type=%s, user_id=%s, %s): %s",
+                event,
+                notification_type,
+                clean_uid,
+                type(exc).__name__,
+                exc,
+            )
+            return None
+
+    if _should_dispatch_async(async_dispatch):
+        try:
+            _get_llm_executor().submit(_deliver)
+            return {"queued": True, "idempotency_key": clean_idem}
+        except Exception as submit_err:
+            logger.warning("Async notification queue busy (%s); running inline.", type(submit_err).__name__)
+    return _deliver()
+
+
+def emit_llm_inference_completed_notification(
+    *,
+    user_id: str,
+    request_id: str,
+    model: str,
+    provider: str,
+    latency_ms: int,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    source: str = "playground",
+) -> Optional[Dict[str, Any]]:
+    display_model = _human_model_name(model)
+    return emit_llm_notification(
+        "inference_completed",
+        user_id=user_id,
+        notification_type="LLM_INFERENCE_SUCCESS",
+        title="Inference Completed",
+        message=f"Your request using {display_model} completed successfully.",
+        related_entity_id=request_id,
+        metadata={
+            "request_id": request_id,
+            "model": display_model,
+            "provider": str(provider or "").strip(),
+            "latency_ms": max(0, int(latency_ms)),
+            "prompt_tokens": max(0, int(prompt_tokens)),
+            "completion_tokens": max(0, int(completion_tokens)),
+            "source": source,
+        },
+        idempotency_key=f"llm_inference:{request_id}:success",
+    )
+
+
+def emit_llm_inference_failed_notification(
+    *,
+    user_id: str,
+    request_id: str,
+    model: Optional[str] = None,
+    provider: Optional[str] = None,
+    error_reason: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    display_model = _human_model_name(model)
+    return emit_llm_notification(
+        "inference_failed",
+        user_id=user_id,
+        notification_type="LLM_INFERENCE_FAILED",
+        title="Inference Failed",
+        message=f"Your inference request using {display_model} could not be completed. Please try again.",
+        related_entity_id=request_id,
+        metadata={
+            "request_id": request_id,
+            "model": display_model,
+            "provider": str(provider or "").strip() or None,
+            "reason": str(error_reason or "")[:200] or None,
+        },
+        idempotency_key=f"llm_inference:{request_id}:failed",
+    )
+
+
+def emit_llm_inference_timeout_notification(
+    *,
+    user_id: str,
+    request_id: str,
+    model: Optional[str] = None,
+    provider: Optional[str] = None,
+    latency_ms: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    display_model = _human_model_name(model)
+    return emit_llm_notification(
+        "inference_timeout",
+        user_id=user_id,
+        notification_type="LLM_INFERENCE_TIMEOUT",
+        title="Inference Timed Out",
+        message=f"Your inference request using {display_model} exceeded the allowed execution time.",
+        related_entity_id=request_id,
+        metadata={
+            "request_id": request_id,
+            "model": display_model,
+            "provider": str(provider or "").strip() or None,
+            "latency_ms": latency_ms,
+        },
+        idempotency_key=f"llm_inference:{request_id}:timeout",
+    )
+
+
+def emit_llm_model_unavailable_notification(
+    *,
+    user_id: str,
+    model: str,
+    reason: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    display_model = _human_model_name(model)
+    bucket = llm_time_bucket()
+    return emit_llm_notification(
+        "model_unavailable",
+        user_id=user_id,
+        notification_type="LLM_MODEL_UNAVAILABLE",
+        title="Model Unavailable",
+        message=f'The requested model "{display_model}" is currently unavailable.',
+        metadata={"model": display_model, "reason": str(reason or "")[:200] or None},
+        idempotency_key=f"llm_model_unavail:{user_id}:{_safe_key_part(model)}:{bucket}",
+    )
+
+
+def emit_llm_provider_unavailable_notification(
+    *,
+    user_id: str,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    reason: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    prov = str(provider or "inference provider").strip()
+    display_model = _human_model_name(model)
+    bucket = llm_time_bucket()
+    return emit_llm_notification(
+        "provider_unavailable",
+        user_id=user_id,
+        notification_type="LLM_PROVIDER_UNAVAILABLE",
+        title="Provider Unavailable",
+        message=f'Provider "{prov}" is currently unavailable for {display_model}. Please try again shortly.',
+        metadata={"provider": prov, "model": display_model, "reason": str(reason or "")[:200] or None},
+        idempotency_key=f"llm_provider_unavail:{user_id}:{_safe_key_part(prov)}:{bucket}",
+    )
+
+
+def emit_llm_provider_fallback_notification(
+    *,
+    user_id: str,
+    model: str,
+    selected_provider: str,
+    failed_providers: Sequence[str],
+) -> Optional[Dict[str, Any]]:
+    display_model = _human_model_name(model)
+    failed_clean = [str(p).strip() for p in failed_providers if str(p or "").strip()]
+    bucket = llm_time_bucket()
+    return emit_llm_notification(
+        "provider_fallback",
+        user_id=user_id,
+        notification_type="LLM_PROVIDER_FALLBACK",
+        title="Provider Fallback Activated",
+        message=(
+            "Your request was automatically routed through an alternative provider "
+            f"({selected_provider}) to maintain inference availability."
+        ),
+        metadata={
+            "model": display_model,
+            "provider": str(selected_provider or "").strip(),
+            "fallback_from": failed_clean,
+        },
+        idempotency_key=f"llm_fallback:{user_id}:{_safe_key_part(model)}:{bucket}",
+    )
+
+
+def emit_llm_rate_limit_notification(
+    *,
+    user_id: str,
+    model: Optional[str] = None,
+    source: str = "upstream_provider",
+    provider: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    display_model = _human_model_name(model)
+    bucket = llm_time_bucket()
+    if source == "queue_saturation":
+        title = "Inference Capacity Reached"
+        message = "The inference queue is temporarily saturated. Please retry shortly."
+    elif source == "customer_rate_limit":
+        title = "Rate Limit Reached"
+        message = "Your request rate limit was reached. Please wait briefly before retrying."
+    else:
+        title = "Provider Rate Limit Reached"
+        message = f"Upstream rate limit reached for {display_model}. Please retry shortly."
+    return emit_llm_notification(
+        "rate_limit",
+        user_id=user_id,
+        notification_type="LLM_RATE_LIMIT",
+        title=title,
+        message=message,
+        metadata={
+            "model": display_model,
+            "provider": str(provider or "").strip() or None,
+            "limit_source": source,
+        },
+        idempotency_key=f"llm_rate_limit:{user_id}:{_safe_key_part(model)}:{_safe_key_part(source)}:{bucket}",
+    )
+
+
+def emit_llm_high_latency_notification(
+    *,
+    user_id: str,
+    model: Optional[str],
+    provider: Optional[str],
+    latency_ms: int,
+    threshold_ms: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    limit_ms = threshold_ms if threshold_ms is not None else get_llm_high_latency_ms()
+    if latency_ms <= limit_ms:
+        return None
+    display_model = _human_model_name(model)
+    bucket = llm_time_bucket()
+    return emit_llm_notification(
+        "high_latency",
+        user_id=user_id,
+        notification_type="LLM_HIGH_LATENCY",
+        title="High Inference Latency",
+        message=f"Your recent inference request using {display_model} took longer than expected ({latency_ms} ms).",
+        metadata={
+            "model": display_model,
+            "provider": str(provider or "").strip() or None,
+            "latency_ms": int(latency_ms),
+            "threshold_ms": int(limit_ms),
+        },
+        idempotency_key=f"llm_latency:{user_id}:{_safe_key_part(model)}:{bucket}",
+    )

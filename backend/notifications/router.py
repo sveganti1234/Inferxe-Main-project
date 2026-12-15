@@ -6,7 +6,7 @@ role-based authorization, and real-time polling support.
 
 import os
 import logging
-from typing import Optional
+from typing import Any, Literal, Optional
 from decimal import Decimal
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -19,7 +19,13 @@ from .auth import (
     require_internal_service,
     require_superadmin_user,
 )
-from .service import NotificationService, ProfileConflictError, convert_wallet_amount_to_inr, normalize_wallet_currency
+from .service import (
+    NotificationService,
+    ProfileConflictError,
+    convert_wallet_amount_to_inr,
+    normalize_notification_portal,
+    normalize_wallet_currency,
+)
 from .db import PG_DB, PG_HOST, DBConnection, PoolTimeoutError, HEALTH_CHECK_POOL_WAIT_SECONDS
 
 logger = logging.getLogger("inferxe.notifications.router")
@@ -256,25 +262,42 @@ def list_notifications(
     unread_only: bool = Query(False, description="Filter for unread notifications only"),
     limit: int = Query(50, ge=1, le=200, description="Page limit"),
     offset: int = Query(0, ge=0, description="Page offset"),
+    portal: Optional[Literal["all", "gpu", "llm"]] = Query(
+        None,
+        description="Optional portal scope ('llm', 'gpu', or 'all').",
+    ),
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
     Returns user-specific notifications for the authenticated user.
     Customer A can NEVER view Customer B's notifications.
     """
-    return NotificationService.get_notifications(
-        user_id=user.user_id,
-        unread_only=unread_only,
-        limit=limit,
-        offset=offset,
-    )
+    normalized_portal = normalize_notification_portal(portal)
+    kwargs: dict[str, Any] = {
+        "user_id": user.user_id,
+        "unread_only": unread_only,
+        "limit": limit,
+        "offset": offset,
+    }
+    if normalized_portal is not None:
+        kwargs["portal"] = normalized_portal
+    return NotificationService.get_notifications(**kwargs)
 
 @router.get("/notifications/unread-count")
 def get_unread_count(
+    portal: Optional[Literal["all", "gpu", "llm"]] = Query(
+        None,
+        description="Optional portal scope ('llm', 'gpu', or 'all').",
+    ),
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Returns real-time unread count badge value for the current user."""
-    count = NotificationService.get_unread_count(user.user_id)
+    normalized_portal = normalize_notification_portal(portal)
+    count = (
+        NotificationService.get_unread_count(user.user_id, portal=normalized_portal)
+        if normalized_portal is not None
+        else NotificationService.get_unread_count(user.user_id)
+    )
     return {"unread_count": count}
 
 @router.patch("/notifications/{notification_id}/read")
@@ -302,10 +325,19 @@ def mark_notification_as_read(
 
 @router.patch("/notifications/read-all")
 def mark_all_notifications_as_read(
+    portal: Optional[Literal["all", "gpu", "llm"]] = Query(
+        None,
+        description="Optional portal scope ('llm', 'gpu', or 'all').",
+    ),
     user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Marks all unread notifications for the authenticated user as read."""
-    count = NotificationService.mark_all_as_read(user.user_id)
+    """Marks unread notifications for the authenticated user as read (optionally scoped by portal)."""
+    normalized_portal = normalize_notification_portal(portal)
+    count = (
+        NotificationService.mark_all_as_read(user.user_id, portal=normalized_portal)
+        if normalized_portal is not None
+        else NotificationService.mark_all_as_read(user.user_id)
+    )
     return {"status": "success", "updated_count": count}
 
 @router.delete("/notifications/{notification_id}")

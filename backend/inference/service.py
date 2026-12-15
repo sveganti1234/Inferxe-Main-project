@@ -24,6 +24,15 @@ from openai import (
 )
 
 from inference.schemas import InferenceRequest, InferenceResponse, UsageInfo
+from inference.supabase_notifications import (
+    emit_llm_high_latency_notification,
+    emit_llm_inference_completed_notification,
+    emit_llm_inference_failed_notification,
+    emit_llm_inference_timeout_notification,
+    emit_llm_model_unavailable_notification,
+    emit_llm_provider_unavailable_notification,
+    emit_llm_rate_limit_notification,
+)
 from inference.supabase_telemetry import (
     SupabaseTelemetryRepository,
     calculate_inference_cost,
@@ -378,6 +387,8 @@ class InferenceService:
         request: InferenceRequest,
         api_key: Any,
         telemetry_repo: Optional[SupabaseTelemetryRepository] = None,
+        *,
+        is_playground: bool = False,
     ) -> InferenceResponse:
         """
         Execute model inference via NVIDIA Nemotron provider,
@@ -387,8 +398,10 @@ class InferenceService:
             request
         )
 
+        user_id = str(getattr(api_key, "user_id", "") or "").strip()
         start_time = time.perf_counter()
         request_id = uuid.uuid4()
+        request_id_str = str(request_id)
         telemetry_recorded = False
         inference_attempted = False
         fallback_model = self._resolve_model_name(request, provider=self._provider)
@@ -408,11 +421,22 @@ class InferenceService:
             gateway_adapter, gateway_upstream_model = gateway
             active_provider_name = gateway_adapter.provider_id
             if not gateway_adapter.is_available():
+                emit_llm_provider_unavailable_notification(
+                    user_id=user_id,
+                    provider=active_provider_name,
+                    model=requested_model,
+                    reason="provider_unconfigured",
+                )
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=f"Provider '{active_provider_name}' is not enabled on this server.",
                 )
         elif requested_model and requested_model not in allowed_models:
+            emit_llm_model_unavailable_notification(
+                user_id=user_id,
+                model=requested_model,
+                reason="unsupported_model",
+            )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"Unsupported model '{requested_model[:100]}'. Supported models: {', '.join(sorted(allowed_models))}"
@@ -427,6 +451,12 @@ class InferenceService:
             provider = None if gateway is not None else self.provider
         except ValueError as e:
             logger.error("Inference provider is not configured: %s", sanitize_diagnostic_text(e))
+            emit_llm_provider_unavailable_notification(
+                user_id=user_id,
+                provider=active_provider_name,
+                model=requested_model or default_model,
+                reason="provider_unconfigured",
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Inference provider is not configured on this server.",
@@ -488,6 +518,13 @@ class InferenceService:
                     latency_ms=max(0, int((time.perf_counter() - start_time) * 1000)),
                     error_message="Upstream provider returned a malformed response.",
                 )
+            emit_llm_inference_failed_notification(
+                user_id=user_id,
+                request_id=request_id_str,
+                model=fallback_model,
+                provider=active_provider_name,
+                error_reason="malformed_provider_response",
+            )
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Upstream inference provider returned a malformed response.",
@@ -512,11 +549,18 @@ class InferenceService:
                     latency_ms=max(0, int((time.perf_counter() - start_time) * 1000)),
                     error_message="Upstream rate limit exceeded.",
                 )
+            emit_llm_rate_limit_notification(
+                user_id=user_id,
+                model=fallback_model,
+                source="upstream_provider",
+                provider=active_provider_name,
+            )
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Upstream model rate limit reached. Please try again shortly.",
             )
         except (APITimeoutError, httpx.TimeoutException, TimeoutError) as e:
+            timeout_ms = max(0, int((time.perf_counter() - start_time) * 1000))
             logger.error(
                 "Upstream inference timeout (%s): %s",
                 type(e).__name__,
@@ -533,9 +577,16 @@ class InferenceService:
                     status="timeout",
                     prompt_tokens=0,
                     completion_tokens=0,
-                    latency_ms=max(0, int((time.perf_counter() - start_time) * 1000)),
+                    latency_ms=timeout_ms,
                     error_message="Upstream request timed out.",
                 )
+            emit_llm_inference_timeout_notification(
+                user_id=user_id,
+                request_id=request_id_str,
+                model=fallback_model,
+                provider=active_provider_name,
+                latency_ms=timeout_ms,
+            )
             raise HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 detail="Upstream model inference request timed out.",
@@ -556,6 +607,12 @@ class InferenceService:
                     latency_ms=max(0, int((time.perf_counter() - start_time) * 1000)),
                     error_message="Upstream provider authentication failed.",
                 )
+            emit_llm_provider_unavailable_notification(
+                user_id=user_id,
+                provider=active_provider_name,
+                model=fallback_model,
+                reason="provider_auth_failed",
+            )
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Inference service provider authentication error.",
@@ -580,6 +637,12 @@ class InferenceService:
                     latency_ms=max(0, int((time.perf_counter() - start_time) * 1000)),
                     error_message="Upstream provider connection error.",
                 )
+            emit_llm_provider_unavailable_notification(
+                user_id=user_id,
+                provider=active_provider_name,
+                model=fallback_model,
+                reason=type(e).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Upstream inference provider is temporarily unavailable.",
@@ -606,6 +669,13 @@ class InferenceService:
                         latency_ms=max(0, int((time.perf_counter() - start_time) * 1000)),
                         error_message="Upstream provider rejected the inference request.",
                     )
+                emit_llm_inference_failed_notification(
+                    user_id=user_id,
+                    request_id=request_id_str,
+                    model=fallback_model,
+                    provider=active_provider_name,
+                    error_reason="upstream_rejected",
+                )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=safe_detail,
@@ -630,6 +700,13 @@ class InferenceService:
                     latency_ms=max(0, int((time.perf_counter() - start_time) * 1000)),
                     error_message="Internal inference execution failure.",
                 )
+            emit_llm_inference_failed_notification(
+                user_id=user_id,
+                request_id=request_id_str,
+                model=fallback_model,
+                provider=active_provider_name,
+                error_reason="internal_error",
+            )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="An internal error occurred during model inference.",
@@ -652,6 +729,24 @@ class InferenceService:
                 completion_tokens=completion_tokens,
                 latency_ms=latency_ms,
                 error_message=None,
+            )
+
+        emit_llm_high_latency_notification(
+            user_id=user_id,
+            model=model_name,
+            provider=provider_name,
+            latency_ms=latency_ms,
+        )
+        if is_playground:
+            emit_llm_inference_completed_notification(
+                user_id=user_id,
+                request_id=request_id_str,
+                model=model_name,
+                provider=provider_name,
+                latency_ms=latency_ms,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                source="playground",
             )
 
         return InferenceResponse(

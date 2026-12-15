@@ -192,6 +192,11 @@
   color: var(--ink);
   background: rgba(255, 255, 255, 0.08);
 }
+.llm-app .cx-iconbtn__count {
+  color: var(--brand-ink);
+  background: var(--brand);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 12px var(--brand-glow);
+}
 .llm-topbar__menu {
   display: none;
 }
@@ -925,6 +930,8 @@
   overflow: visible !important;
   background: transparent;
   color: var(--cx-text);
+  --cx-info: var(--brand);
+  --cx-info-soft: var(--brand-soft);
   isolation: auto;
   font-size: 14px;
   line-height: 1.5;

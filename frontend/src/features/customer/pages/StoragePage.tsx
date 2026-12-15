@@ -63,6 +63,29 @@ import '../styles/storage.css'
 // the server enforces the limit either way.
 const FALLBACK_MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 const SEARCH_DEBOUNCE_MS = 300
+const DOWNLOAD_URL_CACHE_TTL_MS = 240_000 // Backend issues 300s signed URLs; cache safely under that TTL
+
+/** Encode small files (<= 8 KB) to base64 without FileReader event-loop overhead when arrayBuffer is available. */
+async function readFileAsBase64Fast(file: File, onProgress?: (percent: number) => void): Promise<string> {
+  if (typeof file.arrayBuffer === 'function') {
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += 0x2000) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 0x2000))
+    }
+    onProgress?.(100)
+    return btoa(binary)
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) onProgress?.(Math.round((ev.loaded / ev.total) * 100))
+    }
+    reader.onload = () => resolve(String(reader.result).split(',')[1] || '')
+    reader.onerror = () => reject(new Error('Failed to read file contents.'))
+    reader.readAsDataURL(file)
+  })
+}
 
 type UploadPhase = 'idle' | 'reading' | 'uploading' | 'done' | 'error'
 
@@ -128,23 +151,30 @@ export default function StoragePage() {
   const [deleteTarget, setDeleteTarget] = useState<WorkspaceFile | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
+  const downloadCacheRef = useRef(new Map<string, { url: string; name: string; expiresAt: number }>())
+  const downloadInFlightRef = useRef(new Map<string, Promise<{ download_url: string; name: string }>>())
 
-  const loadFiles = useCallback(async (folder: string, search?: string) => {
-    requestRef.current?.abort()
+  const loadFiles = useCallback(async (folder: string, search?: string, options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent)
+    if (!silent) {
+      requestRef.current?.abort()
+    }
     const controller = new AbortController()
     requestRef.current = controller
-    setLoading(true)
-    setError(null)
+    if (!silent) {
+      setLoading(true)
+      setError(null)
+    }
     try {
       const res = await fetchStorageFiles(folder, search, controller.signal)
       if (controller.signal.aborted) return
       setFiles(res.items)
       setUsage(res.usage)
     } catch (err) {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || silent) return
       setError(err instanceof CustomerApiError ? err : new CustomerApiError('server', 'Failed to load storage files.'))
     } finally {
-      if (requestRef.current === controller) setLoading(false)
+      if (!silent && requestRef.current === controller) setLoading(false)
     }
   }, [])
 
@@ -272,30 +302,62 @@ export default function StoragePage() {
     const file = selectedFile
     setUploadError(null)
     try {
+      let uploadedItem: WorkspaceFile
       if (file.size > DIRECT_UPLOAD_MAX_BYTES) {
         // Over the 16 KB customer API body limit: the file goes straight to Storage through a signed URL and is
-        // registered with the size Storage measured (needs migration 016; until then the server answers 503).
+        // registered with the size Storage measured.
         setUploadPhase('uploading')
-        await uploadStorageFileViaSignedUrl(currentFolder, file)
+        setReadPercent(0)
+        uploadedItem = await uploadStorageFileViaSignedUrl(currentFolder, file, {
+          onProgress: (pct) => setReadPercent(pct),
+        })
       } else {
         setUploadPhase('reading')
         setReadPercent(0)
-        const base64Data = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onprogress = (ev) => {
-            if (ev.lengthComputable && ev.total > 0) setReadPercent(Math.round((ev.loaded / ev.total) * 100))
-          }
-          reader.onload = () => resolve(String(reader.result).split(',')[1] || '')
-          reader.onerror = () => reject(new Error('Failed to read file contents.'))
-          reader.readAsDataURL(file)
-        })
+        const base64Data = await readFileAsBase64Fast(file, (pct) => setReadPercent(pct))
         setReadPercent(100)
         setUploadPhase('uploading')
-        await uploadStorageFile(currentFolder, file.name, base64Data, file.type || 'application/octet-stream')
+        uploadedItem = await uploadStorageFile(currentFolder, file.name, base64Data, file.type || 'application/octet-stream')
       }
+
+      // Invalidate any cached download link for replaced file ID and update table/quota immediately.
+      downloadCacheRef.current.delete(uploadedItem.id)
+      const previousExisting = files.find(
+        (f) => !f.is_folder && (f.id === uploadedItem.id || (f.folder_path === uploadedItem.folder_path && f.name === uploadedItem.name)),
+      )
+      if (!searchQuery || uploadedItem.name.toLowerCase().includes(searchQuery.toLowerCase())) {
+        if (searchQuery || uploadedItem.folder_path === currentFolder) {
+          setFiles((prev) => {
+            const idx = prev.findIndex(
+              (f) => f.id === uploadedItem.id || (!f.is_folder && f.folder_path === uploadedItem.folder_path && f.name === uploadedItem.name),
+            )
+            if (idx >= 0) {
+              const next = [...prev]
+              next[idx] = uploadedItem
+              return next
+            }
+            return [uploadedItem, ...prev]
+          })
+        }
+      }
+      setUsage((prev) => {
+        if (!prev) return prev
+        const deltaBytes = uploadedItem.size_bytes - (previousExisting?.size_bytes ?? 0)
+        const nextUsed = Math.max(0, prev.used_bytes + deltaBytes)
+        const nextFiles = previousExisting ? prev.total_files : prev.total_files + 1
+        return {
+          ...prev,
+          used_bytes: nextUsed,
+          available_bytes: Math.max(0, prev.total_bytes - nextUsed),
+          total_files: nextFiles,
+          quota_percent: prev.total_bytes > 0 ? Math.min(100, Math.round((nextUsed / prev.total_bytes) * 10000) / 100) : 0,
+        }
+      })
+
       setUploadPhase('done')
       setFeedback({ tone: 'success', text: `File "${file.name}" uploaded successfully.` })
-      await loadFiles(currentFolder, searchQuery)
+      // Reconcile full workspace quota silently in the background without blocking or flickering the table.
+      void loadFiles(currentFolder, searchQuery, { silent: true })
     } catch (err) {
       setUploadPhase('error')
       setUploadError(uploadErrorMessage(err))
@@ -336,17 +398,62 @@ export default function StoragePage() {
   }
 
   // ── Download / delete ──
+  const resolveDownloadUrl = useCallback(async (file: WorkspaceFile) => {
+    const now = Date.now()
+    const cached = downloadCacheRef.current.get(file.id)
+    if (cached && cached.expiresAt > now) {
+      return { download_url: cached.url, name: cached.name }
+    }
+    const existing = downloadInFlightRef.current.get(file.id)
+    if (existing) return existing
+
+    const req = getStorageFileDownloadUrl(file.id)
+      .then((res) => {
+        downloadCacheRef.current.set(file.id, {
+          url: res.download_url,
+          name: res.name || file.name,
+          expiresAt: Date.now() + DOWNLOAD_URL_CACHE_TTL_MS,
+        })
+        return res
+      })
+      .finally(() => {
+        downloadInFlightRef.current.delete(file.id)
+      })
+    downloadInFlightRef.current.set(file.id, req)
+    return req
+  }, [])
+
+  const prefetchDownloadUrl = useCallback(
+    (file: WorkspaceFile) => {
+      if (file.is_folder) return
+      void resolveDownloadUrl(file).catch(() => {
+        // Silent best-effort prefetch; any real error is surfaced if the user clicks Download.
+      })
+    },
+    [resolveDownloadUrl],
+  )
+
   const handleDownload = async (file: WorkspaceFile) => {
     if (file.is_folder) return
-    setDownloadingId(file.id)
-    try {
-      const { download_url } = await getStorageFileDownloadUrl(file.id)
+    const cached = downloadCacheRef.current.get(file.id)
+    const triggerBrowserDownload = (url: string, name: string) => {
       const a = document.createElement('a')
-      a.href = download_url
-      a.download = file.name
+      a.href = url
+      a.download = name
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)
+    }
+
+    if (cached && cached.expiresAt > Date.now()) {
+      triggerBrowserDownload(cached.url, file.name)
+      return
+    }
+
+    setDownloadingId(file.id)
+    try {
+      const { download_url } = await resolveDownloadUrl(file)
+      triggerBrowserDownload(download_url, file.name)
     } catch (err) {
       setFeedback({ tone: 'error', text: err instanceof CustomerApiError ? err.message : 'Failed to generate download link.' })
     } finally {
@@ -356,12 +463,29 @@ export default function StoragePage() {
 
   const handleDeleteConfirm = async () => {
     if (!deleteTarget) return
+    const target = deleteTarget
     setDeleting(true)
     try {
-      await deleteStorageItem(deleteTarget.id)
-      setFeedback({ tone: 'success', text: `${deleteTarget.is_folder ? 'Folder' : 'File'} "${deleteTarget.name}" deleted.` })
+      await deleteStorageItem(target.id)
+      downloadCacheRef.current.delete(target.id)
+      setFiles((prev) => prev.filter((f) => f.id !== target.id && (!target.is_folder || !f.path.startsWith(`${target.path}/`))))
+      if (!target.is_folder) {
+        setUsage((prev) => {
+          if (!prev) return prev
+          const nextUsed = Math.max(0, prev.used_bytes - target.size_bytes)
+          const nextFiles = Math.max(0, prev.total_files - 1)
+          return {
+            ...prev,
+            used_bytes: nextUsed,
+            available_bytes: Math.max(0, prev.total_bytes - nextUsed),
+            total_files: nextFiles,
+            quota_percent: prev.total_bytes > 0 ? Math.min(100, Math.round((nextUsed / prev.total_bytes) * 10000) / 100) : 0,
+          }
+        })
+      }
+      setFeedback({ tone: 'success', text: `${target.is_folder ? 'Folder' : 'File'} "${target.name}" deleted.` })
       setDeleteTarget(null)
-      await loadFiles(currentFolder, searchQuery)
+      void loadFiles(currentFolder, searchQuery, { silent: true })
     } catch (err) {
       setFeedback({ tone: 'error', text: err instanceof CustomerApiError ? err.message : 'Failed to delete item.' })
     } finally {
@@ -691,6 +815,8 @@ export default function StoragePage() {
                                 <button
                                   type="button"
                                   className="cx-storage__icon-btn"
+                                  onMouseEnter={() => prefetchDownloadUrl(file)}
+                                  onFocus={() => prefetchDownloadUrl(file)}
                                   onClick={() => void handleDownload(file)}
                                   disabled={downloadingId === file.id}
                                   aria-label={`Download ${file.name}`}
@@ -838,9 +964,9 @@ export default function StoragePage() {
                 <div className="cx-storage-upload__progress" role="status" aria-live="polite">
                   <div className="cx-storage-upload__progress-row">
                     <span>{uploadPhase === 'reading' ? 'Preparing file…' : 'Uploading to workspace storage…'}</span>
-                    {uploadPhase === 'reading' && <span>{readPercent}%</span>}
+                    {(uploadPhase === 'reading' || readPercent > 0) && <span>{readPercent}%</span>}
                   </div>
-                  <div className="cx-storage-upload__bar" data-indeterminate={uploadPhase === 'uploading'}>
+                  <div className="cx-storage-upload__bar" data-indeterminate={uploadPhase === 'uploading' && readPercent === 0}>
                     <span style={{ width: `${readPercent}%` }} />
                   </div>
                 </div>

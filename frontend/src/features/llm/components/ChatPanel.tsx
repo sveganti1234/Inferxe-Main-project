@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { Markdown } from './Markdown'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import {
@@ -6,6 +7,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  Copy,
   Globe2,
   Loader2,
   Mic,
@@ -33,6 +35,7 @@ import {
   type GatewayModel,
   type RoutedModel,
 } from '../data/chatClient'
+import { announceNotificationsChanged } from '../../customer/data/serviceClients'
 import { LLM_PATHS } from '../paths'
 
 function shortModel(id: string) {
@@ -53,6 +56,26 @@ const SUGGESTIONS: { icon: typeof Globe2; tone: string; text: string }[] = [
  * Playground chat stage: suggestion grid + conversation + composer.
  * Model / token / temperature controls live elsewhere (to be re-added later).
  */
+/** Copies a reply's raw text (its Markdown source) to the clipboard. */
+function CopyReply({ text }: { text: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setState('copied')
+    } catch {
+      setState('failed')
+    }
+    window.setTimeout(() => setState('idle'), 1800)
+  }
+  return (
+    <button type="button" className="chat-copy" onClick={() => void copy()} aria-label="Copy response">
+      {state === 'copied' ? <Check size={13} /> : <Copy size={13} />}
+      <span aria-live="polite">{state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy'}</span>
+    </button>
+  )
+}
+
 export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   const [availability, setAvailability] = useState<ChatAvailability | null>(null)
   const [availabilityError, setAvailabilityError] = useState<string | null>(null)
@@ -220,7 +243,10 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
         { route: 'cheapest', onText: setStreamed },
       )
       setTurns((t) => [...t, { role: 'assistant', content: reply, meta }])
+      announceNotificationsChanged()
     } catch (err) {
+      const stopped = err instanceof ChatError && err.message === 'Stopped.'
+      if (!stopped) announceNotificationsChanged()
       setError(err instanceof ChatError ? err.message : 'The chat could not answer this message.')
     } finally {
       abortRef.current = null
@@ -303,15 +329,22 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                 </span>
                 <div className="chat-msg__body">
                   <span className="sr-only">{t.role === 'user' ? 'You' : 'Inferxe'}:</span>
-                  <p className="chat-msg__text">
-                    {t.content || (
-                      <span className="dim">
-                        The model returned no text (reasoning models can spend the whole token budget thinking). Try again or pick another model.
-                      </span>
-                    )}
-                  </p>
+                  {t.role === 'assistant' && t.content ? (
+                    <div className="chat-msg__text chat-msg__text--md">
+                      <Markdown text={t.content} />
+                    </div>
+                  ) : (
+                    <p className="chat-msg__text">
+                      {t.content || (
+                        <span className="dim">
+                          The model returned no text (reasoning models can spend the whole token budget thinking). Try again or pick another model.
+                        </span>
+                      )}
+                    </p>
+                  )}
                   {t.meta && (
                     <p className="chat-msg__meta">
+                      {t.content && <CopyReply text={t.content} />}
                       {t.meta.provider && <span className="tag">{t.meta.provider}</span>}
                       <span>
                         Answered by <code>{t.meta.model}</code>
@@ -335,7 +368,9 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
               </span>
               <div className="chat-msg__body">
                 {streamed ? (
-                  <p className="chat-msg__text">{streamed}</p>
+                  <div className="chat-msg__text chat-msg__text--md">
+                    <Markdown text={streamed} />
+                  </div>
                 ) : (
                   <p className="chat-msg__text dim">
                     <Loader2 className="spin" aria-hidden /> {chosen ? 'Thinking…' : 'Choosing a model and thinking…'}

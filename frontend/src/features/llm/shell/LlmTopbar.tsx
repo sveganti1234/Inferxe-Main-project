@@ -52,6 +52,9 @@ function useDismiss(open: boolean, close: () => void, ref: RefObject<HTMLElement
 }
 
 export function crumbForPath(pathname: string): { group: string; label: string } {
+  if (pathname === LLM_PATHS.notifications || pathname.startsWith(`${LLM_PATHS.notifications}/`)) {
+    return { group: 'Account', label: 'Notifications' }
+  }
   for (let i = 0; i < LLM_NAV.length; i++) {
     const group = LLM_NAV[i]
     for (const item of group) {
@@ -66,6 +69,7 @@ export function LlmTopbar({
   displayName,
   email,
   initials,
+  unreadCount = null,
   theme,
   onToggleTheme,
   onToggleNav,
@@ -75,6 +79,7 @@ export function LlmTopbar({
   displayName: string
   email: string | null
   initials: string
+  unreadCount?: number | null
   theme: ConsoleTheme
   onToggleTheme: () => void
   onToggleNav: () => void
@@ -91,6 +96,8 @@ export function LlmTopbar({
   useDismiss(quickOpen, () => setQuickOpen(false), quickRef)
 
   const openPalette = () => window.dispatchEvent(new Event('inferxe:palette'))
+  const unreadLabel =
+    unreadCount == null ? 'Notifications' : unreadCount === 0 ? 'Notifications, none unread' : `Notifications, ${unreadCount} unread`
   const themeLabel = theme === 'forest' ? 'Switch to the light theme' : 'Switch to the dark theme'
 
   return (
@@ -155,9 +162,14 @@ export function LlmTopbar({
         {theme === 'forest' ? <Sun size={18} /> : <Moon size={18} />}
       </button>
 
-      <button type="button" className="llm-iconbtn" aria-label="Notifications" title="No notifications yet">
+      <Link to={LLM_PATHS.notifications} className="llm-iconbtn" aria-label={unreadLabel} data-tip={unreadLabel} title={unreadLabel}>
         <Bell size={18} />
-      </button>
+        {typeof unreadCount === 'number' && unreadCount > 0 ? (
+          <span className="cx-iconbtn__count" aria-hidden="true">
+            {unreadCount > 99 ? '99+' : unreadCount}
+          </span>
+        ) : null}
+      </Link>
 
       <div className="llm-account-menu" ref={menuRef}>
         <button

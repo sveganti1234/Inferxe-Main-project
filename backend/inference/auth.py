@@ -318,7 +318,7 @@ def require_api_key_scope(scope: str) -> Callable[..., SupabaseAPIKeyRecord]:
 
 def _require_scope(record: SupabaseAPIKeyRecord, scope: str) -> SupabaseAPIKeyRecord:
     if not record.has_scope(scope):
-        logger.warning("API key prefix=%s lacks scope %s.", record.key_prefix, scope)
+        logger.warning("API key id=%s lacks scope %s.", record.id, scope)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"This API key is not permitted for '{scope}'.",
@@ -388,7 +388,7 @@ def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepo
 
     # Validate active state and revocation
     if key_record.is_revoked_or_inactive:
-        logger.warning(f"Authentication rejected for revoked/inactive key: prefix={key_record.key_prefix}")
+        logger.warning("Authentication rejected for revoked/inactive API key id=%s.", key_record.id)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Inferxe API key has been revoked or is inactive.",
@@ -397,7 +397,28 @@ def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepo
 
     # Validate expiration timestamp when present
     if key_record.is_expired:
-        logger.warning(f"Authentication rejected for expired key: prefix={key_record.key_prefix}")
+        logger.warning("Authentication rejected for expired API key id=%s.", key_record.id)
+        try:
+            from inference.supabase_notifications import emit_llm_notification
+
+            emit_llm_notification(
+                "api_key_expired",
+                user_id=str(key_record.user_id or ""),
+                notification_type="SECURITY_KEY",
+                title="API Key Expired",
+                message=f'API key "{key_record.name or "Unnamed"}" has expired and can no longer authenticate requests.',
+                related_entity_id=str(key_record.id),
+                metadata={
+                    "portal": "llm",
+                    "credential_type": "llm_api_key",
+                    "key_id": str(key_record.id),
+                    "name": key_record.name,
+                    "action": "expired",
+                },
+                idempotency_key=f"llm_key:{key_record.id}:expired",
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Inferxe API key has expired.",
@@ -413,7 +434,7 @@ def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepo
         try:
             repo.update_last_used(key_id=key_record.id, user_id=key_record.user_id)
         except Exception as update_err:
-            logger.warning(f"Could not update last_used_at for key {key_record.key_prefix}: {type(update_err).__name__}")
+            logger.warning("Could not update last_used_at for API key id=%s: %s", key_record.id, type(update_err).__name__)
 
     return key_record
 

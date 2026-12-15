@@ -293,12 +293,29 @@ describe('LLM portal Playground', () => {
     expect(host.querySelectorAll('.chat-msg--assistant')).toHaveLength(0)
   })
 
+  it('copies a reply to the clipboard, and offers no copy for an empty reply', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    gateway()
+    await render()
+    await type('hello')
+    await submit()
+    const btn = host.querySelector<HTMLButtonElement>('button[aria-label="Copy response"]')!
+    await act(async () => {
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText.mock.calls[0][0]).toContain('Hello from')
+    expect(btn.textContent).toContain('Copied')
+  })
+
   it('explains an empty reply instead of showing a blank message', async () => {
     gateway(() => sse('', { provider: 'openrouter', model: 'openrouter/x', usage: { prompt_tokens: 29, completion_tokens: 200 } }))
     await render()
     await type('hi')
     await submit()
     expect(host.textContent).toContain('The model returned no text')
+    expect(host.querySelector('button[aria-label="Copy response"]')).toBeNull()
   })
 
   it('says the session expired on a 401 without a server message', async () => {

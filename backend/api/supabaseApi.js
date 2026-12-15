@@ -62,7 +62,14 @@ function getBearerToken(req) {
     : ''
 }
 
-export async function getCustomerContext(req, deps = {}) {
+const CUSTOMER_CONTEXT_CACHE_TTL_MS = 10_000
+const customerContextCache = new Map()
+
+function invalidateCustomerContextCache(userId) {
+  if (userId) customerContextCache.delete(userId)
+}
+
+export async function getCustomerContext(req, deps = {}, options = {}) {
   // deps: test-only injection; production always uses the real verifier and admin client.
   const claims = await (deps.authenticate || authenticateCognitoRequest)(req)
   let supabase
@@ -76,19 +83,37 @@ export async function getCustomerContext(req, deps = {}) {
     throw error
   }
 
+  const skipMemberships = Boolean(options.skipMemberships)
+  const useContextCache = !deps.supabase && !isTestRun()
+  const now = Date.now()
+  if (useContextCache) {
+    const cached = customerContextCache.get(claims.sub)
+    if (cached && cached.expiresAt > now && (skipMemberships || cached.hasMemberships)) {
+      return {
+        claims,
+        profile: cached.profile,
+        memberships: cached.memberships,
+        organizationIds: cached.organizationIds,
+        supabase,
+      }
+    }
+  }
+
   // Both lookups depend only on the token's sub, so run them concurrently (one round-trip of
-  // latency instead of two). The profile checks below still run first, so error precedence is unchanged.
+  // latency instead of two). Storage-only routes skip unused organization_members lookup.
   const [result, membershipResult] = await Promise.all([
     supabase
       .from('profiles')
       .select('user_id, full_name, email, username, avatar_path, role, status, organization_id')
       .eq('user_id', claims.sub)
       .maybeSingle(),
-    supabase
-      .from('organization_members')
-      .select(WORKSPACE_SELECTS.organization_members)
-      .eq('user_id', claims.sub)
-      .eq('status', 'active'),
+    skipMemberships
+      ? Promise.resolve({ data: [], error: null })
+      : supabase
+          .from('organization_members')
+          .select(WORKSPACE_SELECTS.organization_members)
+          .eq('user_id', claims.sub)
+          .eq('status', 'active'),
   ])
 
   if (result.error) throw result.error
@@ -112,15 +137,26 @@ export async function getCustomerContext(req, deps = {}) {
   }
   if (membershipResult.error) throw membershipResult.error
 
+  const memberships = membershipResult.data || []
   const organizationIds = [...new Set([
     profileData.organization_id,
-    ...(membershipResult.data || []).map((membership) => membership.organization_id),
+    ...memberships.map((membership) => membership.organization_id),
   ].filter(Boolean))]
+
+  if (useContextCache) {
+    customerContextCache.set(claims.sub, {
+      profile: profileData,
+      memberships,
+      organizationIds,
+      hasMemberships: !skipMemberships,
+      expiresAt: now + CUSTOMER_CONTEXT_CACHE_TTL_MS,
+    })
+  }
 
   return {
     claims,
     profile: profileData,
-    memberships: membershipResult.data || [],
+    memberships,
     organizationIds,
     supabase,
   }
@@ -639,7 +675,7 @@ async function calculateCustomerStorageUsage(supabase, userId) {
  * public.customer_storage_used_bytes): never a client-reported size, and objects uploaded through a signed URL count
  * whether or not they were registered. Fails closed (503) when the measurement is unavailable.
  */
-async function trustedStorageUsedBytes(supabase, userId) {
+async function tryTrustedStorageUsedBytes(supabase, userId) {
   let result
   try {
     result = await supabase.rpc('customer_storage_used_bytes', { p_user_id: userId })
@@ -648,6 +684,14 @@ async function trustedStorageUsedBytes(supabase, userId) {
   }
   const used = Number(result?.data)
   if (result?.error || result?.data === null || result?.data === undefined || !Number.isSafeInteger(used) || used < 0) {
+    return { used: null, error: true }
+  }
+  return { used, error: false }
+}
+
+async function trustedStorageUsedBytes(supabase, userId) {
+  const { used, error: failed } = await tryTrustedStorageUsedBytes(supabase, userId)
+  if (failed || used === null) {
     const error = new Error('Storage usage cannot be verified right now. Please try again later.')
     error.statusCode = 503
     throw error
@@ -699,7 +743,8 @@ function calculateSshFingerprint(publicKey) {
 export async function handleCustomerApi(req, res, path, deps = {}) {
   let context
   try {
-    context = await getCustomerContext(req, deps)
+    const skipMemberships = path.startsWith('/api/customer/storage/')
+    context = await getCustomerContext(req, deps, { skipMemberships })
   } catch (error) {
     return sendJson(res, error.statusCode || 401, {
       ok: false,
@@ -729,6 +774,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         .select('user_id, full_name, email, username, avatar_path, role, status, organization_id')
         .single()
       if (result.error) throw result.error
+      invalidateCustomerContextCache(claims.sub)
       return sendJson(res, 200, { ok: true, profile: result.data })
     }
 
@@ -1083,6 +1129,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {
+          portal: 'gpu',
+          credential_type: 'ssh_key',
           ssh_key_id: result.data.id,
           name,
           fingerprint,
@@ -1117,6 +1165,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: keyId,
         metadata: {
+          portal: 'gpu',
+          credential_type: 'ssh_key',
           ssh_key_id: keyId,
           name: existingKey?.data?.name,
           action: 'deleted',
@@ -1149,13 +1199,14 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       await insertCustomerNotificationSafe(supabase, {
         userId: claims.sub,
         title: 'API Key Created',
-        message: `A new API key "${name}" (${secret.slice(0, 15)}…) was successfully generated.`,
+        message: 'Your new API key was successfully created.',
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {
+          portal: 'llm',
+          credential_type: 'llm_api_key',
           key_id: result.data.id,
           name,
-          key_prefix: secret.slice(0, 15),
           action: 'created',
         },
       })
@@ -1182,6 +1233,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: keyId,
         metadata: {
+          portal: 'llm',
+          credential_type: 'llm_api_key',
           key_id: keyId,
           name: result.data.name,
           action: 'revoked',
@@ -1448,19 +1501,22 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
 
       return await withCustomerStorageLock(claims.sub, async () => {
-      const usage = await calculateCustomerStorageUsage(supabase, claims.sub)
       const fullPath = folderPath === '/' ? `/${name}` : `${folderPath}/${name}`
       const storagePath = `${claims.sub}${fullPath}`
-      // Re-uploading a file replaces it: its current size is freed, not counted twice.
-      const replaced = await supabase
-        .from('customer_workspace_files')
-        .select('size_bytes')
-        .eq('user_id', claims.sub)
-        .eq('folder_path', folderPath)
-        .eq('name', name)
-        .eq('is_folder', false)
-        .maybeSingle()
+      // Run current usage calculation and replacement lookup concurrently to save a DB round-trip.
+      const [usage, replaced] = await Promise.all([
+        calculateCustomerStorageUsage(supabase, claims.sub),
+        supabase
+          .from('customer_workspace_files')
+          .select('size_bytes')
+          .eq('user_id', claims.sub)
+          .eq('folder_path', folderPath)
+          .eq('name', name)
+          .eq('is_folder', false)
+          .maybeSingle(),
+      ])
       if (replaced.error) throw replaced.error
+      const isReplacement = Boolean(replaced.data)
       const replacedBytes = Math.max(0, Number(replaced.data?.size_bytes) || 0)
       if (usage.used_bytes - replacedBytes + buffer.length > usage.total_bytes) {
         return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })
@@ -1494,7 +1550,16 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         .single()
 
       if (upsertRes.error) throw upsertRes.error
-      return sendJson(res, 201, { ok: true, item: upsertRes.data })
+      const nextUsed = Math.max(0, usage.used_bytes - replacedBytes + buffer.length)
+      const nextFiles = isReplacement ? usage.total_files : usage.total_files + 1
+      const nextUsage = {
+        used_bytes: nextUsed,
+        total_bytes: usage.total_bytes,
+        available_bytes: Math.max(0, usage.total_bytes - nextUsed),
+        total_files: nextFiles,
+        quota_percent: usage.total_bytes > 0 ? Math.min(100, Math.round((nextUsed / usage.total_bytes) * 10000) / 100) : 0,
+      }
+      return sendJson(res, 201, { ok: true, item: upsertRes.data, usage: nextUsage })
       })
     }
 
@@ -1514,9 +1579,12 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
 
       return await withCustomerStorageLock(claims.sub, async () => {
-      // The size is what Supabase Storage recorded for the uploaded object; any client-sent size_bytes is ignored.
+      // Fetch measured object size and trusted storage quota usage concurrently to remove 1 sequential RTT.
       const storage = supabase.storage.from('workspace-files')
-      const info = await storage.info(storagePath)
+      const [info, usedResult] = await Promise.all([
+        storage.info(storagePath),
+        tryTrustedStorageUsedBytes(supabase, claims.sub),
+      ])
       if (info.error || !info.data) {
         return sendJson(res, 404, { ok: false, error: 'The uploaded file was not found in storage.' })
       }
@@ -1532,8 +1600,11 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       if (sizeBytes > maxUpload) {
         return discard(413, uploadLimitError(maxUpload))
       }
+      if (usedResult.error || usedResult.used === null) {
+        return sendJson(res, 503, { ok: false, error: 'Storage usage cannot be verified right now. Please try again later.' })
+      }
       // Measured from storage, so it already includes this object and anything uploaded but never registered.
-      if ((await trustedStorageUsedBytes(supabase, claims.sub)) > DEFAULT_STORAGE_QUOTA_BYTES) {
+      if (usedResult.used > DEFAULT_STORAGE_QUOTA_BYTES) {
         return discard(400, 'Storage quota exceeded. Your current quota is 10 GB.')
       }
 

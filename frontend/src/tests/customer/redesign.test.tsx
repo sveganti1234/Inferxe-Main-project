@@ -101,8 +101,12 @@ describe('Overview composition (original layout, real data only)', () => {
     expect(text()).toContain('You are all caught up')
     const trial = [...document.querySelectorAll('.cx-card')].find((c) => /Free trial/.test(c.textContent ?? ''))
     expect(trial?.textContent).toContain('No trial on this account')
-    // nothing from the old hardcoded demo, and no rate/burn without real pricing data
-    expect(text()).not.toMatch(/qwen-chat-staging|llama-support-api|blackwell|novatech|4,820|62\.5|\/hr|sahith|verdelo/i)
+    // nothing from the old hardcoded demo identity or stale instance names; Overview now includes Usage & Analytics
+    expect(text()).not.toMatch(/qwen-chat-staging|llama-support-api|blackwell|novatech|62\.5|sahith|verdelo/i)
+    expect(text()).toContain('Usage & Analytics')
+    expect(text()).toContain('Request Throughput Profile')
+    expect(text()).toContain('Workload Breakdown')
+    expect(text()).toContain('GPU usage - last 24h')
     expect(document.querySelector('.cx-announce')).toBeNull()
   })
 
@@ -168,7 +172,7 @@ describe('Shell controls', () => {
     await render()
     await click(document.querySelector('[aria-label="Quick actions"]'))
     const items = [...document.querySelectorAll<HTMLAnchorElement>('.cx-menu--quick [role="menuitem"]')]
-    expect(items.map((i) => i.getAttribute('href'))).toEqual(['/dashboard/app/api-keys', '/dashboard/app/deployments', '/dashboard/app/gpus', '/dashboard/app/usage'])
+    expect(items.map((i) => i.getAttribute('href'))).toEqual(['/dashboard/app/api-keys', '/dashboard/app/deployments', '/dashboard/app/gpus', '/dashboard/app#usage-analytics'])
     await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     await flush(25) // the menu fades out (120 ms) before it is removed
     expect(document.querySelector('.cx-menu--quick')).toBeNull()
@@ -213,16 +217,43 @@ describe('Shell controls', () => {
     expect(groups).toEqual([
       { label: 'General', items: ['Overview'] },
       { label: 'Compute & AI', items: ['GPU Marketplace', 'Deployments', 'Wishlist', 'Workspace storage'] },
-      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Usage & Analytics', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
-      { label: 'Developer & Support', items: ['API Keys', 'SSH Keys & Notebooks', 'Notifications', 'Chatbot & Help'] },
-      { label: 'Settings', items: ['Profile & Settings', 'Workspace Settings'] },
+      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
+      { label: 'Development', items: ['API Keys', 'SSH Keys & Notebooks'] },
+      { label: 'Settings & Support', items: ['Settings', 'Chatbot & Help'] },
     ])
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/profile"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/notifications"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/settings"]')).not.toBeNull()
+    expect(document.querySelector('a.cx-iconbtn[href="/dashboard/app/notifications"]')).not.toBeNull()
+    expect([...document.querySelectorAll('.cx-nav__text')].filter((n) => n.textContent === 'Chatbot & Help')).toHaveLength(1)
   })
 
-  it('SSH Keys & Notebooks lives under Developer & Support, with one SSH entry in the sidebar', async () => {
+  it('Chatbot & Help opens under Settings & Support with active highlight and breadcrumbs', async () => {
+    await render('/dashboard/app/help')
+    const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
+    expect(crumbs).toEqual(['Settings & Support', 'Chatbot & Help'])
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/help"]')?.getAttribute('aria-current')).toBe('page')
+  })
+
+  it('Settings route shows Settings & Support breadcrumb and active link', async () => {
+    await render('/dashboard/app/settings')
+    const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
+    expect(crumbs).toEqual(['Settings & Support', 'Settings'])
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/settings"]')?.getAttribute('aria-current')).toBe('page')
+  })
+
+  it('Notifications remain accessible from the topbar bell while hidden from the sidebar', async () => {
+    await render('/dashboard/app/notifications')
+    const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
+    expect(crumbs).toEqual(['Development', 'Notifications'])
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/notifications"]')).toBeNull()
+    expect(document.querySelector('a.cx-iconbtn[href="/dashboard/app/notifications"]')).not.toBeNull()
+  })
+
+  it('SSH Keys & Notebooks lives under Development, with one SSH entry in the sidebar', async () => {
     await render('/dashboard/app/developer')
     const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
-    expect(crumbs).toEqual(['Developer & Support', 'SSH Keys & Notebooks'])
+    expect(crumbs).toEqual(['Development', 'SSH Keys & Notebooks'])
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/developer"]')?.getAttribute('aria-current')).toBe('page')
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/playground"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/ssh-keys"]')).toBeNull()

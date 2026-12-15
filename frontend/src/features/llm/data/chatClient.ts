@@ -212,7 +212,7 @@ export async function sendChat(
     '/chat/completions',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Inferxe-Surface': 'llm-playground' },
       body: JSON.stringify({ model, messages: trimHistory(messages), max_tokens: CHAT_MAX_TOKENS, stream: true, route }),
       signal,
     },

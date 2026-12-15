@@ -149,12 +149,12 @@ export default function PlaygroundPage() {
         <Notice tone="warning" icon={<Info size={17} />}>
           <strong>Demo mode: responses are simulated.</strong> The server has no model provider key, so it returns a canned reply
           instead of calling a model. Requests still use your API key and are recorded in your{' '}
-          <Link to={sectionHref(getSection('usage'))}>usage</Link>.
+          <Link to={`${sectionHref(getSection('overview'))}#usage-analytics`}>usage</Link>.
         </Notice>
       ) : (
         <Notice icon={<Info size={17} />}>
           <strong>This runs on the live inference service.</strong> Requests use your API key and are recorded in your{' '}
-          <Link to={sectionHref(getSection('usage'))}>usage</Link>. The model is chosen by the server — it cannot be selected here.
+          <Link to={`${sectionHref(getSection('overview'))}#usage-analytics`}>usage</Link>. The model is chosen by the server — it cannot be selected here.
         </Notice>
       )}
 
