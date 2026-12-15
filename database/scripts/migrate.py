@@ -144,6 +144,11 @@ PENDING = {
         "select coalesce((select pg_get_functiondef(f::oid) like '%NOT IN (''failed'', ''reversed'')%' "
         "from to_regprocedure('public.wallet_transactions_refund_link()') f where f is not null), false)",
         ["033_financial_integrity_hardening.sql"], "Anjana"),
+    "037_llm_reservation_source_and_subpaisa_carry.sql": (
+        "select to_regclass('public.wallet_subpaisa_balances') is not null "
+        "and to_regclass('public.wallet_subpaisa_entries') is not null "
+        "and to_regprocedure('public.wallet_settle_llm_usage(text,uuid,text,numeric,text)') is not null",
+        ["025_wallet_reservations.sql", "032_wallet_hold_protection.sql"], "Phase 2 Stage 1"),
 }
 NEEDED_BY = {
     "009_deployment_provider_instances.sql": "GPU provider deployment lifecycle (deployment events and provider instance tracking)",
@@ -190,6 +195,8 @@ NEEDED_BY = {
                                                   "(wallet_expire_reservations), so they stop reducing available balance",
     "036_refund_link_counts_only_effective_credits.sql": "failed refund attempts recorded against a debit (the refund route's "
                                                          "failure record) without using up its refundable amount (033 counted them)",
+    "037_llm_reservation_source_and_subpaisa_carry.sql": "Phase 2 LLM reservation settlement source ('llm_inference') and "
+                                                         "persistent sub-paisa carry (wallet_settle_llm_usage)",
 }
 
 

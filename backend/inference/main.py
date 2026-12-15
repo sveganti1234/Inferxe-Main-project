@@ -48,6 +48,7 @@ from inference.chat_gateway import set_stats_repository
 from inference.supabase_telemetry import get_telemetry_repository
 from providers.llm_router import set_catalog_loader
 from gpu_health.routes import router as gpu_health_router
+from llm_health.routes import router as llm_health_router
 from inference.notebook_proxy import router as notebook_proxy_router
 from inference.admin_auth import require_admin_session
 from inference.volume_auth import VolumeAPIError
@@ -196,6 +197,8 @@ app.add_middleware(
 app.include_router(router)
 # Mount GPU Health Check Engine endpoints
 app.include_router(gpu_health_router, dependencies=[Depends(require_admin_session)])  # admin/superadmin only: checks run on the host GPU and write fleet history
+# Mount LLM Health Check Engine endpoints
+app.include_router(llm_health_router, dependencies=[Depends(require_admin_session)])
 # Mount the notebook proxy (/nb/<notebook id>/... -> the notebook's JupyterLab)
 app.include_router(notebook_proxy_router)
 # Mount Persistent Volume Sync file endpoints (/api/v1/storage/volumes/{id}/files|uploads|downloads)

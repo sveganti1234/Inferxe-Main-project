@@ -49,17 +49,23 @@ from inference.supabase_config import (
 
 logger = logging.getLogger("inferxe.supabase_telemetry")
 
-# Exact columns verified against the live Supabase `inference_requests` PostgREST schema.
+# Exact columns verified against the live Supabase `inference_requests` schema (migration 033).
 INFERENCE_REQUEST_COLUMNS = (
     "id,user_id,organization_id,api_key_id,deployment_id,"
     "model_name,provider_name,input_tokens,output_tokens,"
-    "latency_ms,status,error_message,cost,created_at"
+    "latency_ms,status,error_message,cost,created_at,"
+    "requested_model,request_group_id,attempt_no,route,"
+    "input_cost,output_cost,currency,usd_inr_rate,"
+    "client_request_id,reservation_id,wallet_transaction_id"
 )
 
-# Must equal the inference_requests status CHECK (pending, success, failed); a timeout is recorded as failed.
+# Must equal the inference_requests status CHECK (pending, success, failed, interrupted, not_started); a timeout is recorded as failed.
 # interrupted / not_started need migration 030 (status check widened); they are written only by wallet billing.
 VALID_TELEMETRY_STATUSES = frozenset({"pending", "success", "failed", "interrupted", "not_started"})
 INT32_MAX = 2_147_483_647
+INT16_MAX = 32_767
+_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 TRUSTED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 TRUSTED_TELEMETRY_RESOURCES = frozenset({"inference_requests", "routing_decisions", "llm_model_endpoints"})
@@ -176,23 +182,83 @@ def _coerce_non_negative_int(
     return value
 
 
-def _coerce_non_negative_cost(value: Any) -> float:
+def _coerce_non_negative_cost(value: Any, *, field_name: str = "cost") -> float:
     if value is None:
         return 0.0
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
-        raise SupabaseTelemetryValidationError("cost must be a non-negative finite number.")
+        raise SupabaseTelemetryValidationError(f"{field_name} must be a non-negative finite number.")
     if isinstance(value, str) and not value.strip():
         return 0.0
     if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
-        raise SupabaseTelemetryValidationError("cost must be a finite number.")
+        raise SupabaseTelemetryValidationError(f"{field_name} must be a finite number.")
     try:
         dec = Decimal(str(value).strip()) if isinstance(value, str) else Decimal(str(value))
     except (InvalidOperation, ValueError) as dec_err:
-        raise SupabaseTelemetryValidationError("cost must be a valid numeric value.") from dec_err
+        raise SupabaseTelemetryValidationError(f"{field_name} must be a valid numeric value.") from dec_err
     if not dec.is_finite() or dec < Decimal("0"):
-        raise SupabaseTelemetryValidationError("cost cannot be negative or non-finite.")
+        raise SupabaseTelemetryValidationError(f"{field_name} cannot be negative or non-finite.")
     rounded = dec.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
     return float(rounded)
+
+
+def _coerce_optional_non_negative_cost(value: Any, *, field_name: str) -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    return _coerce_non_negative_cost(value, field_name=field_name)
+
+
+def _coerce_optional_currency(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise SupabaseTelemetryValidationError("currency must be a 3-letter ISO currency code.")
+    clean = value.strip().upper()
+    if not clean:
+        return None
+    if not _CURRENCY_RE.fullmatch(clean):
+        raise SupabaseTelemetryValidationError("currency must be a 3-letter uppercase ISO currency code.")
+    return clean
+
+
+def _coerce_optional_positive_rate(value: Any, *, field_name: str = "usd_inr_rate") -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal, str)):
+        raise SupabaseTelemetryValidationError(f"{field_name} must be a positive finite number.")
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        raise SupabaseTelemetryValidationError(f"{field_name} must be a finite number.")
+    try:
+        dec = Decimal(str(value).strip()) if isinstance(value, str) else Decimal(str(value))
+    except (InvalidOperation, ValueError) as dec_err:
+        raise SupabaseTelemetryValidationError(f"{field_name} must be a valid numeric value.") from dec_err
+    if not dec.is_finite() or dec <= Decimal("0"):
+        raise SupabaseTelemetryValidationError(f"{field_name} must be greater than zero.")
+    return float(dec.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP))
+
+
+def _coerce_optional_bounded_text(
+    value: Any,
+    *,
+    field_name: str,
+    max_len: int,
+    forbid_control: bool = False,
+) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise SupabaseTelemetryValidationError(f"{field_name} must be a string.")
+    if forbid_control and _CONTROL_CHAR_RE.search(value):
+        raise SupabaseTelemetryValidationError(f"{field_name} contains invalid control characters.")
+    clean = value.strip()
+    if not clean:
+        return None
+    if len(clean) > max_len:
+        raise SupabaseTelemetryValidationError(f"{field_name} exceeds maximum length of {max_len}.")
+    return clean
 
 
 def calculate_inference_cost(
@@ -256,10 +322,7 @@ def _validated_detail(
             raise SupabaseTelemetryValidationError("currency must be a three-letter ISO code.")
         detail["currency"] = currency
     if usd_inr_rate is not None:
-        if isinstance(usd_inr_rate, bool) or not isinstance(usd_inr_rate, (int, float, Decimal)) \
-                or not math.isfinite(float(usd_inr_rate)) or float(usd_inr_rate) <= 0:
-            raise SupabaseTelemetryValidationError("usd_inr_rate must be a positive finite number.")
-        detail["usd_inr_rate"] = round(float(usd_inr_rate), 6)
+        detail["usd_inr_rate"] = _coerce_optional_positive_rate(usd_inr_rate)
     return detail
 
 
@@ -304,7 +367,7 @@ def _default_pooled_transport(
 
 @dataclass
 class SupabaseInferenceTelemetryRecord:
-    """Normalized domain representation of a Supabase `inference_requests` row."""
+    """Normalized domain representation of a Supabase `inference_requests` row (migration 033)."""
 
     id: uuid.UUID
     user_id: str
@@ -320,6 +383,17 @@ class SupabaseInferenceTelemetryRecord:
     error_message: Optional[str] = None
     cost: float = 0.0
     created_at: Optional[datetime] = None
+    requested_model: Optional[str] = None
+    request_group_id: Optional[uuid.UUID] = None
+    attempt_no: Optional[int] = None
+    route: Optional[str] = None
+    input_cost: Optional[float] = None
+    output_cost: Optional[float] = None
+    currency: Optional[str] = None
+    usd_inr_rate: Optional[float] = None
+    client_request_id: Optional[str] = None
+    reservation_id: Optional[uuid.UUID] = None
+    wallet_transaction_id: Optional[uuid.UUID] = None
 
     def __post_init__(self) -> None:
         self.status = normalize_telemetry_status(self.status)
@@ -348,7 +422,7 @@ class SupabaseInferenceTelemetryRecord:
                 "Received malformed inference telemetry record from Supabase."
             )
 
-        for str_field in ("model_name", "provider_name", "error_message", "status"):
+        for str_field in ("model_name", "provider_name", "error_message", "status", "requested_model", "route", "currency", "client_request_id"):
             val = row.get(str_field)
             if val is not None and not isinstance(val, str):
                 raise SupabaseTelemetryServiceUnavailableError(
@@ -360,6 +434,9 @@ class SupabaseInferenceTelemetryRecord:
             org_uuid = _parse_optional_uuid(row.get("organization_id"))
             key_uuid = _parse_optional_uuid(row.get("api_key_id"))
             deployment_uuid = _parse_optional_uuid(row.get("deployment_id"))
+            group_uuid = _parse_optional_uuid(row.get("request_group_id"))
+            res_uuid = _parse_optional_uuid(row.get("reservation_id"))
+            tx_uuid = _parse_optional_uuid(row.get("wallet_transaction_id"))
             created_at = parse_supabase_timestamp(row.get("created_at"))
             in_tokens = _coerce_non_negative_int(row.get("input_tokens", 0), field_name="input_tokens")
             out_tokens = _coerce_non_negative_int(row.get("output_tokens", 0), field_name="output_tokens")
@@ -369,7 +446,17 @@ class SupabaseInferenceTelemetryRecord:
                 allow_none=True,
                 max_value=INT32_MAX,
             )
+            attempt_val = _coerce_non_negative_int(
+                row.get("attempt_no"),
+                field_name="attempt_no",
+                allow_none=True,
+                max_value=INT16_MAX,
+            )
             parsed_cost = _coerce_non_negative_cost(row.get("cost", 0.0))
+            parsed_in_cost = _coerce_optional_non_negative_cost(row.get("input_cost"), field_name="input_cost")
+            parsed_out_cost = _coerce_optional_non_negative_cost(row.get("output_cost"), field_name="output_cost")
+            parsed_rate = _coerce_optional_positive_rate(row.get("usd_inr_rate"))
+            parsed_currency = _coerce_optional_currency(row.get("currency"))
         except (ValueError, TypeError, SupabaseTelemetryValidationError) as parse_err:
             logger.warning(
                 "Malformed inference telemetry record received from Supabase (%s).",
@@ -397,6 +484,17 @@ class SupabaseInferenceTelemetryRecord:
             error_message=sanitized_err,
             cost=parsed_cost,
             created_at=created_at,
+            requested_model=(row.get("requested_model") or "").strip() or None,
+            request_group_id=group_uuid,
+            attempt_no=attempt_val,
+            route=(row.get("route") or "").strip() or None,
+            input_cost=parsed_in_cost,
+            output_cost=parsed_out_cost,
+            currency=parsed_currency,
+            usd_inr_rate=parsed_rate,
+            client_request_id=(row.get("client_request_id") or "").strip() or None,
+            reservation_id=res_uuid,
+            wallet_transaction_id=tx_uuid,
         )
 
 
@@ -598,12 +696,37 @@ class SupabaseTelemetryRepository:
                     raise SupabaseTelemetryValidationError(
                         "Referenced deployment record does not exist in Supabase."
                     )
+                if "inference_requests_reservation_id_fkey" in fk_context or "wallet_reservations" in fk_context:
+                    raise SupabaseTelemetryValidationError(
+                        "Referenced wallet reservation does not exist in Supabase."
+                    )
+                if "inference_requests_wallet_transaction_id_fkey" in fk_context or "wallet_transactions" in fk_context:
+                    raise SupabaseTelemetryValidationError(
+                        "Referenced wallet transaction does not exist in Supabase."
+                    )
                 raise SupabaseTelemetryValidationError(
                     "Telemetry record references a missing prerequisite record."
                 )
             if pg_code == "PGRST204":
                 raise SupabaseTelemetrySchemaError("Telemetry table is missing a column (a migration is not applied).")
+            if pg_code == "IXR04":
+                raise SupabaseTelemetryConflictError(
+                    "Telemetry reservation or wallet transaction link is immutable once set."
+                )
+            if pg_code in ("IXR01", "IXR02", "IXR03"):
+                raise SupabaseTelemetryValidationError(
+                    "Telemetry billing link failed ownership or settlement validation."
+                )
             if pg_code == "23505" or status_code == 409:
+                conflict_ctx = f"{safe_msg} {safe_details}".lower()
+                if "client_request" in conflict_ctx:
+                    raise SupabaseTelemetryConflictError(
+                        "Inference telemetry record already exists for this client request ID and attempt."
+                    )
+                if "wallet_transaction" in conflict_ctx:
+                    raise SupabaseTelemetryConflictError(
+                        "Wallet transaction is already linked to another inference telemetry record."
+                    )
                 raise SupabaseTelemetryConflictError(
                     "Inference telemetry record already exists for this request ID."
                 )
@@ -655,7 +778,7 @@ class SupabaseTelemetryRepository:
         input_cost: Optional[Union[int, float, Decimal, str]] = None,
         output_cost: Optional[Union[int, float, Decimal, str]] = None,
         currency: Optional[str] = None,
-        usd_inr_rate: Optional[Union[int, float, Decimal]] = None,
+        usd_inr_rate: Optional[Union[int, float, Decimal, str]] = None,
         client_request_id: Optional[str] = None,
         reservation_id: Optional[Union[str, uuid.UUID]] = None,
         wallet_transaction_id: Optional[Union[str, uuid.UUID]] = None,
@@ -690,11 +813,23 @@ class SupabaseTelemetryRepository:
             allow_none=True,
             max_value=INT32_MAX,
         )
+        validated_attempt_no = _coerce_non_negative_int(
+            attempt_no,
+            field_name="attempt_no",
+            allow_none=True,
+            max_value=INT16_MAX,
+        )
+        if validated_attempt_no is not None and validated_attempt_no < 1:
+            raise SupabaseTelemetryValidationError("attempt_no must be >= 1.")
+
         validated_cost = calculate_inference_cost(
             model_name=clean_model,
             input_tokens=validated_input_tokens if validated_input_tokens is not None else 0,
             output_tokens=validated_output_tokens if validated_output_tokens is not None else 0,
             explicit_cost=cost,
+        )
+        clean_client_req_id = _coerce_optional_bounded_text(
+            client_request_id, field_name="client_request_id", max_len=128, forbid_control=True
         )
 
         try:
@@ -706,12 +841,17 @@ class SupabaseTelemetryRepository:
             key_uuid = _parse_optional_uuid(api_key_id)
             org_uuid = _parse_optional_uuid(organization_id)
             dep_uuid = _parse_optional_uuid(deployment_id)
-            reservation_uuid = _parse_optional_uuid(reservation_id)
-            wallet_tx_uuid = _parse_optional_uuid(wallet_transaction_id)
+            res_uuid = _parse_optional_uuid(reservation_id)
+            tx_uuid = _parse_optional_uuid(wallet_transaction_id)
         except (ValueError, TypeError) as uuid_err:
             raise SupabaseTelemetryValidationError(
                 "Invalid UUID parameter in telemetry payload."
             ) from uuid_err
+
+        if clean_status == "not_started" and tx_uuid is not None:
+            raise SupabaseTelemetryValidationError(
+                "not_started telemetry records cannot reference a wallet_transaction_id."
+            )
 
         clean_error: Optional[str] = None
         if error_message is not None:
@@ -745,15 +885,12 @@ class SupabaseTelemetryRepository:
         if clean_error is not None:
             payload["error_message"] = clean_error
         # Wallet billing links (migration 030). Never dropped silently: a debit must stay linked to its request.
-        if client_request_id is not None:
-            if (not isinstance(client_request_id, str) or not 1 <= len(client_request_id) <= 128
-                    or any(ord(c) < 32 or ord(c) == 127 for c in client_request_id)):
-                raise SupabaseTelemetryValidationError("client_request_id must be 1-128 printable characters.")
-            payload["client_request_id"] = client_request_id
-        if reservation_uuid is not None:
-            payload["reservation_id"] = str(reservation_uuid)
-        if wallet_tx_uuid is not None:
-            payload["wallet_transaction_id"] = str(wallet_tx_uuid)
+        if clean_client_req_id is not None:
+            payload["client_request_id"] = clean_client_req_id
+        if res_uuid is not None:
+            payload["reservation_id"] = str(res_uuid)
+        if tx_uuid is not None:
+            payload["wallet_transaction_id"] = str(tx_uuid)
 
         detail = _validated_detail(
             requested_model=requested_model, request_group_id=request_group_id, attempt_no=attempt_no, route=route,
@@ -792,6 +929,196 @@ class SupabaseTelemetryRepository:
                 "Recorded inference telemetry ownership or request ID mismatch."
             )
         return record
+
+    def get_by_client_request(
+        self,
+        *,
+        user_id: str,
+        client_request_id: str,
+        attempt_no: int = 1,
+    ) -> Optional[SupabaseInferenceTelemetryRecord]:
+        """Look up an existing inference telemetry row by tenant-scoped client_request_id and attempt."""
+        clean_user_id = user_id.strip() if isinstance(user_id, str) else ""
+        if not clean_user_id:
+            raise SupabaseTelemetryValidationError("Authenticated user identity is required.")
+        clean_client_id = _coerce_optional_bounded_text(
+            client_request_id, field_name="client_request_id", max_len=128, forbid_control=True
+        )
+        if not clean_client_id:
+            raise SupabaseTelemetryValidationError("client_request_id is required.")
+        validated_attempt = _coerce_non_negative_int(attempt_no, field_name="attempt_no", max_value=INT16_MAX)
+        if validated_attempt is None or validated_attempt < 1:
+            raise SupabaseTelemetryValidationError("attempt_no must be >= 1.")
+
+        data = self._request_json(
+            "GET",
+            "inference_requests",
+            query_params={
+                "select": INFERENCE_REQUEST_COLUMNS,
+                "user_id": f"eq.{clean_user_id}",
+                "client_request_id": f"eq.{clean_client_id}",
+                "attempt_no": f"eq.{validated_attempt}",
+                "limit": "1",
+            },
+        )
+        if not isinstance(data, list):
+            raise SupabaseTelemetryServiceUnavailableError("Unexpected response querying inference telemetry.")
+        if not data:
+            return None
+        record = SupabaseInferenceTelemetryRecord.from_row(data[0])
+        if record.user_id != clean_user_id:
+            raise SupabaseTelemetryServiceUnavailableError("Telemetry record ownership mismatch.")
+        return record
+
+    def update_inference_request(
+        self,
+        *,
+        request_id: Union[str, uuid.UUID],
+        user_id: str,
+        status: Optional[str] = None,
+        model_name: Optional[str] = None,
+        provider_name: Optional[str] = None,
+        input_tokens: Optional[int] = None,
+        output_tokens: Optional[int] = None,
+        latency_ms: Optional[int] = None,
+        error_message: Optional[str] = None,
+        cost: Optional[Union[int, float, Decimal, str]] = None,
+        input_cost: Optional[Union[int, float, Decimal, str]] = None,
+        output_cost: Optional[Union[int, float, Decimal, str]] = None,
+        currency: Optional[str] = None,
+        usd_inr_rate: Optional[Union[int, float, Decimal, str]] = None,
+        wallet_transaction_id: Optional[Union[str, uuid.UUID]] = None,
+    ) -> SupabaseInferenceTelemetryRecord:
+        """
+        Idempotently update an existing `inference_requests` row via PostgREST PATCH
+        (e.g., pending -> success/failed/interrupted) while protecting immutable billing links.
+        """
+        clean_user_id = user_id.strip() if isinstance(user_id, str) else ""
+        if not clean_user_id:
+            raise SupabaseTelemetryValidationError("Authenticated user identity is required for telemetry update.")
+        try:
+            record_uuid = request_id if isinstance(request_id, uuid.UUID) else uuid.UUID(str(request_id).strip())
+            tx_uuid = _parse_optional_uuid(wallet_transaction_id)
+        except (ValueError, TypeError) as uuid_err:
+            raise SupabaseTelemetryValidationError("Invalid UUID parameter in telemetry update.") from uuid_err
+
+        patch_payload: Dict[str, Any] = {}
+        clean_status: Optional[str] = None
+        if status is not None:
+            clean_status = status.strip().lower() if isinstance(status, str) else ""
+            if clean_status not in VALID_TELEMETRY_STATUSES:
+                raise SupabaseTelemetryValidationError(
+                    f"Unsupported telemetry status '{sanitize_diagnostic_text(status, max_len=32)}'."
+                )
+            patch_payload["status"] = clean_status
+
+        if model_name is not None:
+            clean_model = sanitize_diagnostic_text(model_name, max_len=255)
+            if not clean_model:
+                raise SupabaseTelemetryValidationError("Model name cannot be blank.")
+            patch_payload["model_name"] = clean_model
+
+        if provider_name is not None:
+            clean_provider = sanitize_diagnostic_text(provider_name, max_len=128)
+            if not clean_provider:
+                raise SupabaseTelemetryValidationError("Provider name cannot be blank.")
+            patch_payload["provider_name"] = clean_provider
+
+        if input_tokens is not None:
+            patch_payload["input_tokens"] = _coerce_non_negative_int(input_tokens, field_name="input_tokens")
+        if output_tokens is not None:
+            patch_payload["output_tokens"] = _coerce_non_negative_int(output_tokens, field_name="output_tokens")
+        if latency_ms is not None:
+            patch_payload["latency_ms"] = _coerce_non_negative_int(
+                latency_ms, field_name="latency_ms", allow_none=False, max_value=INT32_MAX
+            )
+        if error_message is not None:
+            if not isinstance(error_message, str):
+                raise SupabaseTelemetryValidationError("error_message must be a string.")
+            patch_payload["error_message"] = sanitize_diagnostic_text(error_message, max_len=500) or None
+        if cost is not None:
+            patch_payload["cost"] = _coerce_non_negative_cost(cost)
+        if input_cost is not None:
+            patch_payload["input_cost"] = _coerce_optional_non_negative_cost(input_cost, field_name="input_cost")
+        if output_cost is not None:
+            patch_payload["output_cost"] = _coerce_optional_non_negative_cost(output_cost, field_name="output_cost")
+        if currency is not None:
+            patch_payload["currency"] = _coerce_optional_currency(currency)
+        if usd_inr_rate is not None:
+            patch_payload["usd_inr_rate"] = _coerce_optional_positive_rate(usd_inr_rate)
+
+        if clean_status == "not_started" and tx_uuid is not None:
+            raise SupabaseTelemetryValidationError(
+                "not_started telemetry records cannot reference a wallet_transaction_id."
+            )
+
+        existing_rows = self._request_json(
+            "GET",
+            "inference_requests",
+            query_params={
+                "select": INFERENCE_REQUEST_COLUMNS,
+                "id": f"eq.{record_uuid}",
+                "user_id": f"eq.{clean_user_id}",
+                "limit": "1",
+            },
+        )
+        if not isinstance(existing_rows, list) or not existing_rows:
+            raise SupabaseTelemetryValidationError("Inference telemetry record not found for update.")
+        existing = SupabaseInferenceTelemetryRecord.from_row(existing_rows[0])
+
+        effective_status = clean_status or existing.status
+        effective_tx = tx_uuid if tx_uuid is not None else existing.wallet_transaction_id
+        if effective_status == "not_started" and effective_tx is not None:
+            raise SupabaseTelemetryValidationError(
+                "not_started telemetry records cannot reference a wallet_transaction_id."
+            )
+
+        if tx_uuid is not None:
+            if existing.wallet_transaction_id is not None:
+                if existing.wallet_transaction_id != tx_uuid:
+                    raise SupabaseTelemetryConflictError(
+                        "Inference telemetry record is already linked to a different wallet transaction."
+                    )
+                # Identical replay: omit wallet_transaction_id from PATCH payload so trigger IXR04 never sees an overwrite.
+            else:
+                patch_payload["wallet_transaction_id"] = str(tx_uuid)
+
+        if not patch_payload:
+            return existing
+
+        # Already finalized: never downgrade/overwrite terminal state, though a missing billing link
+        # can still be attached once when status matches or is omitted.
+        if existing.status != "pending":
+            if (
+                existing.wallet_transaction_id is None
+                and tx_uuid is not None
+                and (clean_status is None or clean_status == existing.status)
+            ):
+                pass
+            else:
+                return existing
+
+        data = self._request_json(
+            "PATCH",
+            "inference_requests",
+            query_params={
+                "id": f"eq.{record_uuid}",
+                "user_id": f"eq.{clean_user_id}",
+                "select": INFERENCE_REQUEST_COLUMNS,
+            },
+            payload=patch_payload,
+            prefer="return=representation",
+        )
+        if not isinstance(data, list) or len(data) != 1:
+            raise SupabaseTelemetryServiceUnavailableError(
+                "Unexpected response updating inference telemetry."
+            )
+        updated = SupabaseInferenceTelemetryRecord.from_row(data[0])
+        if updated.user_id != clean_user_id or updated.id != record_uuid:
+            raise SupabaseTelemetryServiceUnavailableError(
+                "Updated inference telemetry ownership or request ID mismatch."
+            )
+        return updated
 
     def list_user_inference_requests(
         self,

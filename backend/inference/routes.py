@@ -23,6 +23,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from inference import chat_gateway
+from inference.wallet_billing import (
+    get_pending_unbilled_inr,
+    validate_client_request_id,
+)
 
 from inference.database import check_database_connection, engine
 from inference.supabase_config import SupabaseConfigurationError, get_supabase_settings
@@ -216,6 +220,13 @@ def _is_playground_caller(api_key: Any, http_request: Request) -> bool:
     return surface in ("", "llm-playground")
 
 
+def _extract_header_client_request_id(http_request: Request) -> Optional[str]:
+    return (
+        http_request.headers.get("Idempotency-Key")
+        or http_request.headers.get("X-Client-Request-Id")
+    )
+
+
 async def _acquire_inference_slot_for_caller(
     http_request: Request,
     *,
@@ -340,7 +351,7 @@ async def run_inference(
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
     """
-    Execute prompt inference using NVIDIA Nemotron.
+    Execute prompt inference using NVIDIA Nemotron or configured multi-provider models.
     Requires Bearer token authentication with a valid Inferxe customer API key.
 
     Concurrency is limited by INFERENCE_MAX_CONCURRENCY (default 8).
@@ -351,6 +362,14 @@ async def run_inference(
     user_id = str(getattr(api_key, "user_id", "") or "").strip()
     is_playground = _is_playground_caller(api_key, http_request)
     bill = _new_bill(api_key, http_request)
+    client_request_id = (
+        None
+        if bill is not None
+        else validate_client_request_id(
+            body_id=request.client_request_id,
+            header_id=_extract_header_client_request_id(http_request),
+        )
+    )
     semaphore = await _acquire_inference_slot_for_caller(
         http_request,
         user_id=user_id,
@@ -365,7 +384,7 @@ async def run_inference(
             api_key=api_key,
             telemetry_repo=telemetry_repo,
             is_playground=is_playground,
-            **({"bill": bill} if bill is not None else {}),
+            **({"bill": bill} if bill is not None else {"client_request_id": client_request_id}),
         )
     except wallet_billing.BillingError as err:
         raise HTTPException(status_code=err.status_code, detail=err.message)
@@ -485,6 +504,14 @@ async def chat_completions(
     is_playground = _is_playground_caller(api_key, http_request)
     request_id = str(uuid.uuid4())
     bill = _new_bill(api_key, http_request)
+    client_request_id = (
+        None
+        if bill is not None
+        else validate_client_request_id(
+            body_id=request.client_request_id,
+            header_id=_extract_header_client_request_id(http_request),
+        )
+    )
     messages = [m.model_dump() for m in request.messages]
     record = _telemetry_recorder(
         api_key,
@@ -494,13 +521,23 @@ async def chat_completions(
         bill=bill,
     )
     kwargs = dict(
-        model=requested_model, messages=[m.model_dump() for m in request.messages],
-        max_tokens=request.output_tokens(), temperature=request.temperature, route=request.route,
+        model=requested_model,
+        messages=messages,
+        max_tokens=request.output_tokens(),
+        temperature=request.temperature,
+        route=request.route,
         record=record,
     )
     reserve = _reserver(bill, messages, request.output_tokens(), record, requested_model)
     if reserve is not None:
         kwargs["reserve"] = reserve
+    else:
+        kwargs.update(
+            user_id=user_id,
+            client_request_id=client_request_id,
+            telemetry_repo=telemetry_repo,
+            api_key=api_key,
+        )
     semaphore = await _acquire_inference_slot_for_caller(
         http_request,
         user_id=user_id,
@@ -1971,7 +2008,12 @@ def usage_summary(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Usage database is unavailable.")
     except SupabaseTelemetryError:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Upstream usage database rejected the request.")
-    return {"success": True, **summarize_usage(records)}
+    return {
+        "success": True,
+        "currency": "INR",
+        "unbilled_inr": get_pending_unbilled_inr(api_key.user_id),
+        **summarize_usage(records),
+    }
 
 
 

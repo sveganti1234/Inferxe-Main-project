@@ -89,7 +89,9 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             # Final completion task 2026-12-12 (Anjana): API key hash format; reservation expiry schedule (pg_cron).
             "034_api_key_hash_format.sql", "035_wallet_reservation_expiry_schedule.sql",
             # 036: found by the live HTTP validation (failed refund records were refused by 033's trigger).
-            "036_refund_link_counts_only_effective_credits.sql"]
+            "036_refund_link_counts_only_effective_credits.sql",
+            # 037: Phase 2 Stage 1 LLM reservation source & persistent sub-paisa carry.
+            "037_llm_reservation_source_and_subpaisa_carry.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -240,6 +242,19 @@ def as_role(cur, role, sql):
         return type(e).__name__
 
 
+def as_pgcode(cur, role, sql):
+    """Run sql as a role inside a rolled-back transaction; 'allowed' or SQLSTATE pgcode."""
+    try:
+        cur.execute("BEGIN")
+        cur.execute(f"SET LOCAL ROLE {role}")
+        cur.execute(sql)
+        cur.execute("ROLLBACK")
+        return "allowed"
+    except psycopg2.Error as e:
+        cur.execute("ROLLBACK")
+        return e.pgcode or type(e).__name__
+
+
 def rollback_sql(name, marker):
     """The commented rollback section of a migration file, uncommented (the operator's copy-paste text)."""
     text = (MIGRATIONS / name).read_text(encoding="utf-8")
@@ -281,9 +296,10 @@ def recovery(srv, r):
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("50 public tables (31 baseline + 10 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
-         " llm_model_endpoints, deployment_events + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables)",
-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 50)
+    r.ok("52 public tables (31 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+         " llm_model_endpoints, deployment_events, wallet_subpaisa_balances, wallet_subpaisa_entries"
+         " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables)",
+         one(cur, "select count(*) from pg_tables where schemaname='public'"), 52)
     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "
@@ -296,8 +312,8 @@ def recovery(srv, r):
          one(cur, "select count(*) from pg_constraint c where c.contype='f' and c.connamespace='public'::regnamespace and not exists "
                   "(select 1 from pg_index i where i.indrelid=c.conrelid and cardinality(c.conkey) <= i.indnkeyatts "
                   "and (i.indkey::int2[])[0:cardinality(c.conkey)-1] @> c.conkey)"), 0)
-    r.ok("022-029: every numeric column of a public table has a validated check that refuses NaN "
-         "(19 + 3 from 023 + 5 from 025 + 3 from 027 + 2 from 029; still 19 named *_not_nan)",
+    r.ok("022-037: every numeric column of a public table has a validated check that refuses NaN "
+         "(19 + 3 from 023 + 5 from 025 + 3 from 027 + 2 from 029 + 5 from 037; still 19 named *_not_nan)",
          (one(cur, "select count(*) from information_schema.columns c join information_schema.tables t using (table_schema, table_name) "
                    "where c.table_schema='public' and t.table_type='BASE TABLE' and c.data_type='numeric'"),
           one(cur, "select count(*) from information_schema.columns c join information_schema.tables t using (table_schema, table_name) "
@@ -306,7 +322,7 @@ def recovery(srv, r):
                    "where k.contype = 'c' and k.convalidated and k.conrelid = format('public.%I', c.table_name)::regclass "
                    "and a.attname = c.column_name and pg_get_constraintdef(k.oid) like '%NaN%')"),
           one(cur, "select count(*) from pg_constraint where connamespace='public'::regnamespace and conname like '%\\_not\\_nan'")),
-         (32, 32, 19))
+         (37, 37, 19))
     cur.execute("select column_name from information_schema.columns where table_name='inference_requests' and column_name in "
                 "('requested_model','request_group_id','attempt_no','route','input_cost','output_cost','currency','usd_inr_rate')")
     r.ok("023: the 8 inference_requests columns", len(cur.fetchall()), 8)
@@ -583,8 +599,8 @@ def migrate_tool(srv, r):
 
     rc, out = run("status")
     # 035 reads applied on a server without pg_cron (this local cluster): there is nothing to schedule here.
-    r.ok("status: all 31 pending migrations (both chains, 005, 019-027, 029-034, 036) reported NOT applied; 035 reads "
-         "applied without pg_cron", (rc, out.count("NOT applied"), "applied      035" in out), (0, 31, True))
+    r.ok("status: all 32 pending migrations (both chains, 005, 019-027, 029-034, 036-037) reported NOT applied; 035 reads "
+         "applied without pg_cron", (rc, out.count("NOT applied"), "applied      035" in out), (0, 32, True))
     rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
     r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
          (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
@@ -617,7 +633,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "023_inference_billing_detail_and_wallet_integrity.sql", "--confirm", "023_inference_billing_detail_and_wallet_integrity.sql")
     r.ok("apply 023 refused while 022 is missing", (rc != 0, "needs 022_fk_indexes_and_numeric_nan_guards.sql" in out), (True, True))
     rc, out = run("status")
-    r.ok("status after: 9 applied (035 and 009; without pg_cron), 24 pending", (out.count("NOT applied"), out.count("  applied ")), (24, 9))
+    r.ok("status after: 9 applied (035 and 009; without pg_cron), 25 pending", (out.count("NOT applied"), out.count("  applied ")), (25, 9))
     r.ok("status shows 019's low-traffic warning", "apply at low traffic" in out, True)
     r.ok("status never writes: no new objects from a status run",
          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
@@ -643,7 +659,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "022_fk_indexes_and_numeric_nan_guards.sql", "--confirm", "022_fk_indexes_and_numeric_nan_guards.sql")
     r.ok("apply 022 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 022: 11 applied, 22 pending", (out.count("NOT applied"), out.count("  applied ")), (22, 11))
+    r.ok("status after 022: 11 applied, 23 pending", (out.count("NOT applied"), out.count("  applied ")), (23, 11))
     name = "023_inference_billing_detail_and_wallet_integrity.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 023: applied and verified", (rc, "applied and verified" in out), (0, True))
@@ -679,8 +695,8 @@ def migrate_tool(srv, r):
          ("ok", "23514", "23514", "23514", "23514"))
     cur.execute("rollback")
     rc, out = run("status")
-    r.ok("status after 023: 12 applied, 21 pending; 022 still reads applied (023 names do not match its marker)",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (21, 12, True))
+    r.ok("status after 023: 12 applied, 22 pending; 022 still reads applied (023 names do not match its marker)",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (22, 12, True))
     name = "025_wallet_reservations.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 025 refused while 024 is missing", (rc != 0, "needs 024_wallet_balance_floor_and_append_only_ledger.sql" in out), (True, True))
@@ -702,8 +718,16 @@ def migrate_tool(srv, r):
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 036 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 036: 23 applied, 10 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (10, 23, True, True))
+    r.ok("status after 036: 23 applied, 11 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (11, 23, True, True))
+    name = "037_llm_reservation_source_and_subpaisa_carry.sql"
+    rc, out = run("apply", name, "--confirm", name)
+    r.ok("apply 037: applied and verified", (rc, "applied and verified" in out), (0, True))
+    rc, out = run("apply", name, "--confirm", name)
+    r.ok("apply 037 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
+    rc, out = run("status")
+    r.ok("status after 037: 24 applied, 10 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (10, 24, True, True))
     env.pop("MIGRATION_DATABASE_URL")
     rc, out = run("status")
     r.ok("without MIGRATION_DATABASE_URL the tool stops (it never reads .env)", (rc != 0, "MIGRATION_DATABASE_URL" in out), (True, True))
@@ -1253,6 +1277,279 @@ def billing_024_029(srv, r):
           one(cur, migrate.PENDING["023_inference_billing_detail_and_wallet_integrity.sql"][0])), (True, True))
     conn.close()
 
+def wallet_reservations_037(srv, r):
+    """Test canonical 025-036 + Phase 2 037 on an isolated temporary Postgres database."""
+    import threading
+    db = DB_PREFIX + "res037"
+    conn = srv.fresh_db(db)
+    cur = conn.cursor()
+    print("### 1i. Migration 037: reservations, precision, guards, concurrency & persistent sub-paisa")
+    for m in APPLIED + PROPOSED:
+        if m == "SEED":
+            cur.execute(SEED_ADMIN)
+            continue
+        rc, err = srv.psql_file(db, MIGRATIONS / m)
+        assert rc == 0, (m, err)
+
+    # Setup isolated test users & funded wallets
+    cur.execute("""
+      INSERT INTO public.profiles (user_id, email, full_name) VALUES
+        ('u-res-a', 'resa@example.test', 'Res A'),
+        ('u-res-b', 'resb@example.test', 'Res B');
+      INSERT INTO public.wallets (user_id, balance, currency, updated_at) VALUES
+        ('u-res-a', 10.00, 'INR', '2026-12-15T00:00:00Z'),
+        ('u-res-b', 1.00, 'INR', '2026-12-15T00:00:00Z');
+    """)
+
+    # 1. Whole-paise & parameter validation on wallet_reserve / wallet_settle
+    r.ok("032: sub-paisa reserve rejected (22023)",
+         as_role(cur, "service_role", "SELECT * FROM public.wallet_reserve('u-res-a', 'ref-sub', 0.001)"),
+         "InvalidParameterValue")
+    r.ok("032: zero reserve rejected (22023)",
+         as_role(cur, "service_role", "SELECT * FROM public.wallet_reserve('u-res-a', 'ref-zero', 0)"),
+         "InvalidParameterValue")
+
+    # 2. Direct mutation by service_role/anon/authenticated blocked (RLS + grants)
+    r.ok("031: service_role cannot INSERT into wallet_reservations directly",
+         as_role(cur, "service_role",
+                 "INSERT INTO public.wallet_reservations (user_id, reference, kind, amount, expires_at) "
+                 "VALUES ('u-res-a', 'hack', 'llm_inference', 1.00, now() + interval '5 min')"),
+         "InsufficientPrivilege")
+    r.ok("036: service_role cannot UPDATE wallet_subpaisa_balances directly",
+         as_role(cur, "service_role", "INSERT INTO public.wallet_subpaisa_balances (user_id, pending_inr) VALUES ('u-res-a', 0.005)"),
+         "InsufficientPrivilege")
+    r.ok("031: anon cannot execute wallet_reserve",
+         as_role(cur, "anon", "SELECT * FROM public.wallet_reserve('u-res-a', 'ref-anon', 1.00)"),
+         "InsufficientPrivilege")
+
+    # 3. Zero-cost settlement releases hold cleanly
+    cur.execute("SELECT reservation_id, available_after, created FROM public.wallet_reserve('u-res-a', 'ref-zero-settle', 2.50)")
+    res_z, avail_z, created_z = cur.fetchone()
+    r.ok("032: reserved 2.50 leaves 7.50 available", (float(avail_z), created_z), (7.50, True))
+    cur.execute("SELECT * FROM public.wallet_reserve('u-res-a', 'ref-zero-settle', 2.50)")
+    replay_z = cur.fetchone()
+    r.ok("032: duplicate wallet_reserve returns existing reservation (created=false)", (replay_z[0], replay_z[5]), (res_z, False))
+    r.ok("032: mismatched replay terms rejected (IXW05)",
+         as_pgcode(cur, "service_role", "SELECT * FROM public.wallet_reserve('u-res-a', 'ref-zero-settle', 3.00)"),
+         "IXW05")
+
+    cur.execute("SELECT status, settled_amount, released_amount, transaction_id FROM public.wallet_settle('u-res-a', %s, 0.00, 'zero tokens')", (res_z,))
+    r.ok("032: zero-cost wallet_settle releases hold cleanly", cur.fetchone(), ("released", None, 2.50, None))
+    r.ok("032: zero-cost release restores available balance to 10.00",
+         float(one(cur, "SELECT public.wallet_available_balance('u-res-a')")), 10.00)
+
+    # 4. Concurrent reservations race: balance=10.00, 4 threads each try to reserve 4.00 -> exactly 2 succeed
+    res_ids, res_errs = [], []
+    rlock = threading.Lock()
+
+    def try_reserve(idx):
+        c = psycopg2.connect(srv.url(db).replace("postgresql+psycopg2://", "postgresql://"), options="-c role=service_role")
+        c.autocommit = True
+        try:
+            k = c.cursor()
+            k.execute("SELECT reservation_id FROM public.wallet_reserve('u-res-a', %s, 4.00)", (f"conc-{idx}",))
+            with rlock:
+                res_ids.append(k.fetchone()[0])
+        except psycopg2.Error as e:
+            with rlock:
+                res_errs.append(e.pgcode or type(e).__name__)
+        finally:
+            c.close()
+
+    threads = [threading.Thread(target=try_reserve, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    r.ok("032: 4 concurrent 4.00 reserves against 10.00 allow exactly 2 and reject 2 with IXW01",
+         (len(res_ids), sorted(res_errs)), (2, ["IXW01", "IXW01"]))
+    r.ok("032: available balance after two 4.00 holds is 2.00",
+         float(one(cur, "SELECT public.wallet_available_balance('u-res-a')")), 2.00)
+
+    # 5. Deferred trigger wallets_protect_holds blocks direct balance drop below active holds (IXW06)
+    try:
+        cur.execute("BEGIN")
+        cur.execute("UPDATE public.wallets SET balance = 5.00 WHERE user_id = 'u-res-a'")
+        cur.execute("COMMIT")
+        r.ok("031: wallets_protect_holds blocks balance < 8.00 held", "committed", "IXW06")
+    except psycopg2.Error as e:
+        cur.execute("ROLLBACK")
+        r.ok("031: wallets_protect_holds blocks balance < 8.00 held", e.pgcode, "IXW06")
+
+    # 6. Settlement cannot consume funds held for the OTHER active reservation (IXW01)
+    # Balance=10.00, hold1=4.00, hold2=4.00 (other_holds=4.00). Settling hold1 for 7.00 leaves 3.00 < 4.00 -> IXW01!
+    try:
+        cur.execute("SELECT * FROM public.wallet_settle('u-res-a', %s, 7.00, 'exceeds unheld')", (res_ids[0],))
+        r.ok("032: settle cannot consume funds held for other requests", "allowed", "IXW01")
+    except psycopg2.Error as e:
+        r.ok("032: settle cannot consume funds held for other requests", e.pgcode, "IXW01")
+
+    # Clean up the two concurrent reservations (settle one for 1.50, release the other)
+    cur.execute("SELECT status, settled_amount, released_amount, transaction_id, balance_after "
+                "FROM public.wallet_settle('u-res-a', %s, 1.50, 'LLM inference · groq')", (res_ids[0],))
+    st_row = cur.fetchone()
+    r.ok("036: wallet_settle settles 1.50, releases 2.50, leaves 8.50 balance",
+         (st_row[0], float(st_row[1]), float(st_row[2]), float(st_row[4])), ("settled", 1.50, 2.50, 8.50))
+    cur.execute("SELECT transaction_type, source, transaction_reference FROM public.wallet_transactions WHERE id = %s", (st_row[3],))
+    r.ok("036: wallet_settle records usage_charge, source='llm_inference', and reservation ref",
+         cur.fetchone(), ("usage_charge", "llm_inference", f"reservation:{res_ids[0]}:settle"))
+
+    # inference_requests linkage & trigger rules (033)
+    cur.execute("""
+      INSERT INTO public.inference_requests (user_id, model_name, provider_name, status, cost, reservation_id, wallet_transaction_id, client_request_id)
+      VALUES ('u-res-a', 'groq/openai/gpt-oss-20b', 'groq', 'success', 1.50, %s, %s, 'cid-link-1')
+      RETURNING id;
+    """, (res_ids[0], st_row[3]))
+    inf_id = cur.fetchone()[0]
+    r.ok("033: inference_requests row links reservation_id and wallet_transaction_id", inf_id is not None, True)
+    r.ok("033: inference_requests_billing_links blocks reassigning wallet_transaction_id (IXR04)",
+         as_pgcode(cur, "service_role", f"UPDATE public.inference_requests SET wallet_transaction_id = NULL WHERE id = '{inf_id}'"),
+         "IXR04")
+
+    # Release the second concurrent reservation + test idempotent release
+    cur.execute("SELECT status, released_amount FROM public.wallet_release('u-res-a', %s, 'cancelled')", (res_ids[1],))
+    r.ok("032: wallet_release releases held 4.00", cur.fetchone(), ("released", 4.00))
+    cur.execute("SELECT status, released_amount FROM public.wallet_release('u-res-a', %s, 'retry')", (res_ids[1],))
+    r.ok("032: duplicate wallet_release is idempotent", cur.fetchone(), ("released", 4.00))
+
+    # 7. Expired reservation handling (verify guard first, then backdate in isolated test DB)
+    cur.execute("SELECT reservation_id FROM public.wallet_reserve('u-res-a', 'ref-exp', 2.00)")
+    exp_id = cur.fetchone()[0]
+    r.ok("031: wallet_reservations_guard blocks changing expires_at directly (IXL01)",
+         as_pgcode(cur, "postgres", f"UPDATE public.wallet_reservations SET expires_at = created_at + interval '1 second' WHERE id = '{exp_id}'"),
+         "IXL01")
+    cur.execute("ALTER TABLE public.wallet_reservations DISABLE TRIGGER wallet_reservations_guard")
+    cur.execute(
+        "UPDATE public.wallet_reservations SET created_at = now() - interval '10 minutes', expires_at = now() - interval '5 minutes' WHERE id = %s",
+        (exp_id,),
+    )
+    cur.execute("ALTER TABLE public.wallet_reservations ENABLE TRIGGER wallet_reservations_guard")
+    r.ok("032: wallet_expire_reservations expires stale held reservation",
+         one(cur, "SELECT public.wallet_expire_reservations(50)"), 1)
+    try:
+        cur.execute("SELECT * FROM public.wallet_settle('u-res-a', %s, 0.50, 'late')", (exp_id,))
+        r.ok("032: settling an expired reservation fails with IXW04", "allowed", "IXW04")
+    except psycopg2.Error as e:
+        r.ok("032: settling an expired reservation fails with IXW04", e.pgcode, "IXW04")
+    r.ok("032: expired hold freed available balance back to 8.50",
+         float(one(cur, "SELECT public.wallet_available_balance('u-res-a')")), 8.50)
+
+    # 8. Persistent sub-paisa accounting (036): 0.004 + 0.004 + 0.004 = 0.012 -> settles 0.01, retains 0.002
+    sub_res = []
+    for i in range(3):
+        cur.execute("SELECT reservation_id FROM public.wallet_reserve('u-res-b', %s, 0.01)", (f"sub-{i}",))
+        sub_res.append(cur.fetchone()[0])
+
+    cur.execute("SELECT status, settled_amount, released_amount, pending_after, transaction_id, idempotent_replay "
+                "FROM public.wallet_settle_llm_usage('u-res-b', %s, 'req-sub-1', 0.00400000, 'LLM · sub 1')", (sub_res[0],))
+    s1 = cur.fetchone()
+    r.ok("036: sub-paisa #1 (0.004) releases hold & persists 0.004 pending",
+         (s1[0], float(s1[1]), float(s1[2]), float(s1[3]), s1[4], s1[5]),
+         ("released", 0.00, 0.01, 0.004, None, False))
+
+    cur.execute("SELECT status, settled_amount, pending_after, transaction_id, idempotent_replay "
+                "FROM public.wallet_settle_llm_usage('u-res-b', %s, 'req-sub-2', 0.00400000, 'LLM · sub 2')", (sub_res[1],))
+    s2 = cur.fetchone()
+    r.ok("036: sub-paisa #2 (0.004) releases hold & persists 0.008 pending",
+         (s2[0], float(s2[1]), float(s2[2]), s2[3], s2[4]),
+         ("released", 0.00, 0.008, None, False))
+
+    cur.execute("SELECT status, settled_amount, released_amount, pending_after, transaction_id, balance_after, idempotent_replay "
+                "FROM public.wallet_settle_llm_usage('u-res-b', %s, 'req-sub-3', 0.00400000, 'LLM · sub 3')", (sub_res[2],))
+    s3 = cur.fetchone()
+    r.ok("036: sub-paisa #3 (0.004 -> 0.012) settles 0.01, retains 0.002, balance=0.99",
+         (s3[0], float(s3[1]), float(s3[2]), float(s3[3]), s3[4] is not None, float(s3[5]), s3[6]),
+         ("settled", 0.01, 0.00, 0.002, True, 0.99, False))
+
+    # Idempotent replay (e.g. retry after commit / restart) returns exact prior result without accumulating again
+    cur.execute("SELECT status, settled_amount, pending_after, transaction_id, balance_after, idempotent_replay "
+                "FROM public.wallet_settle_llm_usage('u-res-b', %s, 'req-sub-3', 0.00400000, 'LLM · sub 3')", (sub_res[2],))
+    s3_dup = cur.fetchone()
+    r.ok("036: retry after commit returns idempotent_replay=true with unchanged pending/balance",
+         (s3_dup[0], float(s3_dup[1]), float(s3_dup[2]), s3_dup[3], float(s3_dup[4]), s3_dup[5]),
+         ("settled", 0.01, 0.002, s3[4], 0.99, True))
+
+    # Mismatched request_key terms rejected (IXW05)
+    try:
+        cur.execute("SELECT * FROM public.wallet_settle_llm_usage('u-res-b', %s, 'req-sub-3', 0.00500000, 'tamper')", (sub_res[2],))
+        r.ok("036: mismatched cost replay rejected with IXW05", "allowed", "IXW05")
+    except psycopg2.Error as e:
+        r.ok("036: mismatched cost replay rejected with IXW05", e.pgcode, "IXW05")
+
+    # Append-only guard on wallet_subpaisa_entries
+    r.ok("036: wallet_subpaisa_entries rejects DELETE (IXL01)",
+         as_pgcode(cur, "postgres", "DELETE FROM public.wallet_subpaisa_entries WHERE user_id = 'u-res-b'"),
+         "IXL01")
+
+    # Pending overflow behavior: reserve 0.01 while pending=0.002, actual=0.025 -> total=0.027 -> settles 0.02 (> 0.01 reserve) cleanly if unheld balance exists,
+    # and rejects cleanly with IXW01 (rolling back pending_inr!) when remaining balance is held by another reservation!
+    cur.execute("SELECT reservation_id FROM public.wallet_reserve('u-res-b', 'sub-over-ok', 0.01)")
+    over_ok = cur.fetchone()[0]
+    cur.execute("SELECT settled_amount, pending_after, balance_after FROM public.wallet_settle_llm_usage('u-res-b', %s, 'req-over-ok', 0.02500000, 'over-ok')", (over_ok,))
+    ok_res = cur.fetchone()
+    r.ok("036: accumulated > reserve settles full 0.02 when unheld funds cover it",
+         (float(ok_res[0]), float(ok_res[1]), float(ok_res[2])), (0.02, 0.007, 0.97))
+
+    # Now hold almost all remaining balance (0.96 held on hold_big), leaving 0.01 held on over_fail (available 0.00). Settling over_fail for 0.02 must raise IXW01 and leave pending_inr=0.007 untouched!
+    cur.execute("SELECT reservation_id FROM public.wallet_reserve('u-res-b', 'hold-big', 0.96)")
+    cur.execute("SELECT reservation_id FROM public.wallet_reserve('u-res-b', 'sub-over-fail', 0.01)")
+    over_fail = cur.fetchone()[0]
+    try:
+        cur.execute("SELECT * FROM public.wallet_settle_llm_usage('u-res-b', %s, 'req-over-fail', 0.02000000, 'over-fail')", (over_fail,))
+        r.ok("036: overflow beyond unheld balance raises IXW01 and preserves other holds", "allowed", "IXW01")
+    except psycopg2.Error as e:
+        r.ok("036: overflow beyond unheld balance raises IXW01 and preserves other holds", e.pgcode, "IXW01")
+    r.ok("036: rolled-back settlement leaves pending_inr unchanged at 0.007",
+         float(one(cur, "SELECT pending_inr FROM public.wallet_subpaisa_balances WHERE user_id = 'u-res-b'")), 0.007)
+
+    # Concurrent sub-paisa accumulation across 4 connections (5 requests x 0.004 each = 0.08 -> 0.08 + 0.007 = 0.087)
+    cur.execute("UPDATE public.wallets SET balance = 5.00 WHERE user_id = 'u-res-b'")
+    conc_res_ids = []
+    for t_i in range(4):
+        for j in range(5):
+            cur.execute("SELECT reservation_id FROM public.wallet_reserve('u-res-b', %s, 0.01)", (f"csub-{t_i}-{j}",))
+            conc_res_ids.append((f"csub-{t_i}-{j}", cur.fetchone()[0]))
+
+    conc_errors = []
+
+    def settle_worker(slice_items):
+        c = psycopg2.connect(srv.url(db).replace("postgresql+psycopg2://", "postgresql://"), options="-c role=service_role")
+        c.autocommit = True
+        try:
+            k = c.cursor()
+            for rkey, rid in slice_items:
+                k.execute("SELECT * FROM public.wallet_settle_llm_usage('u-res-b', %s, %s, 0.00400000, 'conc')", (rid, rkey))
+        except psycopg2.Error as e:
+            with rlock:
+                conc_errors.append(e.pgcode or type(e).__name__)
+        finally:
+            c.close()
+
+    cthreads = [threading.Thread(target=settle_worker, args=(conc_res_ids[i * 5:(i + 1) * 5],)) for i in range(4)]
+    for t in cthreads:
+        t.start()
+    for t in cthreads:
+        t.join()
+    r.ok("036: 4 concurrent workers x 5 sub-paisa settlements hit zero errors", conc_errors, [])
+    # Prior balance was 5.00; 20 * 0.004 = 0.080 + 0.007 prior pending = 0.087 -> settled 0.08 -> balance=4.92, pending=0.007
+    r.ok("036: concurrent settlement produces exact balance 4.92 and pending 0.007",
+         (float(one(cur, "SELECT balance FROM public.wallets WHERE user_id = 'u-res-b'")),
+          float(one(cur, "SELECT pending_inr FROM public.wallet_subpaisa_balances WHERE user_id = 'u-res-b'"))),
+         (4.92, 0.007))
+
+    # 9. Verify 037 rollback SQL cleanly drops draft objects and 025 restores previous wallet_settle()
+    cur.execute(rollback_sql("037_llm_reservation_source_and_subpaisa_carry.sql", "-- ── D. Rollback"))
+    rc_025, err_025 = srv.psql_file(db, MIGRATIONS / "025_wallet_reservations.sql")
+    r.ok("037: rollback removes draft tables/function and 025 restores wallet_settle",
+         (rc_025, err_025 if rc_025 else "",
+          one(cur, "SELECT to_regclass('public.wallet_subpaisa_balances') IS NULL "
+                   "AND to_regclass('public.wallet_subpaisa_entries') IS NULL "
+                   "AND to_regprocedure('public.wallet_settle_llm_usage(text,uuid,text,numeric,text)') IS NULL")),
+         (0, "", True))
+
+    conn.close()
+
+
 
 # ── 2. migration 014 on a production-shaped table ────────────────────────────────────────────────────────────────────
 
@@ -1487,6 +1784,7 @@ def main():
         rate_limit_017(srv, results)
         migrate_tool(srv, results)
         billing_024_029(srv, results)
+        wallet_reservations_037(srv, results)
         gpu_014_production_shaped(srv, results)
         gpu_014_from_010(srv, results)
         baseline_noop(srv, results, workdir)
@@ -1494,7 +1792,7 @@ def main():
         pending_on_production_schema(srv, results, args.production_schema_dump)
     finally:
         if not args.keep:
-            for name in ("recovery", "016", "017", "tool", "billing", "014", "014b", "noop", "prodcopy"):
+            for name in ("recovery", "016", "017", "tool", "billing", "res037", "014", "014b", "noop", "prodcopy"):
                 try:
                     srv.drop_db(DB_PREFIX + name)
                 except psycopg2.Error:
@@ -1507,3 +1805,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
