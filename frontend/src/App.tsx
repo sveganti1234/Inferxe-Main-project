@@ -1,7 +1,6 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
-import { Navigate, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
-import { getSession, getPortalRole } from './lib/authStore'
+import { Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
 import { AuthModal } from './components/auth/AuthModal'
 import { Footer } from './components/layout/Footer'
 import { Navbar } from './components/layout/Navbar'
@@ -68,18 +67,10 @@ import { SuperadminGuard } from './components/auth/SuperadminGuard'
 import { CustomerGuard } from './components/auth/CustomerGuard'
 
 function AdminOnlyGpuHealthRoute() {
-  const session = getSession()
-  if (getPortalRole(session?.user?.role) === 'superadmin') {
-    return <Navigate to="/dashboard/super-admin" replace />
-  }
   return <GpuHealthDashboard />
 }
 
 function AdminOnlyLlmHealthRoute() {
-  const session = getSession()
-  if (getPortalRole(session?.user?.role) === 'superadmin') {
-    return <Navigate to="/dashboard/super-admin" replace />
-  }
   return <LlmHealthDashboard />
 }
 

@@ -471,12 +471,8 @@ export function AdminShell() {
   // 1. Administration Console Items
   const adminAdministrationItems: NavItem[] = [
     { label: 'Admin Console', to: '/dashboard', icon: LayoutDashboard },
-    ...(!isSuperAdmin
-      ? [
-          { label: 'GPU Health Engine', to: '/dashboard/gpu-health', icon: ActivityIcon },
-          { label: 'LLM Health Engine', to: '/dashboard/llm-health', icon: ActivityIcon },
-        ]
-      : []),
+    { label: 'GPU Health Engine', to: '/dashboard/gpu-health', icon: ActivityIcon },
+    { label: 'LLM Health Engine', to: '/dashboard/llm-health', icon: ActivityIcon },
     { label: 'Customer Management', to: '/dashboard/customers', icon: Users },
     { label: 'Users Directory', to: '/dashboard/users', icon: Users },
     { label: 'Sovereign Nodes Map', to: '/dashboard/users/map', icon: Globe },
