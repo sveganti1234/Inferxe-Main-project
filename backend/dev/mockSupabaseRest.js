@@ -119,6 +119,7 @@ const store = {
   gpu_providers: [...DEFAULT_GPU_PROVIDERS],
   gpu_listings: [...DEFAULT_GPU_LISTINGS],
   saved_gpu_listings: [],
+  saved_llm_models: [],
   deployments: [],
   deployment_events: [],
   orders: [
@@ -646,27 +647,30 @@ export function createMockSupabaseMiddleware() {
         return sendRows(res, rows, isSingleObject)
       }
       if (req.method === 'POST') {
-        const body = extractItemBody(await readJson(req))
+        const raw = await readJson(req)
+        const items = Array.isArray(raw) ? raw : [extractItemBody(raw)]
         const now = new Date().toISOString()
-        const row = {
-          id: body.id || crypto.randomUUID(),
-          provider_id: body.provider_id || (store.gpu_providers[0]?.id ?? null),
-          name: body.name || body.gpu_model || 'GPU listing',
-          gpu_model: body.gpu_model || body.name || 'GPU',
-          vram: body.vram || null,
-          architecture: body.architecture || null,
-          bandwidth: body.bandwidth || null,
-          tflops: body.tflops || null,
-          region: body.region || null,
-          quantity: Number.isFinite(Number(body.quantity)) ? Math.max(0, Math.trunc(Number(body.quantity))) : 1,
-          hourly_price: Number.isFinite(Number(body.hourly_price)) ? Number(body.hourly_price) : null,
-          currency: body.currency || 'INR',
-          status: String(body.status || 'available').toLowerCase(),
-          created_at: body.created_at || now,
-          updated_at: body.updated_at || now,
-        }
-        store.gpu_listings.unshift(row)
-        return sendRows(res, [row], isSingleObject, 201)
+        const rows = items
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({
+            id: item.id || crypto.randomUUID(),
+            provider_id: item.provider_id || (store.gpu_providers[0]?.id ?? null),
+            name: item.name || item.gpu_model || 'GPU listing',
+            gpu_model: item.gpu_model || item.name || 'GPU',
+            vram: item.vram || null,
+            architecture: item.architecture || null,
+            bandwidth: item.bandwidth || null,
+            tflops: item.tflops || null,
+            region: item.region || null,
+            quantity: Number.isFinite(Number(item.quantity)) ? Math.max(0, Math.trunc(Number(item.quantity))) : 1,
+            hourly_price: Number.isFinite(Number(item.hourly_price)) ? Number(item.hourly_price) : null,
+            currency: item.currency || 'INR',
+            status: String(item.status || 'available').toLowerCase(),
+            created_at: item.created_at || now,
+            updated_at: item.updated_at || now,
+          }))
+        store.gpu_listings.unshift(...rows)
+        return sendRows(res, rows, isSingleObject, 201)
       }
       if (req.method === 'PATCH') {
         const body = extractItemBody(await readJson(req))
@@ -964,6 +968,36 @@ export function createMockSupabaseMiddleware() {
         // Refuse an unfiltered delete rather than wiping every customer's wishlist.
         if (!searchParams.get('user_id')) return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
         store.saved_gpu_listings = store.saved_gpu_listings.filter((r) => !doomed.has(r))
+        return sendResponse(res, 200, [])
+      }
+    }
+
+    // SAVED LLM MODELS
+    // Mirrors production: UNIQUE (user_id, model_id), with customer-scoped reads and deletes.
+    if (table === 'saved_llm_models') {
+      if (req.method === 'GET') {
+        return sendRows(res, filterByEq(store.saved_llm_models, searchParams), isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const body = extractItemBody(await readJson(req))
+        if (!body.user_id || !body.model_id || !body.model_name || !body.provider) {
+          return sendResponse(res, 400, { code: '23502', message: 'user_id, model_id, model_name, and provider are required' })
+        }
+        let row = store.saved_llm_models.find((item) => item.user_id === body.user_id && item.model_id === body.model_id)
+        if (!row) {
+          row = { ...body, created_at: new Date().toISOString() }
+          store.saved_llm_models.push(row)
+        } else {
+          Object.assign(row, body)
+        }
+        return sendRows(res, [row], isSingleObject, 201)
+      }
+      if (req.method === 'DELETE') {
+        const doomed = new Set(filterByEq(store.saved_llm_models, searchParams))
+        if (!searchParams.get('user_id')) {
+          return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
+        }
+        store.saved_llm_models = store.saved_llm_models.filter((item) => !doomed.has(item))
         return sendResponse(res, 200, [])
       }
     }
