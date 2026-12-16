@@ -27,11 +27,10 @@ export const ADMIN_ROUTE_ORDER: Record<string, number> = {
   '/dashboard/provider/workloads': 14,
   '/dashboard/provider/analytics': 15,
   '/dashboard/provider/earnings': 16,
-  '/dashboard/provider/integrations': 17,
-  '/dashboard/provider/profile': 18,
-  '/dashboard/notifications': 19,
-  '/dashboard/settings': 20,
-  '/dashboard/faq': 21,
+  '/dashboard/provider/profile': 17,
+  '/dashboard/notifications': 18,
+  '/dashboard/settings': 19,
+  '/dashboard/faq': 20,
 }
 
 export function getAdminRouteOrder(pathname: string): number {
