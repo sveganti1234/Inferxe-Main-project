@@ -113,6 +113,19 @@ describe('wallet ledger', () => {
     expect(selectLedger(emptyWorkspace())).toEqual([])
     expect(selectLedgerTotals([])).toEqual([])
   })
+
+  it('supports 8002 type field and legacy signed debit amounts', () => {
+    const entries = selectLedger(emptyWorkspace({
+      wallet_transactions: [
+        tx({ id: 'legacy-debit', transaction_type: null, direction: null, amount: '-75', created_at: at(-DAY_MS) }),
+        { ...tx({ id: 'svc-credit', transaction_type: null, direction: 'credit', amount: '200', created_at: at(0) }), type: 'top_up' } as WalletTransaction,
+      ],
+    }))
+    expect(entries.map((e) => [e.id, e.typeLabel, e.direction])).toEqual([
+      ['svc-credit', 'Wallet credit', 'credit'],
+      ['legacy-debit', 'Transaction', 'debit'],
+    ])
+  })
 })
 
 describe('usage report', () => {

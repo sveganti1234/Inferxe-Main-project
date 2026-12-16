@@ -398,13 +398,21 @@ export function walletTypeLabel(type: string | null | undefined): string {
 export function selectLedger(ws: CustomerWorkspace): LedgerEntry[] {
   return ws.wallet_transactions
     .map((t): LedgerEntry => {
-      const direction = (t.direction ?? '').toLowerCase()
+      const rawDirection = (t.direction ?? '').toLowerCase()
+      const numericAmount = toFiniteNumber(t.amount)
+      const direction: 'credit' | 'debit' | null =
+        rawDirection === 'credit' || rawDirection === 'debit'
+          ? rawDirection
+          : numericAmount !== null && numericAmount < 0
+            ? 'debit'
+            : null
+      const txType = t.transaction_type ?? (t as { type?: string | null }).type
       return {
         id: t.id,
         at: t.created_at ?? '',
-        typeLabel: walletTypeLabel(t.transaction_type),
-        direction: direction === 'credit' || direction === 'debit' ? direction : null,
-        amount: toFiniteNumber(t.amount),
+        typeLabel: walletTypeLabel(txType),
+        direction,
+        amount: numericAmount,
         currency: t.currency?.trim() || null,
         status: t.status,
         description: t.description?.trim() || null,

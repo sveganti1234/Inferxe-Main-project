@@ -15,6 +15,7 @@ import {
 import { Hub } from 'aws-amplify/utils'
 
 import { saveSession, loginAdminBackend, syncCustomerProfile, ensureFreshSession, getPortalRole, getSession } from '../lib/authStore'
+import { cognitoConfigOrNull } from '../lib/cognitoConfig'
 import { LLM_PORTAL_PATH } from '../features/llm/paths'
 import { confirmLlmPortal } from '../features/llm/portalConfirm'
 import { CUSTOMER_HOME_PATH } from '../features/customer/home'
@@ -499,25 +500,25 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
     navigate(`/login?email=${encodeURIComponent(email.trim())}`, { state: { emailVerified: true } })
   }
 
+  const socialSignInEnabled = Boolean(cognitoConfigOrNull(import.meta.env as Record<string, string | undefined>)?.oauth)
+
   const handleSocialLogin = async (provider: 'GitHub' | 'Google') => {
     setError(null)
-    setIsSubmitting(true)
-    const cognitoDomain = import.meta.env.VITE_COGNITO_DOMAIN as string | undefined
-    if (cognitoDomain) {
-      try {
-        await signInWithRedirect({
-          provider: provider === 'GitHub' ? { custom: 'GitHub' } : 'Google',
-        })
-        return
-      } catch (err) {
-        console.warn(`${provider} Cognito sign-in failed:`, err)
-      }
+    if (!socialSignInEnabled) {
+      setError(`${provider} sign-in is not configured for this environment. Please sign in with your email and password.`)
+      return
     }
-
-    // Social sign-in only works through the Cognito hosted domain (federated identity). A direct provider redirect
-    // has no callback that creates an Inferxe session, so it would strand the user on the provider's site.
-    setError(`${provider} sign-in is not available right now. Please sign in with your email and password.`)
-    setIsSubmitting(false)
+    setIsSubmitting(true)
+    try {
+      await signInWithRedirect({
+        provider: provider === 'GitHub' ? { custom: 'GitHub' } : 'Google',
+      })
+    } catch (err) {
+      console.warn(`${provider} Cognito sign-in failed:`, err)
+      // Social sign-in only works through the Cognito hosted domain (federated identity).
+      setError(`${provider} sign-in is not available right now. Please sign in with your email and password.`)
+      setIsSubmitting(false)
+    }
   }
 
   const handleResendResetCode = async () => {
@@ -1318,9 +1319,8 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
               )}
 
               {/* Social sign-in options.
-                  These start Cognito sign-in; provider buttons only work
-                  if GitHub/Google are configured in Cognito. */}
-              {mode === 'login' && !passwordChallengePending && (
+                  Shown only when Cognito Hosted UI (VITE_COGNITO_DOMAIN + redirects) is configured. */}
+              {mode === 'login' && !passwordChallengePending && socialSignInEnabled && (
                 <>
                   <div className="auth-divider">
                     <span>or continue with</span>

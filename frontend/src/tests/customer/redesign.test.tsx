@@ -217,22 +217,24 @@ describe('Shell controls', () => {
     expect(groups).toEqual([
       { label: 'General', items: ['Overview'] },
       { label: 'Compute & AI', items: ['GPU Marketplace', 'Deployments', 'Wishlist', 'Workspace storage'] },
-      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
+      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet'] },
       { label: 'Development', items: ['API Keys', 'SSH Keys & Notebooks'] },
-      { label: 'Settings & Support', items: ['Settings', 'Chatbot & Help'] },
+      { label: 'Settings & Support', items: ['Settings'] },
     ])
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/profile"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/notifications"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/help"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/rewards"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/checkout"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/settings"]')).not.toBeNull()
     expect(document.querySelector('a.cx-iconbtn[href="/dashboard/app/notifications"]')).not.toBeNull()
-    expect([...document.querySelectorAll('.cx-nav__text')].filter((n) => n.textContent === 'Chatbot & Help')).toHaveLength(1)
   })
 
-  it('Chatbot & Help opens under Settings & Support with active highlight and breadcrumbs', async () => {
+  it('Chatbot & Help opens under Settings & Support breadcrumbs while hidden from the sidebar', async () => {
     await render('/dashboard/app/help')
     const crumbs = [...document.querySelectorAll('.cx-crumbs > :not(svg)')].map((n) => n.textContent)
     expect(crumbs).toEqual(['Settings & Support', 'Chatbot & Help'])
-    expect(document.querySelector('.cx-nav a[href="/dashboard/app/help"]')?.getAttribute('aria-current')).toBe('page')
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/help"]')).toBeNull()
   })
 
   it('Settings route shows Settings & Support breadcrumb and active link', async () => {

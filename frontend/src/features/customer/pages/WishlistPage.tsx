@@ -108,7 +108,16 @@ export default function WishlistPage() {
   const handleRemove = (listing: ListingView) => removeById(listing.id, listing.name, Boolean(listing.isSample))
 
   const handleDeploy = (listing: ListingView) => {
-    navigate(`/dashboard/app/deployments?gpu=${encodeURIComponent(listing.gpuModel)}`)
+    if (listing.isSample || listing.deployDisabled) return
+    const params = new URLSearchParams({ gpu: listing.gpuModel })
+    if (listing.offerId) params.set('offer_id', listing.offerId)
+    if (listing.gpuId) params.set('gpu_id', listing.gpuId)
+    if (listing.providerId) params.set('provider', listing.providerId)
+    if (listing.region) params.set('region', listing.region)
+    const vramMatch = (listing.vram ?? '').match(/\d+/)
+    if (vramMatch) params.set('vram_gb', vramMatch[0])
+    if (listing.id) params.set('listing_id', listing.id)
+    navigate(`/dashboard/app/deployments?${params.toString()}`)
   }
 
   const handleShare = async (listing: ListingView) => {

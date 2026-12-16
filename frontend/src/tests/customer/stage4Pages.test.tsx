@@ -310,6 +310,59 @@ describe('Billing & wallet', () => {
       expect([...row.querySelectorAll('td')].map((td) => td.getAttribute('data-label'))).toEqual(['Date', 'Type', 'Description', 'Amount'])
     }
   })
+
+  it('shows added money credits and deducted wallet debits from 8002 transaction history', async () => {
+    let balance = 1000
+    const history: Array<Record<string, unknown>> = [
+      {
+        id: 'tx-deb-1',
+        type: 'usage_charge',
+        direction: 'debit',
+        amount: 120,
+        currency: 'INR',
+        status: 'completed',
+        description: 'GPU Compute Usage',
+        created_at: ago(2 * H),
+      },
+    ]
+    // Even when workspace.wallet_transactions is empty (8002 Postgres owns wallet ledger), Billing & wallet must show history.
+    handlers['GET /api/customer/workspace'] = () => jsonResponse(200, workspaceEnvelope(emptyWorkspace()))
+    handlers['GET /api/wallet/balance'] = () => jsonResponse(200, { balance, currency: 'INR', updated_at: ago(1_000) })
+    handlers['GET /api/wallet/transactions/history'] = () =>
+      jsonResponse(200, { user_id: SESSION.user.id, transactions: [...history], count: history.length, limit: 200, offset: 0 })
+    handlers['POST /api/wallet/transactions'] = (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      balance += body.amount
+      history.unshift({
+        id: 'tx-add-1',
+        type: 'top_up',
+        direction: 'credit',
+        amount: body.amount,
+        currency: 'INR',
+        status: 'completed',
+        description: 'Demo top-up (no payment collected)',
+        created_at: ago(500),
+      })
+      return jsonResponse(200, { status: 'success', transaction_id: 'tx-add-1', amount: body.amount, new_balance: balance })
+    }
+
+    await render('/dashboard/app/billing')
+    let rows = [...document.querySelectorAll('.cx-table tbody tr')].map((r) => r.textContent ?? '')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatch(/Usage charge.*GPU Compute Usage.*−₹120\.00/)
+
+    await click(byText('button', /^\s*Add money\s*$/))
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!
+    await setValue(input, '300')
+    await click(byText('[role="dialog"] button[type="submit"]', /Add money/))
+    await flush()
+
+    rows = [...document.querySelectorAll('.cx-table tbody tr')].map((r) => r.textContent ?? '')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatch(/Wallet credit.*Demo top-up.*\+₹300\.00/)
+    expect(rows[1]).toMatch(/Usage charge.*GPU Compute Usage.*−₹120\.00/)
+    expect(text()).toContain('₹1,300.00')
+  })
 })
 
 /* ───────────────────────── Usage & analytics ───────────────────────── */

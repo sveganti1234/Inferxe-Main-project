@@ -7,7 +7,7 @@
  *    WALLET_SELF_RECHARGE_ENABLED is on, and labels each one "Demo top-up" in the history.
  */
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, CreditCard, Info, Plus, Receipt, RefreshCw, Wallet } from 'lucide-react'
 import {
   CURRENCIES,
@@ -31,6 +31,7 @@ import {
   fetchPaymentOrders,
   fetchPaytmPaymentConfig,
   fetchWalletBalance,
+  fetchWalletTransactionHistory,
   type PaymentOrderSummary,
   type PaytmPaymentConfigStatus,
 } from '../data/serviceClients'
@@ -50,6 +51,7 @@ import { getSection, sectionHref } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
 import { Field, Segmented, Select, TextInput } from '../ui/controls'
 import { Dialog } from '../ui/Dialog'
+import { RewardsSection } from '../ui/RewardsSection'
 import { Button, ButtonLink, Card, CardHeader, DataTable, Notice, PageHeader, Stat, StatusPill, type Column } from '../ui/primitives'
 import { EmptyState, ErrorState, LoadingBlock, Skeleton } from '../ui/states'
 
@@ -103,14 +105,24 @@ export default function BillingPage() {
   usePageMeta(section.label, section.description)
   const { state, workspace, refresh } = useCustomerWorkspace()
   const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
+  const txHistory = useAsyncResource(fetchWalletTransactionHistory, { cacheKey: 'wallet-transactions' })
+  const refreshWallet = wallet.refresh
+  const refreshTxHistory = txHistory.refresh
   const [filter, setFilter] = useState<Filter>('all')
   const [visible, setVisible] = useState(PAGE_SIZE)
 
   const [displayCurrency, setDisplayCurrency] = usePreferredCurrency()
 
   // "Add money" dialog; ?add=money (the overview's Add money link) opens it on arrival.
+  const { hash } = useLocation()
   const [params, setParams] = useSearchParams()
   const [addOpen, setAddOpen] = useState(() => params.get('add') === 'money')
+
+  useEffect(() => {
+    if (hash === '#rewards-discounts') {
+      document.getElementById('rewards-discounts')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [hash])
   const [topUpCurrency, setTopUpCurrency] = useState<CurrencyCode>(() => displayCurrency)
   const [amountText, setAmountText] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
@@ -158,7 +170,8 @@ export default function BillingPage() {
           setPaytmError(null)
           setActivePaytmOrderId(null)
           refresh()
-          wallet.refresh()
+          refreshWallet()
+          refreshTxHistory()
         } else if (updated.status === 'failed') {
           setPaytmError(updated.result_message || `Payment ${updated.order_id} failed. No funds were added.`)
           setPaytmNotice(null)
@@ -170,7 +183,7 @@ export default function BillingPage() {
         setPaytmError(err instanceof CustomerApiError ? err.message : 'Could not check payment status.')
       }
     },
-    [refresh, wallet],
+    [refresh, refreshWallet, refreshTxHistory],
   )
 
   const startPaytmCheckout = async (amount: number) => {
@@ -278,6 +291,7 @@ export default function BillingPage() {
       announceNotificationsChanged()
       refresh()
       wallet.refresh()
+      txHistory.refresh()
     } catch (err) {
       setAddError(err instanceof CustomerApiError ? err.message : 'The money could not be added. Please try again.')
     } finally {
@@ -285,7 +299,21 @@ export default function BillingPage() {
     }
   }
 
-  const entries = useMemo(() => (workspace ? selectLedger(workspace) : []), [workspace])
+  const hasLedgerSource = Boolean(workspace) || txHistory.state.status === 'ready'
+  const mergedTransactions = useMemo(() => {
+    const byId = new Map<string, NonNullable<typeof workspace>['wallet_transactions'][number]>()
+    for (const row of workspace?.wallet_transactions ?? []) {
+      if (row?.id) byId.set(row.id, row)
+    }
+    for (const row of txHistory.state.data ?? []) {
+      if (row?.id) byId.set(row.id, row)
+    }
+    return [...byId.values()]
+  }, [workspace?.wallet_transactions, txHistory.state.data])
+  const entries = useMemo(
+    () => (hasLedgerSource ? selectLedger({ wallet_transactions: mergedTransactions } as NonNullable<typeof workspace>) : []),
+    [hasLedgerSource, mergedTransactions],
+  )
   const totals = useMemo(() => selectLedgerTotals(entries), [entries])
   const primary = totals[0] ?? null
   const otherCurrencies = totals.length > 1 ? totals.slice(1).map((t) => t.currency).join(', ') : null
@@ -298,6 +326,7 @@ export default function BillingPage() {
   const refreshAll = () => {
     refresh()
     wallet.refresh()
+    txHistory.refresh()
     void loadGatewayState()
   }
 
@@ -351,10 +380,10 @@ export default function BillingPage() {
   ]
 
   const historyBody = () => {
-    if (state.status === 'error' && !workspace) {
-      return <ErrorState error={state.error} onRetry={refresh} onSignIn={() => void signOutToLogin()} what="your transaction history" />
+    if (state.status === 'error' && !workspace && txHistory.state.status !== 'ready') {
+      return <ErrorState error={state.error} onRetry={refreshAll} onSignIn={() => void signOutToLogin()} what="your transaction history" />
     }
-    if (!workspace) {
+    if (!hasLedgerSource) {
       return <div className="cx-card__pad"><LoadingBlock lines={5} label="Loading transactions" /></div>
     }
     return (
@@ -462,7 +491,7 @@ export default function BillingPage() {
         </Card>
         <Card as="div">
           <div role="listitem">
-            {!workspace ? (
+            {!hasLedgerSource ? (
               <Skeleton height={64} />
             ) : (
               <Stat
@@ -475,7 +504,7 @@ export default function BillingPage() {
         </Card>
         <Card as="div">
           <div role="listitem">
-            {!workspace ? (
+            {!hasLedgerSource ? (
               <Skeleton height={64} />
             ) : (
               <Stat
@@ -488,7 +517,7 @@ export default function BillingPage() {
         </Card>
         <Card as="div">
           <div role="listitem">
-            {!workspace ? (
+            {!hasLedgerSource ? (
               <Skeleton height={64} />
             ) : (
               <Stat
@@ -659,6 +688,8 @@ export default function BillingPage() {
           </div>
         </form>
       </Dialog>
+
+      <RewardsSection id="rewards-discounts" />
 
       <section className="cx-section" aria-labelledby="cx-pricing-title">
         <Card>

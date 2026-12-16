@@ -5,12 +5,11 @@ import { LinkButton } from '../../../components/ui/Button'
 import { usePageMeta } from '../../../lib/hooks'
 import { fetchWalletBalance } from '../../customer/data/serviceClients'
 import type { WalletBalance } from '../../customer/data/types'
-import { CONSOLE_BASE } from '../../customer/navigation'
+import { fetchDetailedUsage, formatPrice, type DetailedUsageSummary } from '../data/chatClient'
 import { LLM_PATHS } from '../paths'
 
-/** The wallet is shared with the customer console, which owns top-ups. */
-const ADD_CREDITS_PATH = `${CONSOLE_BASE}/billing`
-const NOT_TRACKED = 'Shown once LLM usage tracking is live.'
+const ADD_CREDITS_PATH = `${LLM_PATHS.billing}?add=money`
+const NO_USAGE_YET = 'No usage recorded yet.'
 
 export function formatInr(amount: number): string {
   return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(amount)
@@ -26,12 +25,16 @@ type Load<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'e
 export default function OverviewPage() {
   usePageMeta('Overview · LLM Portal', 'Your inference activity and account summary.')
   const [wallet, setWallet] = useState<Load<WalletBalance>>({ state: 'loading' })
+  const [usage, setUsage] = useState<Load<DetailedUsageSummary>>({ state: 'loading' })
 
   useEffect(() => {
     const controller = new AbortController()
     fetchWalletBalance(controller.signal)
       .then((value) => setWallet({ state: 'ready', value }))
       .catch(() => !controller.signal.aborted && setWallet({ state: 'error' }))
+    fetchDetailedUsage(controller.signal)
+      .then((value) => setUsage({ state: 'ready', value }))
+      .catch(() => !controller.signal.aborted && setUsage({ state: 'error' }))
     return () => controller.abort()
   }, [])
 
@@ -72,15 +75,30 @@ export default function OverviewPage() {
             <>
               <strong className="ov-stat__value">{formatInr(wallet.value.balance)}</strong>
               {wallet.value.lowBalanceAlertLevel && <span className="tag tag--warn">Low balance</span>}
-              <a className="ov-stat__link" href={ADD_CREDITS_PATH}>
+              <Link className="ov-stat__link" to={ADD_CREDITS_PATH}>
                 Add credits
-              </a>
+              </Link>
             </>
           )}
         </div>
-        <EmptyStat label="Spend this month" />
-        <EmptyStat label="Tokens this month" />
-        <EmptyStat label="Requests this month" />
+        <UsageStat
+          label="Recorded spend"
+          usage={usage}
+          renderValue={(u) => (u.requests > 0 ? formatPrice(u.cost, u.currency) : null)}
+          renderHint={(u) => (u.unbilledInr > 0 ? `${formatPrice(u.unbilledInr, u.currency)} pending` : `${u.successful} successful`)}
+        />
+        <UsageStat
+          label="Tokens used"
+          usage={usage}
+          renderValue={(u) => (u.requests > 0 ? u.tokens.toLocaleString('en-IN') : null)}
+          renderHint={(u) => `${u.inputTokens.toLocaleString('en-IN')} in · ${u.outputTokens.toLocaleString('en-IN')} out`}
+        />
+        <UsageStat
+          label="Requests"
+          usage={usage}
+          renderValue={(u) => (u.requests > 0 ? u.requests.toLocaleString('en-IN') : null)}
+          renderHint={(u) => (u.avgLatencyMs !== null ? `Avg ${u.avgLatencyMs} ms` : `${u.successful} ok · ${u.failed} failed`)}
+        />
       </section>
 
       <section className="glass ov-card llm-page-card" aria-labelledby="ov-chart">
@@ -90,14 +108,29 @@ export default function OverviewPage() {
 
       <div className="ov-split">
         <section className="glass ov-card llm-page-card" aria-labelledby="ov-models">
-          <h2 id="ov-models" className="ov-card__title">Top models</h2>
-          <Empty icon={<ListOrdered aria-hidden />} text="No requests yet. Your most-used models, with tokens, cost and latency, will appear here." />
+          <div className="ov-card__head">
+            <h2 id="ov-models" className="ov-card__title">Top models</h2>
+            <Link to={LLM_PATHS.billing}>Billing →</Link>
+          </div>
+          {usage.state === 'ready' && usage.value.byModel.length > 0 ? (
+            <ul className="ov-model-list">
+              {usage.value.byModel.slice(0, 5).map((m) => (
+                <li key={m.model} className="ov-model-list__row">
+                  <span className="ov-model-list__name">{m.model}</span>
+                  <span className="dim">
+                    {m.requests} reqs · {(m.inputTokens + m.outputTokens).toLocaleString('en-IN')} tok · {formatPrice(m.cost, usage.value.currency)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Empty icon={<ListOrdered aria-hidden />} text="No requests yet. Your most-used models, with tokens, cost and latency, will appear here." />
+          )}
         </section>
 
         <section className="glass ov-card llm-page-card" aria-labelledby="ov-recent">
           <div className="ov-card__head">
             <h2 id="ov-recent" className="ov-card__title">Recent requests</h2>
-            <Link to={LLM_PATHS.usage}>View all →</Link>
           </div>
           <Empty icon={<ScrollText aria-hidden />} text="No requests yet. Each API call will be listed with its model, provider, tokens, cost and status." />
         </section>
@@ -106,12 +139,36 @@ export default function OverviewPage() {
   )
 }
 
-function EmptyStat({ label }: { label: string }) {
+function UsageStat({
+  label,
+  usage,
+  renderValue,
+  renderHint,
+}: {
+  label: string
+  usage: Load<DetailedUsageSummary>
+  renderValue: (u: DetailedUsageSummary) => string | null
+  renderHint: (u: DetailedUsageSummary) => string
+}) {
+  const val = usage.state === 'ready' ? renderValue(usage.value) : null
   return (
     <div className="glass ov-stat">
       <span className="ov-stat__label">{label}</span>
-      <strong className="ov-stat__value">—</strong>
-      <small className="dim">{NOT_TRACKED}</small>
+      {usage.state === 'loading' ? (
+        <strong className="ov-stat__value">
+          <Loader2 className="spin" aria-label={`Loading ${label}`} />
+        </strong>
+      ) : val !== null && usage.state === 'ready' ? (
+        <>
+          <strong className="ov-stat__value">{val}</strong>
+          <small className="dim">{renderHint(usage.value)}</small>
+        </>
+      ) : (
+        <>
+          <strong className="ov-stat__value">—</strong>
+          <small className="dim">{usage.state === 'error' ? 'Usage unavailable right now.' : NO_USAGE_YET}</small>
+        </>
+      )}
     </div>
   )
 }

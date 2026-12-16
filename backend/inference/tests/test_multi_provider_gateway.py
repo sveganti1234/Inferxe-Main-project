@@ -206,6 +206,17 @@ def test_unpriced_model_costs_zero():
                     "input_cost": 0.0, "output_cost": 0.0, "usd_inr_rate": None}  # no USD conversion for an unpriced model
 
 
+def test_price_usage_returns_eight_decimal_breakdown(monkeypatch):
+    monkeypatch.setenv("LLM_USD_INR_RATE", "100")
+    monkeypatch.setenv("LLM_INFERXE_COMMISSION_PCT", "15")
+    bill = price_usage("groq/openai/gpt-oss-20b", 1, 1)
+    assert bill["currency"] == "INR"
+    assert bill["usd_inr_rate"] == 100.0
+    assert bill["input_cost"] > 0
+    assert bill["output_cost"] > 0
+    assert bill["customer_cost"] == round(bill["input_cost"] + bill["output_cost"], 8)
+
+
 def test_free_model_costs_zero():
     assert price_usage("openrouter/nvidia/nemotron-3.5-lightning:free", 10_000, 10_000)["customer_cost"] == 0.0
 
@@ -304,3 +315,193 @@ def test_models_endpoint_lists_all_providers(monkeypatch):
     groq = next(m for m in body["models"] if m["id"] == "groq/openai/gpt-oss-20b")
     assert groq["enabled"] is True and groq["input_inr_per_1m"] > 0
     assert next(m for m in body["models"] if m["id"] == "cerebras/llama3.1-8b")["enabled"] is False
+
+
+# ── Stage 4: InferenceService Reservation, Settlement, Fail-Closed & Leak Prevention ──────────────────────────
+
+
+def test_stage4_service_reserves_pending_settles_and_avoids_double_debit(fake_upstream, monkeypatch):
+    import uuid
+    from inference.supabase_config import SupabaseSettings
+    from inference.supabase_telemetry import SupabaseTelemetryRepository
+    from inference.tests.test_supabase_telemetry import MockSupabaseTelemetryTransport
+
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage4-svc-secret")
+    service = InferenceService()
+    tel_transport = MockSupabaseTelemetryTransport()
+    repo = SupabaseTelemetryRepository(
+        settings=SupabaseSettings(url="https://unit.supabase.co", service_role_key="sb_secret_unit"),
+        transport=tel_transport,
+    )
+    api_key = SimpleNamespace(id=uuid.uuid4(), user_id="u-svc-1", organization_id=None, deployment_id=None)
+
+    res_id = str(uuid.uuid4())
+    wtx_id = str(uuid.uuid4())
+    wallet_calls = []
+
+    def wallet_transport(method, path, payload):
+        wallet_calls.append((method, path, payload))
+        if path.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 100.0, "available_balance": 100.0}
+        if path == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_id, "status": "held", "amount": payload["amount"], "created": True}
+        if path == "/wallet/internal/reservations/settle":
+            return 200, {
+                "reservation_id": res_id,
+                "status": "settled",
+                "transaction_id": wtx_id,
+                "released_amount": 0.01,
+                "balance": 99.99,
+            }
+        raise AssertionError(f"Unexpected wallet call {method} {path}")
+
+    # Spy on legacy accrue_and_settle_llm_cost to guarantee NO double-debit happens
+    legacy_calls = []
+    monkeypatch.setattr("inference.service.accrue_and_settle_llm_cost", lambda **kw: legacy_calls.append(kw))
+
+    resp = service.execute_inference(
+        request=InferenceRequest(prompt="Explain Stage 4.", model="groq/openai/gpt-oss-20b", max_tokens=50),
+        api_key=api_key,
+        telemetry_repo=repo,
+        client_request_id="svc-req-1",
+        wallet_transport=wallet_transport,
+    )
+    assert resp.success is True
+    assert resp.reservation_id == res_id
+    assert resp.wallet_transaction_id == wtx_id
+    assert legacy_calls == []
+    assert [p for _, p, _ in wallet_calls] == [
+        "/wallet/internal/balance/u-svc-1",
+        "/wallet/internal/reservations/reserve",
+        "/wallet/internal/reservations/settle",
+    ]
+    # Verify pending row was created (POST) then finalized (PATCH) to success with billing links
+    methods = [r["method"] for r in tel_transport.requests if r["method"] in ("POST", "PATCH")]
+    assert methods == ["POST", "PATCH"]
+    stored = next(iter(tel_transport.rows.values()))
+    assert stored["status"] == "success"
+    assert stored["reservation_id"] == res_id
+    assert stored["wallet_transaction_id"] == wtx_id
+    assert stored["client_request_id"] == "svc-req-1"
+
+    # Retrying identical client_request_id rejects 409 before reserving or calling provider again
+    fake_upstream["groq"].chat.completions.create.reset_mock()
+    with pytest.raises(HTTPException) as dup_exc:
+        service.execute_inference(
+            request=InferenceRequest(prompt="Explain Stage 4.", model="groq/openai/gpt-oss-20b", max_tokens=50),
+            api_key=api_key,
+            telemetry_repo=repo,
+            client_request_id="svc-req-1",
+            wallet_transport=lambda *a: (_ for _ in ()).throw(AssertionError("should not touch wallet on duplicate")),
+        )
+    assert dup_exc.value.status_code == 409
+    assert not fake_upstream["groq"].chat.completions.create.called
+
+
+def test_stage4_service_releases_reservation_on_provider_failure_and_avoids_early_leaks(fake_upstream, monkeypatch):
+    import uuid
+    from inference.supabase_config import SupabaseSettings
+    from inference.supabase_telemetry import SupabaseTelemetryRepository
+    from inference.tests.test_supabase_telemetry import MockSupabaseTelemetryTransport
+
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage4-svc-secret")
+    service = InferenceService()
+    tel_transport = MockSupabaseTelemetryTransport()
+    repo = SupabaseTelemetryRepository(
+        settings=SupabaseSettings(url="https://unit.supabase.co", service_role_key="sb_secret_unit"),
+        transport=tel_transport,
+    )
+    api_key = SimpleNamespace(id=uuid.uuid4(), user_id="u-svc-fail", organization_id=None, deployment_id=None)
+
+    # 1. Early validation / unsupported model failure -> ZERO wallet calls (no leak)
+    early_calls = []
+    with pytest.raises(HTTPException) as bad_model:
+        service.execute_inference(
+            request=InferenceRequest(prompt="hi", model="groq/does-not-exist"),
+            api_key=api_key,
+            telemetry_repo=repo,
+            wallet_transport=lambda m, p, b: early_calls.append(p) or (200, {}),
+        )
+    assert bad_model.value.status_code == 422
+    assert early_calls == []
+
+    # 2. Provider timeout -> pending telemetry finalized to "failed" + reservation released
+    res_id = str(uuid.uuid4())
+    wallet_calls = []
+
+    def release_transport(method, path, payload):
+        wallet_calls.append((path, payload))
+        if path.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 20.0, "available_balance": 20.0}
+        if path == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_id, "status": "held", "amount": payload["amount"], "created": True}
+        if path == "/wallet/internal/reservations/release":
+            return 200, {"reservation_id": res_id, "status": "released", "released_amount": 0.01}
+        raise AssertionError(f"Unexpected wallet call {method} {path}")
+
+    fake_upstream["groq"].chat.completions.create.side_effect = APITimeoutError(request=_REQ)
+    with pytest.raises(HTTPException) as to_exc:
+        service.execute_inference(
+            request=InferenceRequest(prompt="timeout me", model="groq/openai/gpt-oss-20b"),
+            api_key=api_key,
+            telemetry_repo=repo,
+            wallet_transport=release_transport,
+        )
+    assert to_exc.value.status_code == 504
+    assert [p for p, _ in wallet_calls] == [
+        "/wallet/internal/balance/u-svc-fail",
+        "/wallet/internal/reservations/reserve",
+        "/wallet/internal/reservations/release",
+    ]
+    assert wallet_calls[2][1]["reason"] == "provider_timeout"
+    row = next(iter(tel_transport.rows.values()))
+    assert row["status"] == "failed"
+    assert row["reservation_id"] == res_id
+    assert row["wallet_transaction_id"] is None
+
+
+def test_stage4_service_settle_503_fails_closed_without_releasing_hold(fake_upstream, monkeypatch):
+    import uuid
+    from inference.supabase_config import SupabaseSettings
+    from inference.supabase_telemetry import SupabaseTelemetryRepository
+    from inference.tests.test_supabase_telemetry import MockSupabaseTelemetryTransport
+
+    monkeypatch.setenv("LLM_WALLET_BILLING_ENABLED", "true")
+    monkeypatch.setenv("INFERXE_INTERNAL_SERVICE_SECRET", "stage4-svc-secret")
+    service = InferenceService()
+    tel_transport = MockSupabaseTelemetryTransport()
+    repo = SupabaseTelemetryRepository(
+        settings=SupabaseSettings(url="https://unit.supabase.co", service_role_key="sb_secret_unit"),
+        transport=tel_transport,
+    )
+    api_key = SimpleNamespace(id=uuid.uuid4(), user_id="u-svc-503", organization_id=None, deployment_id=None)
+    res_id = str(uuid.uuid4())
+    seen_paths = []
+
+    def fail_settle_transport(method, path, payload):
+        seen_paths.append(path)
+        if path.startswith("/wallet/internal/balance/"):
+            return 200, {"balance": 20.0, "available_balance": 20.0}
+        if path == "/wallet/internal/reservations/reserve":
+            return 200, {"reservation_id": res_id, "status": "held", "amount": payload["amount"], "created": True}
+        if path == "/wallet/internal/reservations/settle":
+            return 503, {"detail": "migration 036 not deployed"}
+        if path == "/wallet/internal/reservations/release":
+            raise AssertionError("Must NOT release reservation when settlement fails closed!")
+        raise AssertionError(f"Unexpected wallet call {path}")
+
+    with pytest.raises(HTTPException) as exc:
+        service.execute_inference(
+            request=InferenceRequest(prompt="test 503", model="groq/openai/gpt-oss-20b"),
+            api_key=api_key,
+            telemetry_repo=repo,
+            wallet_transport=fail_settle_transport,
+        )
+    assert exc.value.status_code == 503
+    assert "/wallet/internal/reservations/release" not in seen_paths
+    row = next(iter(tel_transport.rows.values()))
+    assert row["status"] == "success"
+    assert row["reservation_id"] == res_id
+    assert row["wallet_transaction_id"] is None

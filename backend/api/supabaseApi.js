@@ -272,6 +272,81 @@ async function fetchNotificationsFromService8002(authHeader, queryString = '') {
   }
 }
 
+async function fetchWalletBalanceFromService8002(authHeader, userId) {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/wallet/balance`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) return null
+    const body = await res.json().catch(() => null)
+    if (!body || typeof body !== 'object' || body.balance === undefined || body.balance === null) return null
+    return {
+      user_id: body.user_id || userId,
+      balance: body.balance,
+      currency: body.currency || 'INR',
+      low_balance_alert_level: body.low_balance_alert_level || 'NORMAL',
+      updated_at: body.updated_at || null,
+    }
+  } catch (err) {
+    console.warn('[customer-api] Wallet balance service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+async function fetchWalletTransactionsFromService8002(authHeader, userId, queryString = 'limit=200&offset=0') {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/wallet/transactions/history${queryString ? `?${queryString}` : ''}`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) {
+      console.warn('[customer-api] Wallet history service fetch returned', res.status)
+      return null
+    }
+    const body = await res.json().catch(() => null)
+    if (!Array.isArray(body?.transactions)) return null
+    return body.transactions.map((t) => ({
+      id: String(t.id),
+      user_id: t.user_id || userId,
+      amount: t.amount,
+      balance_after: t.balance_after ?? null,
+      currency: t.currency || 'INR',
+      status: t.status || 'completed',
+      idempotency_key: null,
+      description: t.description || null,
+      created_at: t.created_at || null,
+      updated_at: t.updated_at || t.created_at || null,
+      transaction_type: t.transaction_type ?? t.type ?? null,
+      direction: t.direction ?? null,
+    }))
+  } catch (err) {
+    console.warn('[customer-api] Wallet history service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+function mergeWalletTransactionRows(primaryRows, secondaryRows) {
+  const byId = new Map()
+  for (const row of secondaryRows || []) {
+    if (row && row.id) byId.set(String(row.id), row)
+  }
+  for (const row of primaryRows || []) {
+    if (row && row.id) byId.set(String(row.id), row)
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const tb = Date.parse(b?.created_at || '') || 0
+    const ta = Date.parse(a?.created_at || '') || 0
+    return tb - ta
+  })
+}
+
 export async function postNotificationToService8002({
   userId,
   title,
@@ -425,15 +500,34 @@ async function getWorkspace(context, { req = null, useInjectedSupabase = false }
     : getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true })
         .catch((err) => (err?.code === 'MOCK_NOTIFICATIONS_DISABLED' ? [] : Promise.reject(err)))
 
+  const supabaseWalletPromise = getRows(supabase, 'wallets', WORKSPACE_SELECTS.wallets, 'user_id', claims.sub)
+    .catch(() => [])
+  const walletPromise = shouldFetchNotificationsFrom8002
+    ? Promise.all([
+        fetchWalletBalanceFromService8002(req.headers.authorization, claims.sub),
+        supabaseWalletPromise,
+      ]).then(([svcWallet, sbRows]) => (svcWallet ? [svcWallet] : sbRows))
+    : supabaseWalletPromise
+
+  const supabaseWalletTxPromise = getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true })
+  const walletTransactionsPromise = shouldFetchNotificationsFrom8002
+    ? Promise.all([
+        fetchWalletTransactionsFromService8002(req.headers.authorization, claims.sub),
+        supabaseWalletTxPromise.catch(() => []),
+      ]).then(([svcTx, sbTx]) => {
+        if (svcTx !== null) return mergeWalletTransactionRows(svcTx, sbTx)
+        return sbTx
+      })
+    : supabaseWalletTxPromise
+
   const queries = [
     getGpuCatalog(supabase).then(([providers]) => providers),
     getGpuCatalog(supabase).then(([, listings]) => listings),
     getRows(supabase, 'saved_gpu_listings', WORKSPACE_SELECTS.saved_gpu_listings, 'user_id', claims.sub),
     getRows(supabase, 'deployments', WORKSPACE_SELECTS.deployments, 'user_id', claims.sub, { newestFirst: true }),
     getRows(supabase, 'orders', WORKSPACE_SELECTS.orders, 'user_id', claims.sub, { newestFirst: true }),
-    getRows(supabase, 'wallets', WORKSPACE_SELECTS.wallets, 'user_id', claims.sub)
-      .catch(() => []),
-    getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true }),
+    walletPromise,
+    walletTransactionsPromise,
     getRows(supabase, 'api_keys', WORKSPACE_SELECTS.api_keys, 'user_id', claims.sub),
     getRows(supabase, 'ssh_public_keys', WORKSPACE_SELECTS.ssh_public_keys, 'user_id', claims.sub),
     notificationsPromise,
@@ -872,6 +966,69 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       return sendJson(res, 200, { ok: true })
     }
 
+    if (path === '/api/customer/llm-wishlist' && req.method === 'GET') {
+      const result = await supabase
+        .from('saved_llm_models')
+        .select('user_id, model_id, model_name, provider, playground_model_id, created_at')
+        .eq('user_id', claims.sub)
+        .order('created_at', { ascending: false })
+      if (result.error) throw result.error
+      return sendJson(res, 200, { ok: true, items: result.data || [] })
+    }
+
+    if (path === '/api/customer/llm-wishlist' && req.method === 'POST') {
+      const body = await readCustomerJsonBody(req)
+      const modelId = typeof body.model_id === 'string' ? body.model_id.trim() : ''
+      const modelName = typeof body.model_name === 'string' ? body.model_name.trim() : ''
+      const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
+      const playgroundModelId = body.playground_model_id == null ? null : body.playground_model_id
+      if (
+        !modelId || modelId.length > 300 ||
+        !modelName || modelName.length > 200 ||
+        !provider || provider.length > 120 ||
+        (playgroundModelId !== null &&
+          (typeof playgroundModelId !== 'string' || !playgroundModelId.trim() || playgroundModelId.length > 300))
+      ) {
+        return sendJson(res, 400, { ok: false, error: 'A valid model ID, name, and provider are required.' })
+      }
+
+      const result = await supabase
+        .from('saved_llm_models')
+        .upsert(
+          {
+            user_id: claims.sub,
+            model_id: modelId,
+            model_name: modelName,
+            provider,
+            playground_model_id: playgroundModelId,
+          },
+          { onConflict: 'user_id,model_id' },
+        )
+        .select('user_id, model_id, model_name, provider, playground_model_id, created_at')
+        .single()
+      if (result.error) throw result.error
+      return sendJson(res, 201, { ok: true, item: result.data })
+    }
+
+    if (path.startsWith('/api/customer/llm-wishlist/') && req.method === 'DELETE') {
+      let modelId
+      try {
+        modelId = decodeURIComponent(path.slice('/api/customer/llm-wishlist/'.length))
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'The model ID is invalid.' })
+      }
+      if (!modelId || modelId.length > 300) {
+        return sendJson(res, 400, { ok: false, error: 'A valid model ID is required.' })
+      }
+      const result = await supabase
+        .from('saved_llm_models')
+        .delete()
+        .eq('user_id', claims.sub)
+        .eq('model_id', modelId)
+      if (result.error) throw result.error
+      return sendJson(res, 200, { ok: true })
+    }
+
     // GPU deployments are launched and managed by the inference service (/api/v1/gpu/deployments), which
     // prices them server-side and calls the provider. Row-level fallback endpoints with notifications:
     if (path === '/api/customer/deployments' && req.method === 'POST') {
@@ -897,6 +1054,21 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
       if (!gpuModel) {
         return sendJson(res, 400, { ok: false, error: 'A GPU selection is required for the deployment.' })
+      }
+
+      const walletRes = await supabase
+        .from('wallets')
+        .select('balance, currency')
+        .eq('user_id', claims.sub)
+        .maybeSingle()
+      if (walletRes.error) {
+        throw walletRes.error
+      }
+      if (!walletRes.data || Number(walletRes.data.balance) <= 0) {
+        return sendJson(res, 402, {
+          ok: false,
+          error: 'Insufficient wallet balance. Please add funds to your wallet before deploying a GPU.',
+        })
       }
 
       const id = crypto.randomUUID()

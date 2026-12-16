@@ -21,9 +21,23 @@ const DEFAULT_GPU_PROVIDERS = []
 
 const DEFAULT_GPU_LISTINGS = []
 
+// Fallback only when ADMIN_PASSWORD is unset; otherwise hashes are derived from that env value on first mock request.
 const DEFAULT_ADMIN_PASSWORD_HASH =
   '$argon2id$v=19$m=65536,t=3,p=1$hWjNOeQDzbHJznKTz8aLtQ$IYQNmf+OSd2Pcu5D0VlKWMfXnSoxLF0FLyTaK3SSZ2I'
 const PRIMARY_SUPERADMIN_ID = 'd9a494cb-1e8d-4bca-8142-19687fa9138b'
+let adminHashesSeededFromEnv = false
+
+async function seedAdminHashesFromEnv() {
+  if (adminHashesSeededFromEnv) return
+  adminHashesSeededFromEnv = true
+  const password = String(process.env.ADMIN_PASSWORD || '').trim()
+  if (!password) return
+  const { hashPassword } = await import('../auth/adminPassword.js')
+  const hash = hashPassword(password)
+  for (const user of store.admin_users.values()) {
+    user.password_hash = hash
+  }
+}
 
 // In-memory data store for local dev
 const store = {
@@ -110,6 +124,7 @@ const store = {
   gpu_providers: [...DEFAULT_GPU_PROVIDERS],
   gpu_listings: [...DEFAULT_GPU_LISTINGS],
   saved_gpu_listings: [],
+  saved_llm_models: [],
   deployments: [],
   deployment_events: [],
   orders: [
@@ -403,6 +418,7 @@ export function createMockSupabaseMiddleware() {
       mockEnabledLogged = true
       console.warn('[mock-supabase] Local Supabase REST mock ENABLED (INFERXE_LOCAL_MOCK_SUPABASE=1); never use outside local development.')
     }
+    await seedAdminHashesFromEnv()
     // Defence in depth: only this machine may reach the mock, even if the flag leaks into a deployment.
     if (!LOOPBACK.has(req.socket?.remoteAddress || '')) return next()
     const parsedUrl = new URL(req.url, 'http://127.0.0.1:5174')
@@ -942,6 +958,36 @@ export function createMockSupabaseMiddleware() {
         // Refuse an unfiltered delete rather than wiping every customer's wishlist.
         if (!searchParams.get('user_id')) return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
         store.saved_gpu_listings = store.saved_gpu_listings.filter((r) => !doomed.has(r))
+        return sendResponse(res, 200, [])
+      }
+    }
+
+    // SAVED LLM MODELS
+    // Mirrors production: UNIQUE (user_id, model_id), with customer-scoped reads and deletes.
+    if (table === 'saved_llm_models') {
+      if (req.method === 'GET') {
+        return sendRows(res, filterByEq(store.saved_llm_models, searchParams), isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const body = extractItemBody(await readJson(req))
+        if (!body.user_id || !body.model_id || !body.model_name || !body.provider) {
+          return sendResponse(res, 400, { code: '23502', message: 'user_id, model_id, model_name, and provider are required' })
+        }
+        let row = store.saved_llm_models.find((item) => item.user_id === body.user_id && item.model_id === body.model_id)
+        if (!row) {
+          row = { ...body, created_at: new Date().toISOString() }
+          store.saved_llm_models.push(row)
+        } else {
+          Object.assign(row, body)
+        }
+        return sendRows(res, [row], isSingleObject, 201)
+      }
+      if (req.method === 'DELETE') {
+        const doomed = new Set(filterByEq(store.saved_llm_models, searchParams))
+        if (!searchParams.get('user_id')) {
+          return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
+        }
+        store.saved_llm_models = store.saved_llm_models.filter((item) => !doomed.has(item))
         return sendResponse(res, 200, [])
       }
     }

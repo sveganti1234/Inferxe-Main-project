@@ -540,7 +540,7 @@ def price_usage(model_id: str, input_tokens: int, output_tokens: int) -> Dict[st
         "customer_cost": customer_cost,
         "input_cost": input_cost,
         "output_cost": round(customer_cost - input_cost, 8),
-        "usd_inr_rate": rate if priced else None,  # only priced models convert from USD
+        "usd_inr_rate": round(rate, 6) if priced else None,  # only priced models convert from USD
     }
 
 
