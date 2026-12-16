@@ -217,13 +217,15 @@ describe('Shell controls', () => {
     expect(groups).toEqual([
       { label: 'General', items: ['Overview'] },
       { label: 'Compute & AI', items: ['GPU Marketplace', 'Deployments', 'Wishlist', 'Workspace storage'] },
-      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
+      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet'] },
       { label: 'Development', items: ['API Keys', 'SSH Keys & Notebooks'] },
       { label: 'Settings & Support', items: ['Settings'] },
     ])
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/profile"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/notifications"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/help"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/rewards"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/checkout"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/settings"]')).not.toBeNull()
     expect(document.querySelector('a.cx-iconbtn[href="/dashboard/app/notifications"]')).not.toBeNull()
   })

@@ -13,11 +13,13 @@ import contextlib
 import inspect
 import logging
 import math
+import os
+import socket
 import threading
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from decimal import Decimal
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from inference.supabase_deployments import (
@@ -25,8 +27,12 @@ from inference.supabase_deployments import (
     DeploymentStoreError,
     SupabaseDeploymentRepository,
 )
-from inference.supabase_notifications import emit_deployment_lifecycle_notification
+from inference.supabase_notifications import (
+    emit_deployment_lifecycle_notification,
+    emit_gpu_billing_notification,
+)
 from inference import wallet_billing
+from inference.wallet_billing import BillingError
 from providers.base import BaseGpuProvider, ProviderError, ProviderInstanceNotFoundError, ProviderTimeoutError
 from providers.registry import ProviderRegistry, get_registry
 from providers.types import DEFAULT_SERVING_IMAGE, ContainerConfig, GpuOffering, InstanceStatusEnum, ProvisionRequest
@@ -34,7 +40,15 @@ from providers.types import DEFAULT_SERVING_IMAGE, ContainerConfig, GpuOffering,
 logger = logging.getLogger("inferxe.gpu_deployments")
 
 DEFAULT_PROVIDER_TIMEOUT_SECONDS = 60.0
+
+
+def get_mock_owner_id() -> str:
+    """Stable identifier for this machine/environment so remote mock reconcilers do not terminate local mock GPUs."""
+    return (os.environ.get("INFERXE_MOCK_OWNER_ID") or socket.gethostname() or "local").strip()
 ERROR_MESSAGE_MAX = 500
+MAX_PREPAID_DURATION_HOURS = 168
+GST_RATE = Decimal("0.18")
+_PAISA = Decimal("0.01")
 
 STATUS_FROM_PROVIDER = {
     InstanceStatusEnum.PENDING: "provisioning",
@@ -129,8 +143,195 @@ def run_usage_row(prior_status: Optional[str], saved: Optional[Dict[str, Any]], 
     }
 
 
-def record_run_usage(repo: Any, prior_status: Optional[str], saved: Optional[Dict[str, Any]], *, verified: bool = True) -> None:
-    """Persist the closed run's usage. Never fails the lifecycle call: an error is logged with the deployment id."""
+def _quantize_inr(val: Decimal) -> Decimal:
+    return max(Decimal("0.00"), val.quantize(_PAISA, rounding=ROUND_HALF_UP))
+
+
+def compute_gpu_cost_breakdown(
+    hourly_rate_inr: Decimal,
+    duration_seconds: Decimal,
+    *,
+    discount_type: Optional[str] = None,
+    discount_value: Optional[Decimal] = None,
+    max_discount_inr: Optional[Decimal] = None,
+    quoted_flat_discount_inr: Optional[Decimal] = None,
+) -> Dict[str, Decimal]:
+    """Compute base cost, coupon discount, 18% GST, and total INR rounded half-up to whole paise."""
+    billable_secs = max(Decimal("3600"), duration_seconds)
+    base_cost = _quantize_inr(hourly_rate_inr * billable_secs / Decimal("3600"))
+    discount = Decimal("0.00")
+    if discount_type == "percent" and discount_value is not None and discount_value > 0:
+        discount = _quantize_inr(base_cost * discount_value / Decimal("100"))
+        if max_discount_inr is not None and max_discount_inr > 0:
+            discount = min(discount, _quantize_inr(max_discount_inr))
+    elif discount_type == "flat_inr":
+        cap = quoted_flat_discount_inr if quoted_flat_discount_inr is not None else discount_value
+        if cap is not None and cap > 0:
+            discount = _quantize_inr(cap)
+    discount = min(base_cost, discount)
+    taxable = max(Decimal("0.00"), base_cost - discount)
+    tax = _quantize_inr(taxable * GST_RATE)
+    total = taxable + tax
+    return {
+        "billable_seconds": billable_secs,
+        "base_cost_inr": base_cost,
+        "discount_inr": discount,
+        "taxable_inr": taxable,
+        "tax_inr": tax,
+        "total_inr": total,
+    }
+
+
+def _deployment_billing_meta(deployment: Dict[str, Any]) -> Dict[str, Any]:
+    meta = deployment.get("metadata")
+    return dict(meta) if isinstance(meta, dict) else {}
+
+
+def _settle_prepaid_run(
+    repo: Any,
+    rpc: Any,
+    saved: Dict[str, Any],
+    usage_row: Dict[str, Any],
+    *,
+    cap_to_reserved: bool = False,
+) -> None:
+    meta = _deployment_billing_meta(saved)
+    res_id = str(saved.get("wallet_reservation_id") or meta.get("wallet_reservation_id") or "").strip()
+    if not res_id or rpc is None:
+        return
+    user_id = str(saved.get("user_id") or "")
+    dep_id = str(saved.get("id") or "")
+    order_id = saved.get("order_id") or meta.get("order_id")
+    quote_meta = meta.get("quote") if isinstance(meta.get("quote"), dict) else {}
+    rate = Decimal(str(saved.get("hourly_rate") or quote_meta.get("hourly_rate_inr") or 0))
+    raw_secs = Decimal(str(usage_row.get("duration_seconds") or 0))
+    dur_hours = saved.get("duration_hours") or meta.get("duration_hours")
+    if cap_to_reserved and dur_hours:
+        raw_secs = min(raw_secs, Decimal(int(dur_hours) * 3600))
+    coupon_meta = quote_meta.get("coupon") if isinstance(quote_meta.get("coupon"), dict) else {}
+    breakdown = compute_gpu_cost_breakdown(
+        rate,
+        raw_secs,
+        discount_type=coupon_meta.get("discount_type"),
+        discount_value=Decimal(str(coupon_meta["discount_value"])) if coupon_meta.get("discount_value") is not None else None,
+        max_discount_inr=Decimal(str(coupon_meta["max_discount_inr"])) if coupon_meta.get("max_discount_inr") is not None else None,
+        quoted_flat_discount_inr=Decimal(str(quote_meta.get("discount_inr"))) if quote_meta.get("discount_inr") is not None else None,
+    )
+    actual_total = breakdown["total_inr"]
+    desc = f"GPU deployment {saved.get('name') or dep_id} ({saved.get('gpu_model') or 'GPU'})"
+    try:
+        res = wallet_billing.settle_gpu_deployment(
+            rpc,
+            user_id=user_id,
+            reservation_id=res_id,
+            actual_amount_inr=actual_total,
+            usage_id=usage_row.get("id"),
+            order_id=str(order_id) if order_id else None,
+            description=desc,
+        )
+    except Exception as err:  # noqa: BLE001 - lifecycle call must not fail after provider stop/terminate
+        logger.error("Failed to settle prepaid reservation %s for deployment %s (%s).", res_id, dep_id, type(err).__name__)
+        return
+
+    tx_id = str(res["transaction_id"]) if res.get("transaction_id") else None
+    settled_amt = float(Decimal(str(res.get("settled_amount") or actual_total)))
+    released_amt = float(Decimal(str(res.get("released_amount") or 0)))
+    bal_after = float(Decimal(str(res["balance_after"]))) if res.get("balance_after") is not None else None
+
+    updater = getattr(repo, "update_linked_order", None)
+    if callable(updater):
+        try:
+            updater(
+                user_id,
+                dep_id,
+                status="completed",
+                total_cost=settled_amt,
+                details_patch={
+                    "payment_status": "Paid & Settled",
+                    "transaction_id": tx_id,
+                    "actual_cost": f"₹{settled_amt:,.2f}",
+                    "released_hold_amount": f"₹{released_amt:,.2f}",
+                    "settled_at": _now(),
+                },
+            )
+        except Exception as err:  # noqa: BLE001
+            logger.warning("Could not update linked order on settlement for %s (%s).", dep_id, type(err).__name__)
+
+    emit_gpu_billing_notification(
+        "settled",
+        user_id=user_id,
+        deployment=saved,
+        amount_inr=settled_amt,
+        released_inr=released_amt,
+        balance_after=bal_after,
+        transaction_id=tx_id,
+        reservation_id=res_id,
+    )
+
+
+def release_prepaid_hold_for_deployment(
+    repo: Any,
+    rpc: Any,
+    deployment: Dict[str, Any],
+    *,
+    reason: str = "Deployment did not run",
+) -> None:
+    meta = _deployment_billing_meta(deployment)
+    billing_mode = deployment.get("billing_mode") or meta.get("billing_mode")
+    res_id = str(deployment.get("wallet_reservation_id") or meta.get("wallet_reservation_id") or "").strip()
+    if billing_mode != "prepaid_hold" or not res_id or rpc is None:
+        return
+    user_id = str(deployment.get("user_id") or "")
+    dep_id = str(deployment.get("id") or "")
+    try:
+        res = wallet_billing.release_gpu_deployment(rpc, user_id=user_id, reservation_id=res_id, reason=reason)
+    except Exception as err:  # noqa: BLE001
+        logger.warning("Could not release prepaid reservation %s for deployment %s (%s).", res_id, dep_id, type(err).__name__)
+        return
+
+    released_amt = float(Decimal(str(res.get("released_amount") or 0)))
+    coupon_updater = getattr(repo, "update_coupon_redemption_status", None)
+    if callable(coupon_updater):
+        try:
+            coupon_updater(user_id=user_id, deployment_id=dep_id, status="released")
+        except Exception:
+            pass
+    order_updater = getattr(repo, "update_linked_order", None)
+    if callable(order_updater):
+        try:
+            order_updater(
+                user_id,
+                dep_id,
+                status="cancelled",
+                total_cost=0.0,
+                details_patch={
+                    "payment_status": "Released (Cancelled)",
+                    "released_hold_amount": f"₹{released_amt:,.2f}",
+                    "release_reason": reason,
+                },
+            )
+        except Exception:
+            pass
+    if released_amt > 0:
+        emit_gpu_billing_notification(
+            "released",
+            user_id=user_id,
+            deployment=deployment,
+            released_inr=released_amt,
+            reservation_id=res_id,
+        )
+
+
+def record_run_usage(
+    repo: Any,
+    prior_status: Optional[str],
+    saved: Optional[Dict[str, Any]],
+    *,
+    verified: bool = True,
+    wallet_rpc: Optional[Any] = None,
+    cap_to_reserved: bool = False,
+) -> None:
+    """Persist the closed run's usage and settle prepaid holds or postpaid usage cleanly."""
     row = run_usage_row(prior_status, saved, verified=verified)
     recorder = getattr(repo, "record_usage", None)
     if row is None or not callable(recorder):
@@ -141,10 +342,17 @@ def record_run_usage(repo: Any, prior_status: Optional[str], saved: Optional[Dic
         logger.error("GPU usage for deployment %s (run from %s) was not recorded (%s).", row["deployment_id"],
                      row["metadata"]["started_at"], type(err).__name__)
         return
+    meta = _deployment_billing_meta(saved or {})
+    billing_mode = (saved or {}).get("billing_mode") or meta.get("billing_mode")
+    if billing_mode == "prepaid_hold":
+        if verified:
+            rpc = wallet_rpc or wallet_billing.get_wallet_rpc()
+            _settle_prepaid_run(repo, rpc, saved or {}, row, cap_to_reserved=cap_to_reserved)
+        return
     if verified and wallet_billing.billing_enabled():
         # Charged once by the database (usage_charge: one-hour minimum, then pro rata). Unverified runs, notebook GPU
         # usage, zero amounts and an insufficient balance are refused and stay unbilled for reconciliation.
-        wallet_billing.charge_gpu_usage(row["id"])
+        wallet_billing.charge_gpu_usage(row["id"], rpc=wallet_rpc)
 
 
 def _status_fields(new_status: str, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -287,12 +495,14 @@ class GpuDeploymentService:
         registry: Optional[ProviderRegistry] = None,
         provider_timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
         wallet_checker: Optional[Callable[[str], Optional[float]]] = None,
+        wallet_rpc: Optional[Any] = None,
     ):
         self.repo = repo
         self.ssh_repo = ssh_repo
         self.registry = registry or get_registry()
         self.provider_timeout = provider_timeout
         self.wallet_checker = wallet_checker
+        self._wallet_rpc = wallet_rpc
 
     def _require_positive_wallet_balance(self, user_id: str) -> None:
         """Fail closed unless a wallet balance > 0 is confirmed when a wallet checker is wired."""
@@ -303,6 +513,168 @@ class GpuDeploymentService:
             raise InsufficientWalletBalanceError(
                 "Insufficient wallet balance. Please add funds to your wallet before deploying a GPU."
             )
+
+    def _active_wallet_rpc(self) -> Optional[Any]:
+        if self._wallet_rpc is not None:
+            return self._wallet_rpc
+        return wallet_billing.get_wallet_rpc()
+
+    def _parse_utc(self, value: Any) -> Optional[datetime]:
+        if not value:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+
+    def _validate_and_compute_quote(
+        self,
+        *,
+        user_id: str,
+        offer: GpuOffering,
+        duration_hours: int,
+        coupon_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if not isinstance(duration_hours, int) or isinstance(duration_hours, bool) or not 1 <= duration_hours <= MAX_PREPAID_DURATION_HOURS:
+            raise DeploymentRequestError(f"duration_hours must be between 1 and {MAX_PREPAID_DURATION_HOURS} hours.")
+        if offer.hourly_price_inr is None or not math.isfinite(float(offer.hourly_price_inr)) or offer.hourly_price_inr < 0:
+            raise DeploymentRequestError("INR pricing is unavailable for this GPU offering right now.")
+
+        rate_inr = Decimal(str(offer.hourly_price_inr)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        duration_secs = Decimal(duration_hours * 3600)
+        base_only = _quantize_inr(rate_inr * Decimal(duration_hours))
+
+        clean_coupon = (coupon_code or "").strip().upper() or None
+        applied_coupon: Optional[Dict[str, Any]] = None
+        discount_type: Optional[str] = None
+        discount_value: Optional[Decimal] = None
+        max_discount_inr: Optional[Decimal] = None
+
+        if clean_coupon:
+            getter = getattr(self.repo, "get_coupon", None)
+            coupon_row = getter(clean_coupon) if callable(getter) else None
+            if not coupon_row:
+                raise DeploymentRequestError(f"Invalid or expired coupon code '{clean_coupon}'.")
+            if not coupon_row.get("is_active", True):
+                raise DeploymentRequestError(f"Coupon code '{clean_coupon}' is no longer active.")
+            scope = str(coupon_row.get("portal_scope") or "gpu").strip().lower()
+            if scope not in ("gpu", "all"):
+                raise DeploymentRequestError(f"Coupon code '{clean_coupon}' cannot be used for GPU deployments.")
+            now_dt = datetime.now(timezone.utc)
+            valid_from = self._parse_utc(coupon_row.get("valid_from"))
+            valid_until = self._parse_utc(coupon_row.get("valid_until"))
+            if valid_from and now_dt < valid_from:
+                raise DeploymentRequestError(f"Coupon code '{clean_coupon}' is not active yet.")
+            if valid_until and now_dt > valid_until:
+                raise DeploymentRequestError(f"Coupon code '{clean_coupon}' has expired.")
+            min_sub = Decimal(str(coupon_row.get("min_subtotal_inr") or 0))
+            if base_only < min_sub:
+                raise DeploymentRequestError(
+                    f"Coupon code '{clean_coupon}' requires a minimum compute subtotal of ₹{min_sub:,.2f}."
+                )
+            counter = getattr(self.repo, "count_coupon_redemptions", None)
+            counts = counter(clean_coupon, user_id) if callable(counter) else {"total": 0, "user": 0}
+            max_uses = coupon_row.get("max_uses")
+            if max_uses is not None and counts.get("total", 0) >= int(max_uses):
+                raise DeploymentRequestError(f"Coupon code '{clean_coupon}' has reached its redemption limit.")
+            per_user = coupon_row.get("per_user_limit")
+            if per_user is not None and counts.get("user", 0) >= int(per_user):
+                raise DeploymentRequestError(f"You have already used coupon code '{clean_coupon}'.")
+
+            discount_type = str(coupon_row.get("discount_type") or "")
+            discount_value = Decimal(str(coupon_row.get("discount_value") or 0))
+            max_discount_inr = (
+                Decimal(str(coupon_row["max_discount_inr"]))
+                if coupon_row.get("max_discount_inr") is not None
+                else None
+            )
+            applied_coupon = {
+                "code": str(coupon_row["code"]),
+                "discount_type": discount_type,
+                "discount_value": float(discount_value),
+                "max_discount_inr": float(max_discount_inr) if max_discount_inr is not None else None,
+                "description": coupon_row.get("description"),
+            }
+
+        breakdown = compute_gpu_cost_breakdown(
+            rate_inr,
+            duration_secs,
+            discount_type=discount_type,
+            discount_value=discount_value,
+            max_discount_inr=max_discount_inr,
+        )
+
+        resolved_offer_id = offer.offer_id or (
+            f"{offer.provider_id}:{offer.gpu_id}:{offer.region}:{offer.pricing_type.value}"
+        )
+        return {
+            "offer_id": resolved_offer_id,
+            "gpu_id": offer.gpu_id,
+            "gpu_model": offer.name,
+            "provider_id": offer.provider_id,
+            "provider_name": offer.provider_name or offer.provider_id,
+            "region": offer.region,
+            "pricing_type": offer.pricing_type.value,
+            "hourly_rate_inr": float(rate_inr),
+            "currency": "INR",
+            "duration_hours": int(duration_hours),
+            "base_cost_inr": float(breakdown["base_cost_inr"]),
+            "discount_inr": float(breakdown["discount_inr"]),
+            "coupon": applied_coupon,
+            "taxable_inr": float(breakdown["taxable_inr"]),
+            "tax_rate": 0.18,
+            "tax_inr": float(breakdown["tax_inr"]),
+            "total_inr": float(breakdown["total_inr"]),
+            "_total_decimal": breakdown["total_inr"],
+            "_discount_decimal": breakdown["discount_inr"],
+        }
+
+    def quote(
+        self,
+        *,
+        user_id: str,
+        gpu_id: str,
+        offer_id: Optional[str] = None,
+        provider_id: Optional[str] = None,
+        region: Optional[str] = None,
+        pricing_type: Optional[str] = None,
+        duration_hours: int = 24,
+        coupon_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Compute server-authoritative pricing, coupon discount, GST, and wallet availability."""
+        _provider, offer = self._run(
+            self.registry.select_offering(
+                gpu_id,
+                provider_id,
+                region,
+                offer_id=offer_id,
+                pricing_type=pricing_type,
+            )
+        )
+        q = self._validate_and_compute_quote(
+            user_id=user_id,
+            offer=offer,
+            duration_hours=duration_hours,
+            coupon_code=coupon_code,
+        )
+        total_dec: Decimal = q.pop("_total_decimal")
+        q.pop("_discount_decimal", None)
+
+        rpc = self._active_wallet_rpc()
+        summary = rpc.balance_summary(user_id) if rpc is not None and hasattr(rpc, "balance_summary") else None
+        if summary is not None:
+            avail = summary["available_balance_inr"]
+            q["wallet_balance_inr"] = float(summary["balance_inr"])
+            q["available_balance_inr"] = float(avail)
+            q["held_amount_inr"] = float(summary["held_amount_inr"])
+            q["sufficient_balance"] = avail >= total_dec
+        else:
+            q["wallet_balance_inr"] = None
+            q["available_balance_inr"] = None
+            q["held_amount_inr"] = None
+            q["sufficient_balance"] = None
+        return q
 
     # Adapters are async; routes are sync (they run in Starlette's threadpool, which has no running event loop),
     # so each provider call gets its own short-lived loop.
@@ -336,6 +708,9 @@ class GpuDeploymentService:
         region: Optional[str] = None,
         ssh_key_ids: Optional[List[uuid.UUID]] = None,
         notebook: bool = False,
+        duration_hours: Optional[int] = None,
+        coupon_code: Optional[str] = None,
+        offer_id: Optional[str] = None,
     ) -> None:
         """Reject reusing an idempotency key for a different workload or hardware configuration."""
         meta = existing.get("metadata") or {}
@@ -367,6 +742,18 @@ class GpuDeploymentService:
         if req_region is not None and existing.get("region") != req_region:
             raise DeploymentRequestError("Idempotency key was already used with a different region.")
 
+        existing_dur = existing.get("duration_hours") if existing.get("duration_hours") is not None else meta.get("duration_hours")
+        if (existing_dur is not None or duration_hours is not None) and existing_dur != duration_hours:
+            raise DeploymentRequestError("Idempotency key was already used with a different duration_hours.")
+        existing_coupon = (existing.get("coupon_code") or meta.get("coupon_code") or "").strip().upper() or None
+        req_coupon = (coupon_code or "").strip().upper() or None
+        if existing_coupon != req_coupon:
+            raise DeploymentRequestError("Idempotency key was already used with a different coupon_code.")
+        existing_offer_id = meta.get("offer_id")
+        req_offer_id = (offer_id or "").strip() or None
+        if req_offer_id and existing_offer_id and existing_offer_id != req_offer_id:
+            raise DeploymentRequestError("Idempotency key was already used with a different offer_id.")
+
         try:
             req_keys = [str(uuid.UUID(str(k))) for k in dict.fromkeys(ssh_key_ids or [])]
         except ValueError as err:
@@ -389,6 +776,10 @@ class GpuDeploymentService:
         container: Optional[ContainerConfig] = None,
         deployment_id: Optional[str] = None,
         source_portal: Optional[str] = None,
+        offer_id: Optional[str] = None,
+        pricing_type: Optional[str] = None,
+        duration_hours: Optional[int] = None,
+        coupon_code: Optional[str] = None,
     ) -> Dict[str, Any]:
         """container: workload-specific image/env/ports chosen by server code (notebooks). None keeps the
         provider's default model-serving setup used by normal GPU deployments.
@@ -408,6 +799,10 @@ class GpuDeploymentService:
                 container=container,
                 deployment_id=deployment_id,
                 source_portal=source_portal,
+                offer_id=offer_id,
+                pricing_type=pricing_type,
+                duration_hours=duration_hours,
+                coupon_code=coupon_code,
             )
 
     def _create_locked(
@@ -425,6 +820,10 @@ class GpuDeploymentService:
         container: Optional[ContainerConfig],
         deployment_id: Optional[str],
         source_portal: Optional[str] = None,
+        offer_id: Optional[str] = None,
+        pricing_type: Optional[str] = None,
+        duration_hours: Optional[int] = None,
+        coupon_code: Optional[str] = None,
     ) -> Dict[str, Any]:
         if idempotency_key:
             existing = self.repo.get_by_idempotency_key(user_id, idempotency_key)
@@ -438,8 +837,14 @@ class GpuDeploymentService:
                     region=region,
                     ssh_key_ids=ssh_key_ids,
                     notebook=notebook,
+                    duration_hours=duration_hours,
+                    coupon_code=coupon_code,
+                    offer_id=offer_id,
                 )
                 return existing
+
+        if notebook and duration_hours is not None:
+            raise DeploymentRequestError("Prepaid duration reservations are not supported for notebooks.")
 
         if provider_id and (notebook or container is not None):
             requested = self.registry.get(provider_id)
@@ -449,7 +854,16 @@ class GpuDeploymentService:
                     f"Provider '{requested.provider_id}' does not support {', '.join(missing)}."
                 )
         provider, offer = self._run(
-            self.registry.select_offering(gpu_id, provider_id, region, notebook=notebook, container=container))
+            self.registry.select_offering(
+                gpu_id,
+                provider_id,
+                region,
+                notebook=notebook,
+                container=container,
+                offer_id=offer_id,
+                pricing_type=pricing_type,
+            )
+        )
 
         keys = []
         for key_id in dict.fromkeys(ssh_key_ids or []):  # de-duplicate, keep order
@@ -460,7 +874,8 @@ class GpuDeploymentService:
         if keys and not provider.supports_ssh_keys:
             raise DeploymentRequestError(f"Provider '{provider.provider_id}' does not support SSH keys yet.")
 
-        self._require_positive_wallet_balance(user_id)
+        if duration_hours is None:
+            self._require_positive_wallet_balance(user_id)
 
         deployment_id = str(uuid.UUID(deployment_id)) if deployment_id else str(uuid.uuid4())
         req_provider = provider_id.strip().lower() if isinstance(provider_id, str) and provider_id.strip() else None
@@ -471,7 +886,80 @@ class GpuDeploymentService:
             if clean_source == "llm" and not notebook
             else {}
         )
-        row = {
+
+        resolved_offer_id = offer.offer_id or f"{provider.provider_id}:{offer.gpu_id}:{offer.region}:{offer.pricing_type.value}"
+        prepaid_quote: Optional[Dict[str, Any]] = None
+        reservation_id: Optional[str] = None
+        reserved_until_iso: Optional[str] = None
+        billing_mode: Optional[str] = None
+        clean_coupon = (coupon_code or "").strip().upper() or None
+        wallet_rpc = self._active_wallet_rpc()
+
+        if duration_hours is not None:
+            prepaid_quote = self._validate_and_compute_quote(
+                user_id=user_id,
+                offer=offer,
+                duration_hours=duration_hours,
+                coupon_code=clean_coupon,
+            )
+            total_hold: Decimal = prepaid_quote.pop("_total_decimal")
+            discount_dec: Decimal = prepaid_quote.pop("_discount_decimal")
+            if wallet_rpc is None:
+                raise BillingError(503, "Wallet billing service is unavailable to authorize this reservation.")
+            ttl_seconds = int(duration_hours) * 3600 + wallet_billing.GPU_SETTLEMENT_BUFFER_SECONDS
+            hold_ref = f"gpu:{idempotency_key}" if idempotency_key else f"gpu:{deployment_id}"
+            hold_row = wallet_billing.reserve_gpu_deployment(
+                wallet_rpc,
+                user_id=user_id,
+                reference=hold_ref,
+                amount_inr=total_hold,
+                ttl_seconds=ttl_seconds,
+                metadata={
+                    "deployment_id": deployment_id,
+                    "offer_id": resolved_offer_id,
+                    "duration_hours": int(duration_hours),
+                    "coupon_code": clean_coupon,
+                    "hourly_rate_inr": prepaid_quote["hourly_rate_inr"],
+                },
+            )
+            reservation_id = str(hold_row["reservation_id"])
+            reserved_until_iso = (datetime.now(timezone.utc) + timedelta(hours=int(duration_hours))).isoformat()
+            billing_mode = "prepaid_hold"
+            prepaid_quote["_discount_decimal"] = discount_dec
+
+        rate_value = prepaid_quote["hourly_rate_inr"] if prepaid_quote else offer_hourly_rate(offer)
+        currency_value = "INR" if prepaid_quote else ("INR" if offer.hourly_price_inr is not None else (offer.original_currency or "USD"))
+        row_meta: Dict[str, Any] = {
+            "gpu_id": offer.gpu_id,
+            "offer_id": resolved_offer_id,
+            "pricing_type": offer.pricing_type.value,
+            "requested_provider_id": req_provider,
+            "requested_region": req_region,
+            "ssh_keys": [{"id": str(k.id), "fingerprint": k.fingerprint} for k in keys],
+            **({"mock_owner_id": get_mock_owner_id()} if provider.provider_id == "mock" else {}),
+            **llm_deployment_meta,
+            **({"workload": "notebook"} if notebook else {}),
+            # Env values are never stored: they may carry secrets. Names are enough to audit what was sent.
+            **({"container": {
+                "image": container.image,
+                "env_keys": sorted(container.env_vars),
+                "service_ports": [p.model_dump() for p in container.service_ports],
+            }} if container is not None else {}),
+        }
+        if prepaid_quote is not None:
+            discount_for_redemption = float(prepaid_quote.pop("_discount_decimal", Decimal("0.00")))
+            row_meta.update({
+                "billing_mode": "prepaid_hold",
+                "duration_hours": int(duration_hours or 0),
+                "reserved_until": reserved_until_iso,
+                "wallet_reservation_id": reservation_id,
+                "coupon_code": clean_coupon,
+                "quote": prepaid_quote,
+            })
+        else:
+            discount_for_redemption = 0.0
+
+        row: Dict[str, Any] = {
             "id": deployment_id,
             "user_id": user_id,
             "name": name,
@@ -479,26 +967,21 @@ class GpuDeploymentService:
             "gpu_model": offer.name,
             "region": offer.region,
             "status": "provisioning",
-            "hourly_rate": offer_hourly_rate(offer),
-            "currency": "INR" if offer.hourly_price_inr is not None else (offer.original_currency or "USD"),
+            "hourly_rate": rate_value,
+            "currency": currency_value,
             "provider_id": provider.provider_id,
             "idempotency_key": idempotency_key,
-            "metadata": {
-                "gpu_id": offer.gpu_id,
-                "pricing_type": offer.pricing_type.value,
-                "requested_provider_id": req_provider,
-                "requested_region": req_region,
-                "ssh_keys": [{"id": str(k.id), "fingerprint": k.fingerprint} for k in keys],
-                **llm_deployment_meta,
-                **({"workload": "notebook"} if notebook else {}),
-                # Env values are never stored: they may carry secrets. Names are enough to audit what was sent.
-                **({"container": {
-                    "image": container.image,
-                    "env_keys": sorted(container.env_vars),
-                    "service_ports": [p.model_dump() for p in container.service_ports],
-                }} if container is not None else {}),
-            },
+            "metadata": row_meta,
         }
+        if duration_hours is not None:
+            row.update({
+                "duration_hours": int(duration_hours),
+                "reserved_until": reserved_until_iso,
+                "wallet_reservation_id": reservation_id,
+                "coupon_code": clean_coupon,
+                "billing_mode": billing_mode,
+            })
+
         try:
             row = self.repo.create(row)
         except DeploymentConflictError:
@@ -513,9 +996,38 @@ class GpuDeploymentService:
                     region=region,
                     ssh_key_ids=ssh_key_ids,
                     notebook=notebook,
+                    duration_hours=duration_hours,
+                    coupon_code=coupon_code,
+                    offer_id=offer_id,
                 )
                 return existing
+            if reservation_id and wallet_rpc is not None:
+                try:
+                    wallet_billing.release_gpu_deployment(wallet_rpc, user_id=user_id, reservation_id=reservation_id, reason="deployment conflict")
+                except Exception:
+                    pass
             raise
+        except Exception:
+            if reservation_id and wallet_rpc is not None:
+                try:
+                    wallet_billing.release_gpu_deployment(wallet_rpc, user_id=user_id, reservation_id=reservation_id, reason="deployment creation failed")
+                except Exception:
+                    pass
+            raise
+
+        if clean_coupon and prepaid_quote is not None:
+            rec_redemption = getattr(self.repo, "record_coupon_redemption", None)
+            if callable(rec_redemption):
+                try:
+                    rec_redemption({
+                        "user_id": user_id,
+                        "coupon_code": clean_coupon,
+                        "deployment_id": deployment_id,
+                        "discount_amount_inr": discount_for_redemption,
+                        "status": "reserved",
+                    })
+                except Exception as err:  # noqa: BLE001
+                    logger.warning("Could not record coupon redemption for %s (%s).", deployment_id, type(err).__name__)
 
         emit_deployment_lifecycle_notification(
             "initiated",
@@ -619,7 +1131,15 @@ class GpuDeploymentService:
             "ssh_username": handle.ssh_username,
             "endpoint_url": handle.service_url,
         }
-        if handle.port_mappings:
+        if duration_hours is not None and STATUS_FROM_PROVIDER[handle.status] == "running":
+            resolved_until = (datetime.now(timezone.utc) + timedelta(hours=int(duration_hours))).isoformat()
+            fields["reserved_until"] = resolved_until
+            fields["metadata"] = {
+                **(row.get("metadata") or {}),
+                "reserved_until": resolved_until,
+                **({"port_mappings": {str(c): p for c, p in handle.port_mappings.items()}} if handle.port_mappings else {}),
+            }
+        elif handle.port_mappings:
             fields["metadata"] = {**(row.get("metadata") or {}),
                                   "port_mappings": {str(c): p for c, p in handle.port_mappings.items()}}
         try:
@@ -697,7 +1217,86 @@ class GpuDeploymentService:
                 deployment=updated,
                 previous_status="provisioning",
             )
+            release_prepaid_hold_for_deployment(self.repo, wallet_rpc, updated, reason="Provider returned terminated")
+            return updated
+
+        if prepaid_quote is not None:
+            updated = self._finalize_prepaid_launch(user_id=user_id, deployment=updated, quote=prepaid_quote,
+                                                    reservation_id=reservation_id, offer=offer, provider=provider,
+                                                    wallet_rpc=wallet_rpc)
         return updated
+
+    def _finalize_prepaid_launch(
+        self,
+        *,
+        user_id: str,
+        deployment: Dict[str, Any],
+        quote: Dict[str, Any],
+        reservation_id: Optional[str],
+        offer: GpuOffering,
+        provider: BaseGpuProvider,
+        wallet_rpc: Optional[Any],
+    ) -> Dict[str, Any]:
+        dep_id = str(deployment["id"])
+        dur_h = int(quote["duration_hours"])
+        total_inr = float(quote["total_inr"])
+        coupon_code = (quote.get("coupon") or {}).get("code") if isinstance(quote.get("coupon"), dict) else None
+        order_number = f"ORD-{dep_id[:8].upper()}"
+        upserter = getattr(self.repo, "upsert_linked_order", None)
+        created_order: Optional[Dict[str, Any]] = None
+        if callable(upserter):
+            try:
+                created_order = upserter({
+                    "order_number": order_number,
+                    "user_id": user_id,
+                    "deployment_id": dep_id,
+                    "item_name": f"{offer.name} ({offer.vram_gb} GB)",
+                    "provider_name": offer.provider_name or provider.display_name or provider.provider_id,
+                    "duration_minutes": dur_h * 60,
+                    "total_cost": total_inr,
+                    "currency": "INR",
+                    "status": "running",
+                    "details": {
+                        "gpu_model": offer.name,
+                        "workload": "Dedicated GPU Instance",
+                        "datacenter": offer.region,
+                        "duration": f"{dur_h} hours",
+                        "estimated_cost": f"₹{total_inr:,.2f}",
+                        "payment_method": "Prepaid Wallet",
+                        "payment_status": "Authorized (Wallet Hold)",
+                        "price_source": "server_quote",
+                        "wallet_reservation_id": reservation_id,
+                        "coupon_applied": coupon_code,
+                        "quote_breakdown": quote,
+                    },
+                })
+            except Exception as err:  # noqa: BLE001
+                logger.warning("Could not create linked order for deployment %s (%s).", dep_id, type(err).__name__)
+        if created_order and created_order.get("id"):
+            order_id = str(created_order["id"])
+            updated_meta = {**(_deployment_billing_meta(deployment)), "order_id": order_id}
+            try:
+                patched = self.repo.update(user_id, dep_id, {"order_id": order_id, "metadata": updated_meta})
+                if patched:
+                    deployment = patched
+            except Exception:
+                pass
+            if coupon_code:
+                cup = getattr(self.repo, "update_coupon_redemption_status", None)
+                if callable(cup):
+                    try:
+                        cup(user_id=user_id, deployment_id=dep_id, status="reserved", order_id=order_id)
+                    except Exception:
+                        pass
+        emit_gpu_billing_notification(
+            "held",
+            user_id=user_id,
+            deployment=deployment,
+            amount_inr=total_inr,
+            reservation_id=reservation_id,
+            duration_hours=dur_h,
+        )
+        return deployment
 
     def _reconcile_timeout(self, provider: BaseGpuProvider, deployment_id: str) -> Tuple[Optional[str], bool]:
         """Best-effort lookup and release when a provider call times out and the adapter supports lookup."""
@@ -743,7 +1342,13 @@ class GpuDeploymentService:
                 return None
             res = self.repo.update(user_id, deployment_id, fields)
         if fields.get("stopped_at") and len(expected_statuses) == 1:
-            record_run_usage(self.repo, expected_statuses[0], res, verified=verified)
+            record_run_usage(
+                self.repo,
+                expected_statuses[0],
+                res,
+                verified=verified,
+                wallet_rpc=self._active_wallet_rpc(),
+            )
         return res  # type: ignore[return-value]
 
     def _mark_failed(
@@ -785,6 +1390,13 @@ class GpuDeploymentService:
                     message=message,
                     metadata={"timed_out": is_timeout},
                 )
+                if not bool((metadata_updates or {}).get("reconciliation_required")):
+                    release_prepaid_hold_for_deployment(
+                        self.repo,
+                        self._active_wallet_rpc(),
+                        updated,
+                        reason="GPU provisioning failed before running",
+                    )
                 return updated
             existing = self.repo.get(user_id, deployment_id)
             if existing is None:
@@ -995,6 +1607,13 @@ class GpuDeploymentService:
             updated = self._update_if_status(row["user_id"], row["id"], (prev_status,), fields, verified=verified)
             if updated is None:
                 return self.repo.get(row["user_id"], row["id"]) or row
+            if not verified and new_status in ("terminated", "failed"):
+                release_prepaid_hold_for_deployment(
+                    self.repo,
+                    updated["user_id"],
+                    updated,
+                    reason="provider_instance_missing",
+                )
             if emit_notification:
                 self._emit_transition_notification(updated, prev_status=prev_status, repo=self.repo)
             return updated
@@ -1056,6 +1675,11 @@ class GpuDeploymentService:
         row = self._get_row(user_id, deployment_id)
         if row["status"] != "stopped":
             raise DeploymentStateError(f"Only stopped deployments can be resumed (current: {row['status']}).")
+        meta_check = _deployment_billing_meta(row)
+        if (row.get("billing_mode") or meta_check.get("billing_mode")) == "prepaid_hold":
+            raise DeploymentStateError(
+                "Prepaid GPU reservations are settled when stopped and cannot be resumed. Launch a new deployment from the GPU Marketplace."
+            )
         self._require_positive_wallet_balance(user_id)
         provider = self.registry.get(row["provider_id"])
         # Stamped before the provider call: the reconciler times out 'provisioning' from this, not created_at,
@@ -1107,6 +1731,13 @@ class GpuDeploymentService:
         updated = self._update_if_status(user_id, deployment_id, (prev_status,), fields, verified=verified)
         if updated is None:
             return self.repo.get(user_id, deployment_id) or {**row, **fields}
+        if prev_status == "provisioning":
+            release_prepaid_hold_for_deployment(
+                self.repo,
+                self._active_wallet_rpc(),
+                updated,
+                reason="Deployment terminated before running",
+            )
         emit_deployment_lifecycle_notification(
             "terminated",
             user_id=user_id,

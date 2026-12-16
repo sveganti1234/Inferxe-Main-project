@@ -88,16 +88,18 @@ def get_latest_provider_health(
 @router.post("/check", response_model=LlmSystemHealthReport)
 async def run_llm_health_check(
     body: Optional[LlmHealthCheckRequest] = None,
-    db: Session = Depends(get_db),
     service: LlmHealthService = Depends(get_llm_health_service),
 ) -> LlmSystemHealthReport:
-    """Trigger an on-demand health check across registered LLM providers."""
+    """Trigger an on-demand health check across registered LLM providers.
+
+    Does not hold a `get_db` session open while awaiting external HTTP calls;
+    `LlmHealthService.check_all()` opens a short-lived session only when persisting.
+    """
     req = body or LlmHealthCheckRequest()
     return await service.check_all(
         include_disabled=req.include_disabled,
         include_unconfigured=req.include_unconfigured,
         persist=req.persist_history,
-        db=db,
     )
 
 

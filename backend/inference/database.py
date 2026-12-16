@@ -90,7 +90,7 @@ def _parse_database_url_safe(db_url: str):
         host=host,
         port=port,
         database=database,
-        query=query,
+        query=query or {},
     )
 
 # Load environment configuration from backend/.env and root .env without overriding existing test env vars
@@ -155,8 +155,8 @@ def _assert_engine_url_allowed(url, label: str) -> None:
 
 def create_app_engine(db_url: str = DATABASE_URL):
     effective_url, _ = _normalize_optional_database_url(db_url)
-    connect_args = {}
-    engine_kwargs = {"pool_pre_ping": True}
+    connect_args: dict[str, bool | int | str | None] = {}
+    engine_kwargs: dict[str, bool | int] = {"pool_pre_ping": True}
 
     db_url_parsed = _parse_database_url_safe(effective_url)
 
@@ -172,11 +172,15 @@ def create_app_engine(db_url: str = DATABASE_URL):
             # plaintext. An explicit ?sslmode= in the URL still wins (e.g. a local test database).
             if "sslmode" not in db_url_parsed.query and (db_url_parsed.host or "").strip("[]").lower() not in LOCAL_DB_HOSTS:
                 connect_args["sslmode"] = "require"
-        # Hold at most one idle connection to share Supavisor session slots with 8002,
-        # while allowing brief overflow when the background reconciler and a user request overlap.
+            # Supavisor transaction-mode pooler (port 6543) does not support server-side prepared statements.
+            if db_url_parsed.get_driver_name() == "psycopg" and db_url_parsed.port == 6543:
+                connect_args["prepare_threshold"] = None
+        # Hold at most one idle connection to share Supavisor slots,
+        # while allowing brief overflow when concurrent requests overlap.
         engine_kwargs["pool_size"] = 1
-        engine_kwargs["max_overflow"] = 2
+        engine_kwargs["max_overflow"] = 0
         engine_kwargs["pool_timeout"] = 5
+        engine_kwargs["pool_recycle"] = 180
         engine_url = db_url_parsed
     else:
         if production_guard_active():

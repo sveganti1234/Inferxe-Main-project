@@ -5,9 +5,13 @@ Deterministic in-memory implementation of BaseGpuProvider for local testing,
 offline development, and CI verification without requiring live API keys.
 """
 
+import json
+import os
+import tempfile
+import threading
 import time
 import uuid
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone
 
 from .base import (
@@ -41,7 +45,7 @@ class MockGpuProvider(BaseGpuProvider):
 
     MOCK_PUBLIC_PORT_BASE = 40000
 
-    def __init__(self):
+    def __init__(self, state_file: Optional[str] = None):
         self._instances: Dict[str, InstanceHandle] = {}
         self._deployment_index: Dict[str, str] = {}
         self._start_times: Dict[str, float] = {}
@@ -49,6 +53,63 @@ class MockGpuProvider(BaseGpuProvider):
         self.authorized_keys: Dict[str, List[str]] = {}
         # The container a real host would run (image, env, published ports); lets tests assert propagation.
         self.containers: Dict[str, Dict] = {}
+        self._state_lock = threading.Lock()
+        if state_file is not None:
+            self._state_file: Optional[str] = state_file
+        else:
+            try:
+                from isolation_guard import is_test_process
+                in_test = is_test_process()
+            except Exception:
+                in_test = False
+            self._state_file = None if in_test else os.path.join(tempfile.gettempdir(), "inferxe_mock_gpu_instances.json")
+        self._load_state()
+
+    def _load_state(self) -> None:
+        if not self._state_file or not os.path.exists(self._state_file):
+            return
+        try:
+            with self._state_lock:
+                with open(self._state_file, "r", encoding="utf-8") as fh:
+                    raw = json.load(fh)
+            for pid, h_data in (raw.get("instances") or {}).items():
+                self._instances[pid] = InstanceHandle.model_validate(h_data)
+            self._deployment_index.update({str(k): str(v) for k, v in (raw.get("deployment_index") or {}).items()})
+            self._start_times.update({str(k): float(v) for k, v in (raw.get("start_times") or {}).items()})
+        except Exception:
+            pass
+
+    def _persist_state(self) -> None:
+        if not self._state_file:
+            return
+        try:
+            with self._state_lock:
+                existing_instances: Dict[str, Any] = {}
+                existing_index: Dict[str, str] = {}
+                existing_starts: Dict[str, float] = {}
+                if os.path.exists(self._state_file):
+                    try:
+                        with open(self._state_file, "r", encoding="utf-8") as fh:
+                            raw = json.load(fh)
+                        existing_instances = dict(raw.get("instances") or {})
+                        existing_index = dict(raw.get("deployment_index") or {})
+                        existing_starts = dict(raw.get("start_times") or {})
+                    except Exception:
+                        pass
+                existing_instances.update({pid: h.model_dump(mode="json") for pid, h in self._instances.items()})
+                existing_index.update(dict(self._deployment_index))
+                existing_starts.update(dict(self._start_times))
+                payload = {
+                    "instances": existing_instances,
+                    "deployment_index": existing_index,
+                    "start_times": existing_starts,
+                }
+                tmp_path = f"{self._state_file}.tmp"
+                with open(tmp_path, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh)
+                os.replace(tmp_path, self._state_file)
+        except Exception:
+            pass
 
     @property
     def provider_id(self) -> str:
@@ -241,9 +302,11 @@ class MockGpuProvider(BaseGpuProvider):
             "env_vars": dict(request.env_vars),
             "service_ports": [p.model_copy() for p in request.service_ports],
         }
+        self._persist_state()
         return handle
 
     async def list_instances(self) -> List[InstanceStatus]:
+        self._load_state()
         statuses: List[InstanceStatus] = []
         for inst_id, handle in self._instances.items():
             if handle.status != InstanceStatusEnum.TERMINATED:
@@ -251,12 +314,18 @@ class MockGpuProvider(BaseGpuProvider):
         return statuses
 
     async def find_instance_by_deployment(self, deployment_id: str) -> Optional[InstanceHandle]:
+        if deployment_id not in self._deployment_index:
+            self._load_state()
         provider_instance_id = self._deployment_index.get(deployment_id)
         if not provider_instance_id:
             return None
+        if provider_instance_id not in self._instances:
+            self._load_state()
         return self._instances.get(provider_instance_id)
 
     async def get_instance_status(self, provider_instance_id: str) -> InstanceStatus:
+        if provider_instance_id not in self._instances:
+            self._load_state()
         if provider_instance_id not in self._instances:
             raise ProviderInstanceNotFoundError(
                 f"Instance '{provider_instance_id}' not found",
@@ -287,21 +356,30 @@ class MockGpuProvider(BaseGpuProvider):
 
     async def pause_instance(self, provider_instance_id: str) -> bool:
         if provider_instance_id not in self._instances:
+            self._load_state()
+        if provider_instance_id not in self._instances:
             raise ProviderInstanceNotFoundError(f"Instance '{provider_instance_id}' not found", provider_id=self.provider_id)
         handle = self._instances[provider_instance_id]
         self._instances[provider_instance_id] = handle.model_copy(update={"status": InstanceStatusEnum.STOPPED})
+        self._persist_state()
         return True
 
     async def resume_instance(self, provider_instance_id: str) -> bool:
         if provider_instance_id not in self._instances:
+            self._load_state()
+        if provider_instance_id not in self._instances:
             raise ProviderInstanceNotFoundError(f"Instance '{provider_instance_id}' not found", provider_id=self.provider_id)
         handle = self._instances[provider_instance_id]
         self._instances[provider_instance_id] = handle.model_copy(update={"status": InstanceStatusEnum.RUNNING})
+        self._persist_state()
         return True
 
     async def terminate_instance(self, provider_instance_id: str) -> bool:
         if provider_instance_id not in self._instances:
+            self._load_state()
+        if provider_instance_id not in self._instances:
             raise ProviderInstanceNotFoundError(f"Instance '{provider_instance_id}' not found", provider_id=self.provider_id)
         handle = self._instances[provider_instance_id]
         self._instances[provider_instance_id] = handle.model_copy(update={"status": InstanceStatusEnum.TERMINATED})
+        self._persist_state()
         return True

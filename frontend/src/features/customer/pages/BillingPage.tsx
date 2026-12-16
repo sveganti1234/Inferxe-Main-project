@@ -7,7 +7,7 @@
  *    WALLET_SELF_RECHARGE_ENABLED is on, and labels each one "Demo top-up" in the history.
  */
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, CreditCard, Info, Plus, Receipt, RefreshCw, Wallet } from 'lucide-react'
 import {
   CURRENCIES,
@@ -51,6 +51,7 @@ import { getSection, sectionHref } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
 import { Field, Segmented, Select, TextInput } from '../ui/controls'
 import { Dialog } from '../ui/Dialog'
+import { RewardsSection } from '../ui/RewardsSection'
 import { Button, ButtonLink, Card, CardHeader, DataTable, Notice, PageHeader, Stat, StatusPill, type Column } from '../ui/primitives'
 import { EmptyState, ErrorState, LoadingBlock, Skeleton } from '../ui/states'
 
@@ -113,8 +114,15 @@ export default function BillingPage() {
   const [displayCurrency, setDisplayCurrency] = usePreferredCurrency()
 
   // "Add money" dialog; ?add=money (the overview's Add money link) opens it on arrival.
+  const { hash } = useLocation()
   const [params, setParams] = useSearchParams()
   const [addOpen, setAddOpen] = useState(() => params.get('add') === 'money')
+
+  useEffect(() => {
+    if (hash === '#rewards-discounts') {
+      document.getElementById('rewards-discounts')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [hash])
   const [topUpCurrency, setTopUpCurrency] = useState<CurrencyCode>(() => displayCurrency)
   const [amountText, setAmountText] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
@@ -680,6 +688,8 @@ export default function BillingPage() {
           </div>
         </form>
       </Dialog>
+
+      <RewardsSection id="rewards-discounts" />
 
       <section className="cx-section" aria-labelledby="cx-pricing-title">
         <Card>

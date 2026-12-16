@@ -36,6 +36,7 @@ import { newOrderNumber } from '../data/orderNumber'
 import { createOrder } from '../data/serviceClients'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
+import { CHECKOUT_COUPON_STORAGE_KEY } from '../ui/RewardsSection'
 import { Button, ButtonLink, Card, StatusPill } from '../ui/primitives'
 
 const DURATION_OPTIONS = [4, 12, 24, 72]
@@ -72,7 +73,17 @@ export default function CheckoutPage() {
   const [selectedGpuId, setSelectedGpuId] = useState<string>(initialGpuId)
   const [duration, setDuration] = useState<number>(initialDuration)
   const [couponInput, setCouponInput] = useState<string>('')
-  const [appliedCoupon, setAppliedCoupon] = useState<CheckoutCoupon | null>(null)
+  const [appliedCoupon, setAppliedCoupon] = useState<CheckoutCoupon | null>(() => {
+    const queryCode = (searchParams.get('coupon') || '').trim().toUpperCase()
+    if (queryCode && VALID_COUPONS[queryCode]) return VALID_COUPONS[queryCode]
+    try {
+      const storedCode = window.sessionStorage.getItem(CHECKOUT_COUPON_STORAGE_KEY)?.trim().toUpperCase() || ''
+      if (storedCode && VALID_COUPONS[storedCode]) return VALID_COUPONS[storedCode]
+    } catch {
+      // Ignore storage failures
+    }
+    return null
+  })
   const [couponError, setCouponError] = useState<string>('')
   const [paymentMethod, setPaymentMethod] = useState<'wallet' | 'card'>('wallet')
   const [isProcessing, setIsProcessing] = useState<boolean>(false)
@@ -119,6 +130,11 @@ export default function CheckoutPage() {
     if (matched) {
       setAppliedCoupon(matched)
       setCouponInput('')
+      try {
+        window.sessionStorage.setItem(CHECKOUT_COUPON_STORAGE_KEY, matched.code)
+      } catch {
+        // Ignore storage failures
+      }
     } else {
       setCouponError('Invalid or expired coupon code. Try INFERXE10, FRIEND15 or LAUNCH50.')
     }
@@ -128,6 +144,11 @@ export default function CheckoutPage() {
   const handleRemoveCoupon = () => {
     setAppliedCoupon(null)
     setCouponError('')
+    try {
+      window.sessionStorage.removeItem(CHECKOUT_COUPON_STORAGE_KEY)
+    } catch {
+      // Ignore storage failures
+    }
   }
 
   // Payment & Reservation Simulation
@@ -183,6 +204,11 @@ export default function CheckoutPage() {
 
     try {
       await createOrder(payload)
+      try {
+        window.sessionStorage.removeItem(CHECKOUT_COUPON_STORAGE_KEY)
+      } catch {
+        // Ignore storage failures
+      }
       if (refresh) refresh()
     } catch (err) {
       setIsProcessing(false)
