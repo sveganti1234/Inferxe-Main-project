@@ -13,6 +13,8 @@ import contextlib
 import inspect
 import logging
 import math
+import os
+import socket
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -38,6 +40,11 @@ from providers.types import DEFAULT_SERVING_IMAGE, ContainerConfig, GpuOffering,
 logger = logging.getLogger("inferxe.gpu_deployments")
 
 DEFAULT_PROVIDER_TIMEOUT_SECONDS = 60.0
+
+
+def get_mock_owner_id() -> str:
+    """Stable identifier for this machine/environment so remote mock reconcilers do not terminate local mock GPUs."""
+    return (os.environ.get("INFERXE_MOCK_OWNER_ID") or socket.gethostname() or "local").strip()
 ERROR_MESSAGE_MAX = 500
 MAX_PREPAID_DURATION_HOURS = 168
 GST_RATE = Decimal("0.18")
@@ -929,6 +936,7 @@ class GpuDeploymentService:
             "requested_provider_id": req_provider,
             "requested_region": req_region,
             "ssh_keys": [{"id": str(k.id), "fingerprint": k.fingerprint} for k in keys],
+            **({"mock_owner_id": get_mock_owner_id()} if provider.provider_id == "mock" else {}),
             **llm_deployment_meta,
             **({"workload": "notebook"} if notebook else {}),
             # Env values are never stored: they may carry secrets. Names are enough to audit what was sent.
@@ -1599,6 +1607,13 @@ class GpuDeploymentService:
             updated = self._update_if_status(row["user_id"], row["id"], (prev_status,), fields, verified=verified)
             if updated is None:
                 return self.repo.get(row["user_id"], row["id"]) or row
+            if not verified and new_status in ("terminated", "failed"):
+                release_prepaid_hold_for_deployment(
+                    self.repo,
+                    updated["user_id"],
+                    updated,
+                    reason="provider_instance_missing",
+                )
             if emit_notification:
                 self._emit_transition_notification(updated, prev_status=prev_status, repo=self.repo)
             return updated

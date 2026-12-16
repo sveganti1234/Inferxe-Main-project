@@ -25,6 +25,7 @@ from inference.gpu_deployment_service import (
     GpuDeploymentService,
     _KeyLockPool,
     _status_fields,
+    get_mock_owner_id,
     record_run_usage,
     record_deployment_lifecycle_event,
     release_prepaid_hold_for_deployment,
@@ -253,6 +254,10 @@ class DeploymentReconciler:
 
         # 3. Refresh active deployments & enforce reserved_until expiry / unattached notebook cleanup.
         if status in ACTIVE_STATUSES and row.get("provider_instance_id"):
+            if row.get("provider_id") == "mock":
+                owner_id = (row.get("metadata") or {}).get("mock_owner_id")
+                if owner_id and owner_id != get_mock_owner_id():
+                    return row
             try:
                 row = self.deployments.get(row["user_id"], row["id"])
             except DeploymentNotFoundError:

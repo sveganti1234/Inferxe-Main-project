@@ -567,6 +567,104 @@ class TestGpuPrepaidBillingFlow(unittest.TestCase):
             rpc_ixw01.call("wallet_reserve", {"p_user_id": "alice", "p_reference": "r", "p_amount": "10", "p_kind": "gpu_runtime", "p_ttl_seconds": 3600})
         self.assertEqual(ctx.exception.status_code, 402)
 
+    def test_mock_provider_persists_running_instance_across_restart(self):
+        import asyncio
+        import tempfile
+        from providers.mock_adapter import MockGpuProvider
+        from providers.types import InstanceStatusEnum, ProvisionRequest
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_path = f"{tmpdir}/mock_state.json"
+            p1 = MockGpuProvider(state_file=state_path)
+            handle = asyncio.run(
+                p1.provision_instance(
+                    ProvisionRequest(
+                        deployment_id="dep-restart-1",
+                        customer_id="alice",
+                        model_name="Llama 3.1 8B Instruct",
+                        gpu_id="l4",
+                        region="in-south-1",
+                    )
+                )
+            )
+            self.assertEqual(handle.status, InstanceStatusEnum.RUNNING)
+
+            p2 = MockGpuProvider(state_file=state_path)
+            status_after = asyncio.run(p2.get_instance_status(handle.provider_instance_id))
+            self.assertEqual(status_after.status, InstanceStatusEnum.RUNNING)
+
+    def test_postgres_deployment_repo_retries_transient_operational_error_on_list(self):
+        from sqlalchemy.exc import OperationalError
+        from inference.supabase_deployments import PostgresDeploymentRepository
+
+        class FlakyConn:
+            def __init__(self, attempts):
+                self.attempts = attempts
+
+            def __enter__(self):
+                self.attempts["n"] += 1
+                if self.attempts["n"] == 1:
+                    raise OperationalError("SELECT 1", {}, Exception("EMAXCONNSESSION"))
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, *args, **kwargs):
+                return self
+
+            def mappings(self):
+                return self
+
+            def all(self):
+                return []
+
+        class FlakyEngine:
+            dialect = type("D", (), {"name": "postgresql"})()
+
+            def __init__(self):
+                self.attempts = {"n": 0}
+
+            def connect(self):
+                return FlakyConn(self.attempts)
+
+        repo = PostgresDeploymentRepository(engine=FlakyEngine())
+        repo._col_cache["deployments"] = {"id": "uuid", "user_id": "text", "provider_id": "text"}
+        rows = repo.list("alice")
+        self.assertEqual(rows, [])
+        self.assertEqual(repo._engine.attempts["n"], 2)
+
+    def test_remote_mock_reconciler_skips_other_hosts_mock_deployment(self):
+        import os
+        from unittest.mock import patch
+        from inference.deployment_reconciler import DeploymentReconciler
+
+        with patch.dict(os.environ, {"INFERXE_MOCK_OWNER_ID": "local-host"}):
+            created = self.service.create(
+                user_id="alice",
+                name="owned-mock-dep",
+                model_name="Llama 3.1 8B Instruct",
+                gpu_id="l4",
+                provider_id="mock",
+                region="in-south-1",
+                duration_hours=24,
+            )
+            self.assertEqual(created["status"], "running")
+            self.assertEqual(created["metadata"]["mock_owner_id"], "local-host")
+
+        remote_registry = ProviderRegistry(enabled=["mock"], discover_plugins=False)
+        remote_service = GpuDeploymentService(
+            repo=self.repo, ssh_repo=self.ssh_repo, registry=remote_registry, wallet_rpc=self.wallet
+        )
+        remote_reconciler = DeploymentReconciler(deployments=remote_service, notebooks=None)
+        with patch.dict(os.environ, {"INFERXE_MOCK_OWNER_ID": "remote-host"}):
+            remote_reconciler._reconcile_deployment(
+                self.repo.get("alice", created["id"]),
+                datetime.now(timezone.utc),
+                remote_reconciler._make_report() if hasattr(remote_reconciler, "_make_report") else __import__("inference.deployment_reconciler", fromlist=["ReconciliationReport"]).ReconciliationReport(),
+            )
+        self.assertEqual(self.repo.get("alice", created["id"])["status"], "running")
+
 
 if __name__ == "__main__":
     unittest.main()

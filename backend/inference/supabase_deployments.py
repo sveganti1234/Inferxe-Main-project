@@ -592,6 +592,20 @@ class PostgresDeploymentRepository:
             raise DeploymentStoreUnavailableError("Unexpected response creating deployment.")
         return _serialize_row(created, trim_currency=True)
 
+    def _run_read(self, op_name: str, fn: Any) -> Any:
+        import time as _time
+        from sqlalchemy.exc import OperationalError as _OpErr
+        for attempt in range(3):
+            try:
+                return fn()
+            except _OpErr as err:
+                if attempt < 2:
+                    _time.sleep(0.15 * (attempt + 1))
+                    continue
+                self._handle_sql_error(op_name, err)
+            except SQLAlchemyError as err:
+                self._handle_sql_error(op_name, err)
+
     def get(self, user_id: str, deployment_id: str) -> Optional[Dict[str, Any]]:
         clean_id = self._uuid_str(deployment_id)
         if not clean_id:
@@ -603,11 +617,10 @@ class PostgresDeploymentRepository:
             f"SELECT {select_cols} FROM {tbl} "
             "WHERE id = :id AND user_id = :user_id LIMIT 1"
         )
-        try:
+        def _exec():
             with self._engine.connect() as conn:
-                row = conn.execute(stmt, {"id": clean_id, "user_id": clean_user}).mappings().first()
-        except SQLAlchemyError as err:
-            self._handle_sql_error("get", err)
+                return conn.execute(stmt, {"id": clean_id, "user_id": clean_user}).mappings().first()
+        row = self._run_read("get", _exec)
         return _serialize_row(row, trim_currency=True) if row is not None else None
 
     def get_by_idempotency_key(self, user_id: str, key: str) -> Optional[Dict[str, Any]]:
@@ -618,11 +631,10 @@ class PostgresDeploymentRepository:
             f"SELECT {select_cols} FROM {tbl} "
             "WHERE user_id = :user_id AND idempotency_key = :key LIMIT 1"
         )
-        try:
+        def _exec():
             with self._engine.connect() as conn:
-                row = conn.execute(stmt, {"user_id": clean_user, "key": key}).mappings().first()
-        except SQLAlchemyError as err:
-            self._handle_sql_error("get_by_idempotency_key", err)
+                return conn.execute(stmt, {"user_id": clean_user, "key": key}).mappings().first()
+        row = self._run_read("get_by_idempotency_key", _exec)
         return _serialize_row(row, trim_currency=True) if row is not None else None
 
     def list(self, user_id: str) -> List[Dict[str, Any]]:
@@ -634,11 +646,10 @@ class PostgresDeploymentRepository:
             "WHERE user_id = :user_id AND provider_id IS NOT NULL "
             "ORDER BY created_at DESC"
         )
-        try:
+        def _exec():
             with self._engine.connect() as conn:
-                rows = conn.execute(stmt, {"user_id": clean_user}).mappings().all()
-        except SQLAlchemyError as err:
-            self._handle_sql_error("list", err)
+                return conn.execute(stmt, {"user_id": clean_user}).mappings().all()
+        rows = self._run_read("list", _exec)
         return [_serialize_row(r, trim_currency=True) for r in rows]
 
     def _build_update(self, fields: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any]]:

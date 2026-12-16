@@ -177,6 +177,7 @@ def create_app_engine(db_url: str = DATABASE_URL):
         engine_kwargs["pool_size"] = 1
         engine_kwargs["max_overflow"] = 2
         engine_kwargs["pool_timeout"] = 5
+        engine_kwargs["pool_recycle"] = 180
         engine_url = db_url_parsed
     else:
         if production_guard_active():
