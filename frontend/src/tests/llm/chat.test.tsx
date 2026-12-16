@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { ensureFreshSession } from '../../lib/authStore'
 import { ChatPanel } from '../../features/llm/components/ChatPanel'
-import { formatPrice, trimHistory, type ChatMessage } from '../../features/llm/data/chatClient'
+import { fetchUsage, formatPrice, trimHistory, type ChatMessage } from '../../features/llm/data/chatClient'
 import { jsonResponse } from '../customer/fixtures'
 
 vi.mock('../../lib/authStore', () => ({
@@ -129,6 +129,42 @@ afterEach(() => {
 })
 
 describe('LLM portal Playground', () => {
+  it('loads the customer-scoped usage summary and sanitized request details', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse(200, {
+      requests: 1,
+      successful: 1,
+      failed: 0,
+      input_tokens: 12,
+      output_tokens: 5,
+      cost: 0.0004,
+      avg_latency_ms: 840,
+      records: [{
+        id: 'request-1',
+        created_at: '2026-12-10T10:00:00Z',
+        model: 'groq/model',
+        provider: 'groq',
+        input_tokens: 12,
+        output_tokens: 5,
+        total_tokens: 17,
+        latency_ms: 840,
+        status: 'success',
+        cost: 0.0004,
+        error_message: null,
+      }],
+    }))
+
+    const usage = await fetchUsage()
+
+    expect(usage).toMatchObject({
+      requests: 1,
+      successful: 1,
+      tokens: 17,
+      records: [{ id: 'request-1', totalTokens: 17, model: 'groq/model' }],
+    })
+    expect(String(mockFetch.mock.calls[0]?.[0])).toContain('/api/v1/usage?limit=1000&include_records=true')
+    expect((mockFetch.mock.calls[0]?.[1]?.headers as Record<string, string>).Authorization).toBe('Bearer cognito.id.token')
+  })
+
   it('renders the Playground stage with suggestions, enabled models in the picker, and streams via POST /api/v1/chat/completions', async () => {
     const bodies = gateway()
     await render()

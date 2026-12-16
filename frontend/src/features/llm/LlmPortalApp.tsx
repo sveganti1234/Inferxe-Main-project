@@ -16,6 +16,8 @@ import BillingPage from './pages/BillingPage'
 import ChatPage from './pages/ChatPage'
 import ModelsPage from './pages/ModelsPage'
 import ModelDetailPage from './pages/ModelDetailPage'
+import WishlistPage from './pages/WishlistPage'
+import OrdersHistoryPage from './pages/OrdersHistoryPage'
 import OverviewPage from './pages/OverviewPage'
 import SettingsPage from './pages/SettingsPage'
 import PlannedPage from './pages/PlannedPage'
@@ -45,8 +47,11 @@ export default function LlmPortalApp() {
         <Route index element={<OverviewPage />} />
         <Route path={sub(LLM_PATHS.models)} element={<ModelsPage />} />
         <Route path={`${sub(LLM_PATHS.models)}/:modelId`} element={<ModelDetailPage />} />
+        <Route path={sub(LLM_PATHS.wishlist)} element={<WishlistPage />} />
         <Route path={sub(LLM_PATHS.playground)} element={<ChatPage />} />
         <Route path={sub(LLM_PATHS.apiKeys)} element={<ApiKeysPage />} />
+        <Route path={sub(LLM_PATHS.ordersHistory)} element={<OrdersHistoryPage />} />
+        <Route path={sub(LLM_PATHS.usage)} element={<Navigate to={LLM_PATHS.billing} replace />} />
         <Route path={sub(LLM_PATHS.billing)} element={<BillingPage />} />
         <Route path={sub(LLM_PATHS.settings)} element={<SettingsPage />} />
         <Route path={sub(LLM_PATHS.notifications)} element={<LlmNotificationsRoute />} />

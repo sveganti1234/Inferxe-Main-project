@@ -8,6 +8,7 @@ import { useConsoleTheme } from '../../customer/shell/useConsoleTheme'
 import { CustomerToastViewport } from '../../customer/ui/CustomerToast'
 import { LLM_NAV } from '../navigation'
 import { LLM_PORTAL_PATH } from '../paths'
+import { LlmWishlistProvider } from '../data/LlmWishlistContext'
 import { LlmTopbar } from './LlmTopbar'
 
 /** The LLM portal frame: sidebar, topbar (search / theme / account) and page outlet. */
@@ -91,24 +92,26 @@ export function LlmShell() {
           </div>
         </aside>
 
-        <div className="llm-stage">
-          <LlmTopbar
-            displayName={name}
-            email={email}
-            initials={initials}
-            unreadCount={signals.unreadCount}
-            theme={theme}
-            onToggleTheme={toggleTheme}
-            onToggleNav={() => setCollapsed((c) => !c)}
-            navCollapsed={collapsed}
-            onSignOut={() => void performSignOut('/')}
-          />
-          <div className="llm-scroll">
-            <main className="llm-main" id="llm-main">
-              <Outlet context={theme} />
-            </main>
+        <LlmWishlistProvider key={sessionUserId ?? 'anonymous'} userId={sessionUserId}>
+          <div className="llm-stage">
+            <LlmTopbar
+              displayName={name}
+              email={email}
+              initials={initials}
+              unreadCount={signals.unreadCount}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+              onToggleNav={() => setCollapsed((c) => !c)}
+              navCollapsed={collapsed}
+              onSignOut={() => void performSignOut('/')}
+            />
+            <div className="llm-scroll">
+              <main className="llm-main" id="llm-main">
+                <Outlet context={theme} />
+              </main>
+            </div>
           </div>
-        </div>
+        </LlmWishlistProvider>
       </div>
       <CustomerToastViewport userId={sessionUserId} portal="llm" />
     </div>

@@ -71,6 +71,7 @@ const QUICK_ACTIONS = [
   { to: '/dashboard/users/add', label: 'Add a user', hint: 'Create a platform account', icon: UserPlus, adminOnly: false },
   { to: '/dashboard/customers', label: 'Manage customers', hint: 'Accounts, plans and status', icon: Users, adminOnly: false },
   { to: '/dashboard/gpu-health', label: 'Check GPU health', hint: 'Fleet health and readiness', icon: ActivityIcon, adminOnly: true },
+  { to: '/dashboard/llm-health', label: 'Check LLM health', hint: 'Provider health and diagnostics', icon: ActivityIcon, adminOnly: true },
   { to: '/dashboard/keys', label: 'Monitor API keys', hint: 'Key usage and revocations', icon: KeyRound, adminOnly: false },
 ]
 
@@ -471,7 +472,10 @@ export function AdminShell() {
   const adminAdministrationItems: NavItem[] = [
     { label: 'Admin Console', to: '/dashboard', icon: LayoutDashboard },
     ...(!isSuperAdmin
-      ? [{ label: 'GPU Health Engine', to: '/dashboard/gpu-health', icon: ActivityIcon }]
+      ? [
+          { label: 'GPU Health Engine', to: '/dashboard/gpu-health', icon: ActivityIcon },
+          { label: 'LLM Health Engine', to: '/dashboard/llm-health', icon: ActivityIcon },
+        ]
       : []),
     { label: 'Customer Management', to: '/dashboard/customers', icon: Users },
     { label: 'Users Directory', to: '/dashboard/users', icon: Users },
@@ -483,7 +487,6 @@ export function AdminShell() {
   const adminProviderManagementItems: NavItem[] = [
     { label: 'Provider Overview', to: '/dashboard/provider', icon: Server },
     { label: 'GPU Listings', to: '/dashboard/provider/listings', icon: Cpu },
-    { label: 'Capacity & Health', to: '/dashboard/provider/capacity', icon: ActivityIcon },
     { label: 'Workloads', to: '/dashboard/provider/workloads', icon: Wrench },
     { label: 'Provider Analytics', to: '/dashboard/provider/analytics', icon: BarChart3 },
     { label: 'Earnings & Payouts', to: '/dashboard/provider/earnings', icon: Wallet },

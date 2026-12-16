@@ -7,7 +7,7 @@
  * the backend derives user_id strictly from the JWT 'sub' claim.
  */
 
-import { getSession, ensureFreshSession } from './authStore'
+import { ensureFreshSession } from './authStore'
 import { sessionAuthHeaders } from './sessionAuth'
 import { apiErrorDetail } from './apiConfig'
 import type { CurrencyCode } from './currency'
@@ -70,7 +70,7 @@ export interface WalletRefundResult {
  * Validates that the token looks like a real JWT (three base64url parts)
  * and is not a demo bypass token. Demo tokens (e.g. 'ix-demo-...',
  * 'ix-tok-...') are rejected before any request reaches the backend,
- * preventing unnecessary 401 errors and silent localStorage fallback.
+ * preventing unnecessary 401 errors from unauthenticated wallet requests.
  */
 function isValidJwtFormat(token: string): boolean {
   if (!token || typeof token !== 'string') return false
@@ -80,9 +80,7 @@ function isValidJwtFormat(token: string): boolean {
   return !firstPart.startsWith('ix-demo') && !firstPart.startsWith('ix-tok')
 }
 
-function getAuthHeaders(): HeadersInit {
-  const session = getSession()
-  const token = session?.token || ''
+function getAuthHeaders(token: string): HeadersInit {
   return {
     'Content-Type': 'application/json',
     Accept: 'application/json',
@@ -130,7 +128,7 @@ export async function fetchWalletBalance(): Promise<{
 
     const res = await fetch(`${NOTIFICATIONS_API_BASE}/api/wallet/balance`, {
       method: 'GET',
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders(session.token),
     })
 
     if (res.status === 401) {
@@ -189,7 +187,7 @@ export async function topUpWallet(
 
     const res = await fetch(`${NOTIFICATIONS_API_BASE}/api/wallet/transactions`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders(session.token),
       body: JSON.stringify({
         amount,
         currency,
@@ -248,7 +246,7 @@ export async function fetchWalletTransactionHistory(
   unauthorized?: boolean
 }> {
   try {
-    const session = getSession()
+    const session = await ensureFreshSession()
     if (!session?.token) {
       return { ok: false, unauthorized: true, error: 'Please sign in to view transaction history.' }
     }
@@ -261,7 +259,7 @@ export async function fetchWalletTransactionHistory(
       `${NOTIFICATIONS_API_BASE}/api/wallet/transactions/history?limit=${limit}&offset=${offset}`,
       {
         method: 'GET',
-        headers: getAuthHeaders(),
+        headers: getAuthHeaders(session.token),
       },
     )
 
@@ -302,7 +300,7 @@ export async function refundWallet(
   unauthorized?: boolean
 }> {
   try {
-    const session = getSession()
+    const session = await ensureFreshSession()
     if (!session?.token) {
       return { ok: false, unauthorized: true, error: 'Please sign in to request a wallet refund.' }
     }
@@ -320,7 +318,7 @@ export async function refundWallet(
 
     const res = await fetch(`${NOTIFICATIONS_API_BASE}/api/wallet/refund`, {
       method: 'POST',
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders(session.token),
       body: JSON.stringify({
         original_transaction_id,
         amount,
