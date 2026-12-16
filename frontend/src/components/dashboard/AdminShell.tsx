@@ -487,7 +487,6 @@ export function AdminShell() {
   const adminProviderManagementItems: NavItem[] = [
     { label: 'Provider Overview', to: '/dashboard/provider', icon: Server },
     { label: 'GPU Listings', to: '/dashboard/provider/listings', icon: Cpu },
-    { label: 'Capacity & Health', to: '/dashboard/provider/capacity', icon: ActivityIcon },
     { label: 'Workloads', to: '/dashboard/provider/workloads', icon: Wrench },
     { label: 'Provider Analytics', to: '/dashboard/provider/analytics', icon: BarChart3 },
     { label: 'Earnings & Payouts', to: '/dashboard/provider/earnings', icon: Wallet },
