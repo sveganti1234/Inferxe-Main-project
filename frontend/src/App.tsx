@@ -239,8 +239,8 @@ export default function App() {
               <Route path="/dashboard/provider/workloads" element={<MarketplaceWorkspace />} />
               <Route path="/dashboard/provider/analytics" element={<MarketplaceWorkspace />} />
               <Route path="/dashboard/provider/earnings" element={<MarketplaceWorkspace />} />
-              <Route path="/dashboard/provider/integrations" element={<MarketplaceWorkspace />} />
               <Route path="/dashboard/provider/profile" element={<MarketplaceWorkspace />} />
+              <Route path="/dashboard/provider/integrations" element={<Navigate to="/dashboard/provider/listings" replace />} />
               <Route path="/dashboard/provider/*" element={<MarketplaceWorkspace />} />
             </Route>
             <Route

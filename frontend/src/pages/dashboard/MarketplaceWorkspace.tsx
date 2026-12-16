@@ -5,13 +5,13 @@ import {
   Activity, Archive, ArrowDownToLine, ArrowUpDown, Bell, Check, ChevronDown, ChevronRight,
   CircleDollarSign, Copy, Cpu, Download, Eye, EyeOff, FileText,
   Heart, Info, KeyRound, LayoutGrid, List, Lock, MapPin, Play, Plus,
-  Search, Server, Settings2, Share2, ShieldCheck, Terminal,
+  Search, Server, Share2, ShieldCheck, Terminal,
   Trash2, TrendingUp, User, Users, Wallet, Wrench, X, Zap,
 } from 'lucide-react'
 import { DashboardLayout } from '../../components/dashboard/DashboardLayout'
 import { AdminGuard } from '../../components/auth/AdminGuard'
 import { usePageMeta } from '../../lib/hooks'
-import { MODELS, QUANTS, type Quant } from '../../data/gpus'
+import { GPUS, MODELS, QUANTS, type Quant } from '../../data/gpus'
 import { estimateMemory, recommend, fmtGB, inr } from '../../lib/calc'
 import { getSession, ensureFreshSession, saveSession, changeUserPassword, getUserPasswordLastUpdated } from '../../lib/authStore'
 import {
@@ -134,6 +134,20 @@ const initialListings: Listing[] = [
   { id: 'gpu-104', name: 'NVIDIA H100 SXM5', gpu: 'H100', vram: '80 GB', region: 'Mumbai, IN', quantity: 8, price: 275, status: 'Available', arch: 'Hopper', bandwidth: '3350 GB/s', tflops: '134.0 TFLOPS' },
   { id: 'gpu-105', name: 'NVIDIA H200', gpu: 'H200', vram: '141 GB', region: 'Delhi, IN', quantity: 2, price: 340, status: 'Maintenance', arch: 'Hopper', bandwidth: '4800 GB/s', tflops: '140.0 TFLOPS' },
 ]
+
+/** Catalog + marketplace extras for Add GPU Listing. */
+const LISTING_GPU_OPTIONS: { label: string; vram: string; price: string }[] = [
+  ...GPUS.map((g) => ({
+    label: g.name.startsWith('NVIDIA') ? g.name : `NVIDIA ${g.name.replace(/\s+class$/i, '')}`,
+    vram: g.vramLabel.includes('GB') ? g.vramLabel : g.vram != null ? `${g.vram} GB` : g.vramLabel,
+    price: g.rate != null ? String(g.rate) : '',
+  })),
+  { label: 'NVIDIA A100', vram: '80 GB', price: '210' },
+  { label: 'NVIDIA A100 80GB', vram: '80 GB', price: '210' },
+  { label: 'NVIDIA H100 SXM5', vram: '80 GB', price: '275' },
+].filter((opt, idx, arr) => arr.findIndex((x) => x.label === opt.label) === idx)
+
+const LISTING_GPU_CUSTOM = '__custom__'
 
 const initialDeployments: Deployment[] = [
   { id: 'dep-1042', name: 'qwen-chat-staging', model: 'Qwen2.5 7B Instruct', gpu: 'L4', region: 'Hyderabad, IN', status: 'Running', hourlyRate: 60 },
@@ -266,7 +280,6 @@ const pageInfo: Record<string, { title: string; description: string; group: 'cus
   'provider/workloads': { title: 'Workloads', description: 'Review example workloads allocated to your listed GPUs.', group: 'admin' },
   'provider/analytics': { title: 'Provider Analytics', description: 'Inspect illustrative utilization, uptime and workload performance.', group: 'admin' },
   'provider/earnings': { title: 'Earnings & Payouts', description: 'Review estimated provider earnings and sample payout history.', group: 'admin' },
-  'provider/integrations': { title: 'Integrations & Maintenance', description: 'Track demo integration status and mark listings for maintenance.', group: 'admin' },
   'provider/profile': { title: 'Provider Profile', description: 'Datacenter facilities, tier specifications, and payout details.', group: 'admin' },
   'users/map': { title: 'Sovereign Nodes Map', description: 'Geographic distribution of users and cluster nodes.', group: 'admin' },
 }
@@ -657,6 +670,7 @@ type ToastNotice = {
   // Provider State
   const [showAddListing, setShowAddListing] = useState(false)
   const [listingForm, setListingForm] = useState({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
+  const [listingGpuSelect, setListingGpuSelect] = useState('NVIDIA L4')
   const [editingListing, setEditingListing] = useState<Listing | null>(null)
   const [isSavingListing, setIsSavingListing] = useState(false)
   const editIdempotencyKeyRef = useRef<string>('')
@@ -1328,21 +1342,29 @@ type ToastNotice = {
       }
 
       const persisted = res.data?.listing
+      const catalogMatch = LISTING_GPU_OPTIONS.find((o) => o.label === cleanGpuName)
       const item: Listing = {
         id: persisted?.id || `gpu-${Date.now()}`,
         name: cleanGpuName,
-        gpu: cleanGpuName.replace('NVIDIA ', ''),
-        vram: listingForm.vram,
+        gpu: cleanGpuName.replace(/^NVIDIA\s+/i, ''),
+        vram: listingForm.vram || catalogMatch?.vram || '24 GB',
         region: cleanRegion,
         quantity: quantityNum,
         price: persisted?.price || priceNum,
         status: 'Available',
+        arch: persisted?.architecture || undefined,
       }
 
-      setListings((prev) => [item, ...prev])
+      setListings((prev) => {
+        const next = [item, ...prev]
+        saveStore(STORE.listings, next)
+        return next
+      })
       setShowAddListing(false)
+      setListingGpuSelect('NVIDIA L4')
+      setListingForm({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
       createIdempotencyKeyRef.current = ''
-      flash(`New GPU listing "${item.name}" added to inventory.`)
+      flash(`New GPU listing "${item.name}" added — visible on the customer GPU portal.`)
     } catch (err: any) {
       flash('Failed to add GPU listing', err?.message || 'Network error occurred.')
     } finally {
@@ -1400,6 +1422,15 @@ type ToastNotice = {
       type: 'Billing',
     })
     flash(`Payout request ${nextId} of ${money(numericPayout)} submitted successfully!`)
+  }
+
+  const handleMarkPayoutPaid = (id: string) => {
+    const updated = payoutHistory.map((row) =>
+      row.id === id && row.status !== 'Paid' ? { ...row, status: 'Paid' as const } : row
+    )
+    setPayoutHistory(updated)
+    saveStore(STORE.payouts, updated)
+    flash(`Settlement ${id} marked as Paid.`)
   }
 
   const handleSendTestNotification = () => {
@@ -2698,6 +2729,10 @@ type ToastNotice = {
                 onClick={() => {
                   if (showAddListing) createIdempotencyKeyRef.current = ''
                   setEditingListing(null)
+                  if (!showAddListing) {
+                    setListingGpuSelect('NVIDIA L4')
+                    setListingForm({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
+                  }
                   setShowAddListing(!showAddListing)
                 }}
               >
@@ -2711,24 +2746,42 @@ type ToastNotice = {
                 <label>
                   GPU Model
                   <select
-                    value={listingForm.gpu}
+                    value={listingGpuSelect}
                     disabled={isSavingListing}
                     onChange={(e) => {
                       const v = e.target.value
+                      setListingGpuSelect(v)
+                      if (v === LISTING_GPU_CUSTOM) {
+                        setListingForm({ ...listingForm, gpu: '' })
+                        return
+                      }
+                      const match = LISTING_GPU_OPTIONS.find((o) => o.label === v)
                       setListingForm({
                         ...listingForm,
                         gpu: v,
-                        vram: v.includes('L40S') ? '48 GB' : v.includes('H100') || v.includes('A100') ? '80 GB' : v.includes('H200') ? '141 GB' : '24 GB',
+                        vram: match?.vram || listingForm.vram,
+                        price: match?.price || listingForm.price,
                       })
                     }}
                   >
-                    <option>NVIDIA L4</option>
-                    <option>NVIDIA L40S</option>
-                    <option>NVIDIA A100</option>
-                    <option>NVIDIA H100</option>
-                    <option>NVIDIA H200</option>
+                    {LISTING_GPU_OPTIONS.map((o) => (
+                      <option key={o.label} value={o.label}>{o.label}</option>
+                    ))}
+                    <option value={LISTING_GPU_CUSTOM}>Custom GPU…</option>
                   </select>
                 </label>
+                {listingGpuSelect === LISTING_GPU_CUSTOM && (
+                  <label>
+                    Custom GPU Name
+                    <input
+                      required
+                      disabled={isSavingListing}
+                      placeholder="e.g. NVIDIA RTX 6000 Ada"
+                      value={listingForm.gpu}
+                      onChange={(e) => setListingForm({ ...listingForm, gpu: e.target.value })}
+                    />
+                  </label>
+                )}
                 <label>
                   VRAM
                   <input
@@ -3106,7 +3159,21 @@ type ToastNotice = {
                           <td>{money(row.gross)}</td>
                           <td>{money(row.fee)}</td>
                           <td>{money(row.net)}</td>
-                          <td><StatusBadge>{row.status}</StatusBadge></td>
+                          <td>
+                            {row.status === 'Paid' ? (
+                              <StatusBadge>{row.status}</StatusBadge>
+                            ) : (
+                              <button
+                                type="button"
+                                className="mw-secondary"
+                                style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+                                title="Mark this settlement as Paid"
+                                onClick={() => handleMarkPayoutPaid(row.id)}
+                              >
+                                Mark Paid
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                   </tbody>
@@ -3118,54 +3185,7 @@ type ToastNotice = {
         )}
 
         {/* ───────────────────────────────────────────────────────────
-            17. PROVIDER INTEGRATIONS (route === 'provider/integrations')
-            ─────────────────────────────────────────────────────────── */}
-        {route === 'provider/integrations' && (
-          <>
-            <div className="mw-panel">
-              <div className="mw-panel-head">
-                <h3>Adapter Integrations</h3>
-                <StatusBadge>Demo mode</StatusBadge>
-              </div>
-              {[
-                { name: 'Provider REST Adapter', detail: 'Contract defined in OpenAPI specifications', status: 'Not connected' },
-                { name: 'Telemetry Streaming WebSocket', detail: 'Real-time TTFT and throughput synchronization', status: 'Not connected' },
-                { name: 'Automated Node Provisioner', detail: 'Container daemon for dynamic scaling', status: 'Not connected' },
-              ].map((x) => (
-                <div className="mw-list-row" key={x.name}>
-                  <span className="mw-icon-box"><Settings2 size={18} /></span>
-                  <div className="mw-list-main">
-                    <strong>{x.name}</strong>
-                    <small>{x.detail}</small>
-                  </div>
-                  <StatusBadge>{x.status}</StatusBadge>
-                  <button
-                    className="mw-secondary"
-                    onClick={() => flash('Integration setup requires backend credentials and provider adapter implementation.')}
-                  >
-                    Configure
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            <div className="mw-panel">
-              <div className="mw-panel-head">
-                <h3>Maintenance Configuration</h3>
-              </div>
-              <div style={{ padding: 18 }}>
-                <p className="muted" style={{ margin: 0, fontSize: '0.8rem', lineHeight: 1.6 }}>
-                  Mark listings under maintenance or adjust scheduled downtime in the{' '}
-                  <Link to="/dashboard/provider/capacity" style={{ color: 'var(--brand-hi)' }}>Capacity Management</Link>{' '}
-                  tab. Maintenance states are propagated instantly to avoid routing tenant requests to offline nodes.
-                </p>
-              </div>
-            </div>
-          </>
-        )}
-
-        {/* ───────────────────────────────────────────────────────────
-            18. GPU COMPARISON MATRIX (route === 'compare')
+            17. GPU COMPARISON MATRIX (route === 'compare')
             ─────────────────────────────────────────────────────────── */}
         {route === 'compare' && (
           <>

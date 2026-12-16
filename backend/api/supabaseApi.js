@@ -188,6 +188,12 @@ async function getRows(supabase, table, columnList, field, value, { newestFirst 
 const CATALOG_TTL_MS = 30_000
 const catalogCache = new WeakMap()
 
+function invalidateGpuCatalog(supabase) {
+  try {
+    catalogCache.delete(supabase)
+  } catch {}
+}
+
 function getGpuCatalog(supabase) {
   const cached = catalogCache.get(supabase)
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.promise
@@ -203,6 +209,15 @@ function getGpuCatalog(supabase) {
   catalogCache.set(supabase, { at: Date.now(), promise })
   promise.catch(() => catalogCache.delete(supabase))  // never keep a failure
   return promise
+}
+
+function inferListingArchitecture(name) {
+  const n = String(name || '').toLowerCase()
+  if (n.includes('l40') || n.includes('l4') || n.includes('rtx')) return 'Ada Lovelace'
+  if (n.includes('h100') || n.includes('h200')) return 'Hopper'
+  if (n.includes('b200') || n.includes('gb200') || n.includes('gb300') || n.includes('blackwell')) return 'Blackwell'
+  if (n.includes('a100') || n.includes('a30')) return 'Ampere'
+  return null
 }
 
 // The console's usage views cover at most the last 90 days (UsageWindow 7 | 30 | 90), so only that
@@ -2127,6 +2142,92 @@ async function handleAdminApi(req, res, path) {
       return sendJson(res, 200, { ok: true, users: await getAdminUsers(supabase) })
     }
 
+    // Admin creates a marketplace GPU listing — persisted to gpu_listings for the customer GPU portal.
+    if (path === '/api/admin/data/gpu-listings' && req.method === 'POST') {
+      const body = await readCustomerJsonBody(req)
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      const gpuModel = typeof body.gpu_model === 'string' && body.gpu_model.trim()
+        ? body.gpu_model.trim()
+        : name.replace(/^NVIDIA\s+/i, '').trim()
+      const region = typeof body.region === 'string' ? body.region.trim() : ''
+      const vram = typeof body.vram === 'string' ? body.vram.trim() : ''
+      const price = Number(body.price ?? body.hourly_price)
+      const quantity = Math.max(1, Math.trunc(Number(body.quantity) || 1))
+      const currency = typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim() : 'INR'
+      const requestedId = typeof body.listing_id === 'string' ? body.listing_id.trim() : ''
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      // gpu_listings.id is uuid in Postgres — reject non-UUID client ids rather than insert and 503.
+      const listingId = uuidRe.test(requestedId) ? requestedId : crypto.randomUUID()
+      const architecture = (typeof body.architecture === 'string' && body.architecture.trim())
+        || inferListingArchitecture(name || gpuModel)
+      const bandwidth = typeof body.bandwidth === 'string' ? body.bandwidth.trim() : null
+      const tflops = typeof body.tflops === 'string' ? body.tflops.trim() : null
+
+      if (!name) return sendJson(res, 400, { ok: false, error: 'GPU Name / Model is required.' })
+      if (!Number.isFinite(price) || price <= 0) {
+        return sendJson(res, 400, { ok: false, error: 'Rate per hour must be a valid number greater than 0.' })
+      }
+
+      let providerId = typeof body.provider_id === 'string' && body.provider_id.trim() ? body.provider_id.trim() : null
+      if (!providerId) {
+        const providers = await supabase
+          .from('gpu_providers')
+          .select('id')
+          .eq('status', 'active')
+          .limit(1)
+        if (providers.error && providers.error.code !== '42501') throw providers.error
+        providerId = providers.data?.[0]?.id || null
+      }
+      // provider_id is uuid FK — drop non-UUID values so insert does not 503
+      if (providerId && !uuidRe.test(providerId)) providerId = null
+
+      const now = new Date().toISOString()
+      const row = {
+        id: listingId,
+        provider_id: providerId,
+        name,
+        gpu_model: gpuModel || name,
+        vram: vram || null,
+        architecture,
+        bandwidth,
+        tflops,
+        region: region || null,
+        quantity,
+        hourly_price: price,
+        currency,
+        status: 'available',
+        created_at: now,
+        updated_at: now,
+      }
+
+      const insert = await supabase.from('gpu_listings').insert(row).select(WORKSPACE_SELECTS.gpu_listings).single()
+      if (insert.error) throw insert.error
+      invalidateGpuCatalog(supabase)
+
+      const persisted = insert.data || row
+      return sendJson(res, 201, {
+        ok: true,
+        status: 'success',
+        message: `New GPU listing '${name}' added to inventory.`,
+        listing: {
+          id: persisted.id,
+          name: persisted.name,
+          gpu_model: persisted.gpu_model,
+          gpu: persisted.gpu_model,
+          vram: persisted.vram || vram || '',
+          region: persisted.region || region || '',
+          price: Number(persisted.hourly_price ?? price),
+          quantity: Number(persisted.quantity ?? quantity),
+          currency: persisted.currency || currency,
+          billing_unit: 'hr',
+          status: 'Available',
+          architecture: persisted.architecture || architecture,
+          updated_at: persisted.updated_at || now,
+        },
+        listing_id: persisted.id,
+      })
+    }
+
     if (path === '/api/admin/data/users' && req.method === 'POST') {
       const body = await readCustomerJsonBody(req)
       const fullName = typeof body.full_name === 'string' ? body.full_name.trim() : ''
@@ -2420,9 +2521,12 @@ async function handleAdminApi(req, res, path) {
     return sendJson(res, 404, { ok: false, error: 'Administrator data API route not found.' })
   } catch (error) {
     console.error('[supabase-api] Administrator operation failed:', error.message)
+    const detail = error?.message || 'The requested administrator data is currently unavailable.'
+    // Surface Postgres/PostgREST details for listing writes so the admin UI is actionable.
+    const isListingWrite = String(path || '').includes('/api/admin/data/gpu-listings')
     return sendJson(res, error.statusCode || 503, {
       ok: false,
-      error: error.statusCode ? error.message : 'The requested administrator data is currently unavailable.',
+      error: error.statusCode || isListingWrite ? detail : 'The requested administrator data is currently unavailable.',
     })
   }
 }

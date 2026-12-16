@@ -370,7 +370,7 @@ describe('Admin Notification Service', () => {
       expect(res.data?.status).toBe('success')
       expect(res.data?.listing?.id).toBe('gpu-new-1')
       expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('/api/notifications/gpu-listing'),
+        expect.stringContaining('/api/admin/data/gpu-listings'),
         expect.objectContaining({
           method: 'POST',
           headers: expect.objectContaining({
