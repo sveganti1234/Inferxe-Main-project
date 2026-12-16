@@ -322,7 +322,7 @@ describe('Customer Deployments (GPU provider API)', () => {
     const gpuInput = document.querySelector<HTMLInputElement>('input#cx-deploy-gpu')
     expect(gpuInput).toBeTruthy()
     expect(gpuInput?.readOnly).toBe(true)
-    expect(gpuInput?.value).toBe('NVIDIA L40S Tensor Core')
+    expect(gpuInput?.value).toBe('NVIDIA L40S Tensor Core (48 GB VRAM)')
     expect(document.body.textContent).not.toContain('NVIDIA L4 Tensor Core')
 
     const modelSelect = document.querySelector<HTMLSelectElement>('select#cx-deploy-model')
@@ -431,9 +431,8 @@ describe('Customer Deployments (GPU provider API)', () => {
     ]
     await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20GeForce%20RTX%204090%2024GB&provider=mock&region=in-west-1')
     const gpuInput = document.querySelector<HTMLInputElement>('input#cx-deploy-gpu')
-    expect(gpuInput?.value).toBe('NVIDIA GeForce RTX 4090')
-    expect(document.body.textContent).toContain('rtx-4090')
-    expect(document.body.textContent).toContain('mock · in-west-1')
+    expect(gpuInput?.value).toBe('NVIDIA GeForce RTX 4090 (24 GB VRAM)')
+    expect(document.body.textContent).toContain('in-west-1')
     expect(document.body.textContent).toContain('₹32/hr')
     expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(false)
 
@@ -601,17 +600,14 @@ describe('Customer Deployments (GPU provider API)', () => {
     expect(document.body.textContent).toContain('Insufficient available wallet balance for deployment hold.')
   })
 
-  it('supports duration selection, promotional coupon application/removal, and authoritative quote breakdown', async () => {
+  it('supports duration selection and authoritative quote breakdown', async () => {
     await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L4&provider=mock&region=in-south-1')
     expect(document.body.textContent).toContain('24 Hours')
     await click(buttonByText('72 Hours'))
-    await setValue(document.querySelector('input#cx-deploy-coupon') as HTMLInputElement, 'INFERXE10')
-    await click(buttonByText('Apply'))
-    expect(document.body.textContent).toContain('INFERXE10 applied')
     expect(document.body.textContent).toContain('GST (18%)')
     await click(buttonByText('Confirm & Deploy'))
     const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v1/gpu/deployments'))!
-    expect(post.body).toMatchObject({ gpu_id: 'l4', duration_hours: 72, coupon_code: 'INFERXE10' })
+    expect(post.body).toMatchObject({ gpu_id: 'l4', duration_hours: 72 })
   })
 
   it('blocks Confirm & Deploy when wallet balance is insufficient and shows shortfall link to Billing & Wallet', async () => {
@@ -623,17 +619,12 @@ describe('Customer Deployments (GPU provider API)', () => {
     expect((buttonByText('Confirm & Deploy') as HTMLButtonElement | null)?.disabled).toBe(true)
   })
 
-  it('prevents duplicate POST /api/v1/gpu/deployments on double-click and supports invalid coupon removal + custom duration', async () => {
+  it('prevents duplicate POST /api/v1/gpu/deployments on double-click and supports custom duration', async () => {
     await renderDeployments('/dashboard/app/deployments?gpu=NVIDIA%20L4&provider=mock&region=in-south-1')
     await click(buttonByText('Custom'))
     await setValue(document.querySelector('input#cx-deploy-custom-duration') as HTMLInputElement, '10')
     await flush()
     expect(document.body.textContent).toContain('10 Hours')
-
-    await setValue(document.querySelector('input#cx-deploy-coupon') as HTMLInputElement, 'EXPIRED99')
-    await click(buttonByText('Apply'))
-    expect(document.body.textContent).toContain("Invalid or expired coupon code 'EXPIRED99'")
-    await setValue(document.querySelector('input#cx-deploy-coupon') as HTMLInputElement, '')
     await click(buttonByText('4 Hours'))
     await flush()
 

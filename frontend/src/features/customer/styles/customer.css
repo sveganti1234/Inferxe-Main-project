@@ -4722,17 +4722,57 @@
 .cx-deploy-checkout-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: 20px;
   align-items: start;
 }
 .cx-deploy-checkout-left,
 .cx-deploy-checkout-right {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
 }
-@media (max-width: 720px) {
+.cx-deploy-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--cx-line, rgba(255, 255, 255, 0.08));
+}
+.cx-deploy-section:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+.cx-app[data-cx-theme='light'] .cx-deploy-section {
+  border-bottom-color: rgba(15, 60, 38, 0.1);
+}
+.cx-deploy-section-title {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cx-accent, #10b981);
+}
+.cx-deploy-specs-panel {
+  gap: 6px;
+  padding: 10px 12px;
+  font-size: 0.8rem;
+}
+.cx-deploy-gpu-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+  margin-top: 2px;
+}
+.cx-deploy-final-amount {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--cx-accent, #10b981);
+}
+@media (max-width: 760px) {
   .cx-deploy-checkout-grid {
     grid-template-columns: minmax(0, 1fr);
   }
