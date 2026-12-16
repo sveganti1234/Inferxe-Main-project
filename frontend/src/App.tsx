@@ -1,6 +1,6 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
-import { Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
 import { AuthModal } from './components/auth/AuthModal'
 import { Footer } from './components/layout/Footer'
 import { Navbar } from './components/layout/Navbar'
