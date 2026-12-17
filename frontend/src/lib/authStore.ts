@@ -408,6 +408,11 @@ export async function signOutCurrentUser(): Promise<void> {
   try {
     localStorage.removeItem('inferxe_chat_history_customer_v1')
     localStorage.removeItem('inferxe_chat_history_admin_v1')
+    // Server conversation sessions (chatStore SCOPE_SESSION_KEYS), all scopes: on public pages a signed-in
+    // user's session is kept in the guest slot.
+    localStorage.removeItem('inferxe_chat_session_guest_v1')
+    localStorage.removeItem('inferxe_chat_session_customer_v1')
+    localStorage.removeItem('inferxe_chat_session_admin_v1')
   } catch {
     // storage unavailable: nothing persisted
   }

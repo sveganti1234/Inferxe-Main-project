@@ -1,0 +1,16 @@
+{
+  "indexed_at": "2026-12-10 14:26:13",
+  "collection_name": "inferxe_knowledge_base_v2",
+  "persist_dir": "database/chroma_db_v2",
+  "embedding_model": "nomic-embed-text",
+  "document_prefix": "search_document: ",
+  "query_prefix": "search_query: ",
+  "embedding_dimension": 768,
+  "distance": "cosine",
+  "source_kb": "database/datasets/knowledge/verified/inferxe_verified_kb.json",
+  "kb_sha256": "d5962101f6040acbc27f7ed7f70806699ea05f9dfe202e7cbdadea26b6334871",
+  "chunks_sha256": "be1a9e6493dd79cf86abfe9b14481d2f792d509c0c468127fe2081833b7fff9f",
+  "indexed_chunks": 90,
+  "embedding_seconds": 5.6,
+  "status": "success"
+}
