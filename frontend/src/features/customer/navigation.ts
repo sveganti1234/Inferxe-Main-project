@@ -349,9 +349,9 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     icon: Wallet,
     group: 'Orders & Billing',
     availability: 'live',
-    description: 'Wallet balance, transaction history, referral rewards, creator trials and coupon codes.',
-    availabilityNote: 'Real balance and transactions, plus referral discounts and promotional coupon codes.',
-    capabilities: ['Wallet balance', 'Transaction ledger', 'Referral discounts & creator trial codes', 'Promotional coupon codes'],
+    description: 'Wallet balance, top-ups and transaction history.',
+    availabilityNote: 'Real balance and transactions.',
+    capabilities: ['Wallet balance', 'Transaction ledger'],
   },
   {
     id: 'checkout',
@@ -377,7 +377,7 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     path: 'rewards',
     icon: Gift,
     group: 'Orders & Billing',
-    // Embedded inside Billing & Wallet (/dashboard/app/billing#rewards-discounts); hidden from sidebar while keeping legacy redirects working.
+    // Standalone page, linked from Help and the legacy /dashboard/rewards route; hidden from the sidebar.
     hideInNav: true,
     availability: 'live',
     description: 'Referral discounts, coupon codes and creator trial codes.',

@@ -1814,11 +1814,28 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
 
       const storage = supabase.storage.from('workspace-files')
-      const uploadRes = await storage.upload(storagePath, buffer, {
+      let uploadRes = await storage.upload(storagePath, buffer, {
         contentType: mimeType,
         upsert: true,
       })
-      if (uploadRes.error) throw uploadRes.error
+      if (
+        uploadRes.error &&
+        (String(uploadRes.error.statusCode || uploadRes.error.status || '') === '404' ||
+          /not found|bucket/i.test(String(uploadRes.error.message || '')))
+      ) {
+        const bucketRes = await supabase.storage.createBucket('workspace-files', { public: false })
+        if (bucketRes?.error && !/already exists/i.test(String(bucketRes.error.message || ''))) {
+          console.error('[supabase-api] createBucket(workspace-files) failed:', bucketRes.error)
+        }
+        uploadRes = await storage.upload(storagePath, buffer, {
+          contentType: mimeType,
+          upsert: true,
+        })
+      }
+      if (uploadRes.error) {
+        console.error('[supabase-api] storage.upload failed:', uploadRes.error)
+        throw uploadRes.error
+      }
 
       const upsertRes = await upsertWorkspaceFile(supabase, {
         user_id: claims.sub,

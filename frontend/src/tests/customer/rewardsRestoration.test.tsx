@@ -6,6 +6,7 @@ import BillingPage from '../../features/customer/pages/BillingPage'
 import CheckoutPage from '../../features/customer/pages/CheckoutPage'
 import RewardsPage from '../../features/customer/pages/RewardsPage'
 import { CHECKOUT_COUPON_STORAGE_KEY } from '../../features/customer/ui/RewardsSection'
+import { resolveLegacyWorkspaceTarget } from '../../features/customer/routing'
 import { WorkspaceProvider } from '../../features/customer/data/WorkspaceContext'
 import type { CustomerWorkspace } from '../../features/customer/data/types'
 import { ensureFreshSession, getSession } from '../../lib/authStore'
@@ -231,7 +232,7 @@ describe('Customer Rewards & Discounts Restoration (image19.png)', () => {
     expect(text).toContain('Referral (friend of a user)')
   })
 
-  it('embeds Rewards & Discounts inside BillingPage, copies referral link, redeems coupons and reflects them in Checkout', async () => {
+  it('keeps rewards out of BillingPage; the Rewards page copies the referral link and passes coupons to Checkout', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -266,7 +267,6 @@ describe('Customer Rewards & Discounts Restoration (image19.png)', () => {
           <WorkspaceProvider initialWorkspace={MOCK_WORKSPACE}>
             <Routes>
               <Route path="/dashboard/app/billing" element={<BillingPage />} />
-              <Route path="/dashboard/app/checkout" element={<CheckoutPage />} />
             </Routes>
           </WorkspaceProvider>
         </MemoryRouter>,
@@ -277,12 +277,26 @@ describe('Customer Rewards & Discounts Restoration (image19.png)', () => {
     const billingText = container.textContent ?? ''
     expect(billingText).toContain('Billing & wallet')
     expect(billingText).toContain('Transaction history')
-    expect(billingText).toContain('Rewards & Discounts')
-    expect(billingText).toContain('Your referral')
-    expect(billingText).toContain('Creator & YouTuber trial')
-    expect(billingText).toContain('Available coupon codes')
+    expect(billingText).not.toContain('Your referral')
+    expect(billingText).not.toContain('Available coupon codes')
 
-    // Copy referral link inside Billing & Wallet
+    // The rewards live on their own page, where old links now lead
+    expect(resolveLegacyWorkspaceTarget('/dashboard/rewards')).toBe('/dashboard/app/rewards')
+    await act(async () => {
+      root.render(
+        <MemoryRouter key="rewards" initialEntries={['/dashboard/app/rewards']}>
+          <WorkspaceProvider initialWorkspace={MOCK_WORKSPACE}>
+            <Routes>
+              <Route path="/dashboard/app/rewards" element={<RewardsPage />} />
+              <Route path="/dashboard/app/checkout" element={<CheckoutPage />} />
+            </Routes>
+          </WorkspaceProvider>
+        </MemoryRouter>,
+      )
+    })
+    await flush()
+
+    // Copy referral link
     const copyLinkBtn = container.querySelector('button[aria-label="Copy referral link"]') as HTMLButtonElement | null
     expect(copyLinkBtn).not.toBeNull()
     await act(async () => {
