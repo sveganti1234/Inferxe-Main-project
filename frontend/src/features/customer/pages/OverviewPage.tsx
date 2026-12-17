@@ -15,7 +15,7 @@ import { ArrowRight, ArrowUpRight, BrainCircuit, CircleDollarSign, Cpu, KeyRound
 import { usePageMeta } from '../../../lib/hooks'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { announceNotificationsChanged, fetchWalletBalance, markNotificationRead } from '../data/serviceClients'
-import { useAsyncResource } from '../data/useAsyncResource'
+import { useAsyncResource, useRefreshWhenVisible } from '../data/useAsyncResource'
 import { selectBurn, selectDeployments } from '../data/marketplace'
 import {
   formatCurrency,
@@ -62,6 +62,7 @@ export default function OverviewPage() {
   const { hash } = useLocation()
   const { state, workspace, refresh } = useCustomerWorkspace()
   const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
+  useRefreshWhenVisible(wallet.refresh)
   const [dismissedId, setDismissedId] = useState<string | null>(null)
 
   useEffect(() => {
