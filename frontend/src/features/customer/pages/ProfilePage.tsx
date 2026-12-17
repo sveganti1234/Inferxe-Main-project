@@ -25,9 +25,12 @@ function initialsOf(name: string): string {
 
 type StrengthTone = 'none' | 'weak' | 'fair' | 'good' | 'strong'
 
-export default function ProfilePage() {
+export default function ProfilePage({ embedded = false }: { embedded?: boolean } = {}) {
   const section = getSection('profile')
-  usePageMeta('User Profile & Organization · Inferxe', section.description)
+  usePageMeta(
+    embedded ? 'Settings · Inferxe' : 'User Profile & Organization · Inferxe',
+    embedded ? getSection('settings').description : section.description,
+  )
   const { workspace, refresh } = useCustomerWorkspace()
 
   const session = getSession()
@@ -241,26 +244,30 @@ export default function ProfilePage() {
   )
 
   return (
-    <div className="cx-profile-page">
-      {/* ── Breadcrumb ── */}
-      <div className="cx-page-breadcrumb">
-        <span>Customer Portal</span>
-        <span className="cx-page-breadcrumb__sep">/</span>
-        <span className="cx-page-breadcrumb__curr">User Profile & Organization</span>
-      </div>
+    <div className={embedded ? 'cx-profile-page cx-profile-page--embedded' : 'cx-profile-page'}>
+      {!embedded && (
+        <>
+          {/* ── Breadcrumb ── */}
+          <div className="cx-page-breadcrumb">
+            <span>Customer Portal</span>
+            <span className="cx-page-breadcrumb__sep">/</span>
+            <span className="cx-page-breadcrumb__curr">User Profile &amp; Organization</span>
+          </div>
 
-      {/* ── Page Header ── */}
-      <div className="cx-page-header">
-        <div className="cx-page-header__main">
-          <h1>User Profile & Organization</h1>
-          <p className="cx-page-header__desc">Manage your personal account details, avatar, and role.</p>
-        </div>
-        <div className="cx-page-header__actions">
-          <ButtonLink to="/dashboard/app" variant="ghost" size="sm">
-            <ArrowLeft size={15} /> Back to overview
-          </ButtonLink>
-        </div>
-      </div>
+          {/* ── Page Header ── */}
+          <div className="cx-page-header">
+            <div className="cx-page-header__main">
+              <h1>User Profile &amp; Organization</h1>
+              <p className="cx-page-header__desc">Manage your personal account details, avatar, and role.</p>
+            </div>
+            <div className="cx-page-header__actions">
+              <ButtonLink to="/dashboard/app" variant="ghost" size="sm">
+                <ArrowLeft size={15} /> Back to overview
+              </ButtonLink>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* ── Section Toolbar ── */}
       <div className="cx-section-toolbar cx-profile-toolbar">

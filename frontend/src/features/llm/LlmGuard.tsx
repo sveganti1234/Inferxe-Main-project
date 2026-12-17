@@ -1,5 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Navigate } from 'react-router-dom'
+import { ArrowRight, UserRound } from 'lucide-react'
+import { LogoMark } from '../../components/Logo'
+import './styles/portalConfirm.css'
+import { confirmLlmPortal, isLlmPortalConfirmed } from './portalConfirm'
 import * as authStore from '../../lib/authStore'
 import { LLM_PORTAL_LOGIN_PATH } from './paths'
 
@@ -10,6 +14,8 @@ import { LLM_PORTAL_LOGIN_PATH } from './paths'
  */
 export function LlmGuard({ children }: { children: ReactNode }) {
   const [state, setState] = useState<'checking' | 'authorized' | 'to_login'>('checking')
+  const [session, setSession] = useState<authStore.AuthSession | null>(null)
+  const [, setConfirmed] = useState(0) // re-render after Continue
 
   useEffect(() => {
     let active = true
@@ -26,6 +32,7 @@ export function LlmGuard({ children }: { children: ReactNode }) {
         setState('checking')
         return
       }
+      setSession(session)
       setState(session?.token ? 'authorized' : 'to_login')
     }
 
@@ -54,5 +61,46 @@ export function LlmGuard({ children }: { children: ReactNode }) {
     )
   }
   if (state === 'to_login') return <Navigate to={LLM_PORTAL_LOGIN_PATH} replace />
+  if (session && !isLlmPortalConfirmed(session.user.id)) {
+    return (
+      <PortalConfirm
+        name={session.user.fullName || session.user.email}
+        email={session.user.email}
+        onContinue={() => {
+          confirmLlmPortal(session.user.id)
+          setConfirmed((n) => n + 1)
+        }}
+        onSwitch={() => void authStore.performSignOut(LLM_PORTAL_LOGIN_PATH)}
+      />
+    )
+  }
   return <>{children}</>
+}
+
+/** "Continue to the LLM portal as …": the account is already signed in, so one click enters, or switch accounts. */
+function PortalConfirm({ name, email, onContinue, onSwitch }: { name: string; email: string; onContinue: () => void; onSwitch: () => void }) {
+  return (
+    <main className="llm-confirm">
+      <section className="llm-confirm__card" aria-labelledby="llm-confirm-title">
+        <LogoMark size={44} />
+        <h1 id="llm-confirm-title" className="llm-confirm__title">Continue to the LLM portal</h1>
+        <p className="llm-confirm__sub">You are signed in to Inferxe. Use this account for models, the Playground and the API?</p>
+        <div className="llm-confirm__account">
+          <span className="llm-confirm__avatar" aria-hidden="true">
+            <UserRound size={20} />
+          </span>
+          <span className="llm-confirm__who">
+            <strong>{name}</strong>
+            {email && email !== name ? <small>{email}</small> : null}
+          </span>
+        </div>
+        <button type="button" className="llm-confirm__primary" onClick={onContinue} autoFocus>
+          Continue as {name.split(/\s+/)[0]} <ArrowRight size={16} aria-hidden="true" />
+        </button>
+        <button type="button" className="llm-confirm__secondary" onClick={onSwitch}>
+          Use another account
+        </button>
+      </section>
+    </main>
+  )
 }

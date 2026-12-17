@@ -130,6 +130,9 @@ const billingWorkspace = (): CustomerWorkspace =>
   })
 
 describe('Billing & wallet', () => {
+  const ledgerTable = () => document.querySelector('[aria-labelledby="cx-ledger-title"] .cx-table')!
+  const ledgerRows = () => [...document.querySelectorAll('[aria-labelledby="cx-ledger-title"] .cx-table tbody tr')]
+
   beforeEach(() => {
     handlers['GET /api/customer/workspace'] = () => jsonResponse(200, workspaceEnvelope(billingWorkspace()))
   })
@@ -139,7 +142,7 @@ describe('Billing & wallet', () => {
     expect(text()).toContain('₹1,250.50')
     expect(text()).toContain('₹1,500.00') // credited: completed only (pending refund excluded)
     expect(text()).toContain('₹250.00') // charged
-    const rows = [...document.querySelectorAll('.cx-table tbody tr')].map((r) => r.textContent ?? '')
+    const rows = ledgerRows().map((r) => r.textContent ?? '')
     expect(rows).toHaveLength(4)
     expect(rows[0]).toMatch(/Refund.*Pending.*\+₹75\.00/) // newest first, non-completed status is visible
     expect(rows.some((r) => /Usage charge.*GPU Compute Usage.*−₹250\.00/.test(r))).toBe(true)
@@ -235,16 +238,16 @@ describe('Billing & wallet', () => {
   it('filters credits and charges and pages long histories', async () => {
     await render('/dashboard/app/billing')
     await click(byText('.cx-seg__opt', /^Charges/))
-    expect([...document.querySelectorAll('.cx-table tbody tr')]).toHaveLength(1)
+    expect(ledgerRows()).toHaveLength(1)
     await click(byText('.cx-seg__opt', /^Credits/))
-    expect([...document.querySelectorAll('.cx-table tbody tr')]).toHaveLength(3)
+    expect(ledgerRows()).toHaveLength(3)
 
     handlers['GET /api/customer/workspace'] = () =>
       jsonResponse(200, workspaceEnvelope(emptyWorkspace({ wallet_transactions: Array.from({ length: 20 }, (_, i) => tx({ id: `p${i}`, created_at: ago(i * H) })) })))
     await remount('/dashboard/app/billing')
-    expect(document.querySelectorAll('.cx-table tbody tr')).toHaveLength(15)
+    expect(ledgerRows()).toHaveLength(15)
     await click(byText('button', /Show more \(5 remaining\)/))
-    expect(document.querySelectorAll('.cx-table tbody tr')).toHaveLength(20)
+    expect(ledgerRows()).toHaveLength(20)
   })
 
   it('renders an honest empty state for a wallet with no history', async () => {
@@ -271,7 +274,7 @@ describe('Billing & wallet', () => {
     const tile = byText('.cx-stat', /Wallet balance/)!
     expect(tile.querySelector('.cx-stat__value')?.textContent).toBe('—')
     expect(tile.textContent).toContain('Wallet service unavailable')
-    expect(document.querySelectorAll('.cx-table tbody tr')).toHaveLength(4)
+    expect(ledgerRows()).toHaveLength(4)
   })
 
   it('handles workspace errors and expired sessions', async () => {
@@ -282,7 +285,7 @@ describe('Billing & wallet', () => {
     handlers['GET /api/customer/workspace'] = () => jsonResponse(200, workspaceEnvelope(billingWorkspace()))
     await click(byText('button', /Try again/))
     expect(calls().filter((c) => c === 'GET /api/customer/workspace').length).toBeGreaterThan(attempts)
-    expect(document.querySelectorAll('.cx-table tbody tr')).toHaveLength(4)
+    expect(ledgerRows()).toHaveLength(4)
 
     handlers['GET /api/customer/workspace'] = () => jsonResponse(401, { ok: false, error: 'expired' })
     await remount('/dashboard/app/billing')
@@ -304,11 +307,64 @@ describe('Billing & wallet', () => {
 
   it('stacks the ledger into labelled rows on small screens so the amount is never off-screen', async () => {
     await render('/dashboard/app/billing')
-    const table = document.querySelector('.cx-table')!
+    const table = ledgerTable()
     expect(table.classList.contains('cx-table--stack')).toBe(true)
     for (const row of table.querySelectorAll('tbody tr')) {
       expect([...row.querySelectorAll('td')].map((td) => td.getAttribute('data-label'))).toEqual(['Date', 'Type', 'Description', 'Amount'])
     }
+  })
+
+  it('shows added money credits and deducted wallet debits from 8002 transaction history', async () => {
+    let balance = 1000
+    const history: Array<Record<string, unknown>> = [
+      {
+        id: 'tx-deb-1',
+        type: 'usage_charge',
+        direction: 'debit',
+        amount: 120,
+        currency: 'INR',
+        status: 'completed',
+        description: 'GPU Compute Usage',
+        created_at: ago(2 * H),
+      },
+    ]
+    // Even when workspace.wallet_transactions is empty (8002 Postgres owns wallet ledger), Billing & wallet must show history.
+    handlers['GET /api/customer/workspace'] = () => jsonResponse(200, workspaceEnvelope(emptyWorkspace()))
+    handlers['GET /api/wallet/balance'] = () => jsonResponse(200, { balance, currency: 'INR', updated_at: ago(1_000) })
+    handlers['GET /api/wallet/transactions/history'] = () =>
+      jsonResponse(200, { user_id: SESSION.user.id, transactions: [...history], count: history.length, limit: 200, offset: 0 })
+    handlers['POST /api/wallet/transactions'] = (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      balance += body.amount
+      history.unshift({
+        id: 'tx-add-1',
+        type: 'top_up',
+        direction: 'credit',
+        amount: body.amount,
+        currency: 'INR',
+        status: 'completed',
+        description: 'Demo top-up (no payment collected)',
+        created_at: ago(500),
+      })
+      return jsonResponse(200, { status: 'success', transaction_id: 'tx-add-1', amount: body.amount, new_balance: balance })
+    }
+
+    await render('/dashboard/app/billing')
+    let rows = ledgerRows().map((r) => r.textContent ?? '')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatch(/Usage charge.*GPU Compute Usage.*−₹120\.00/)
+
+    await click(byText('button', /^\s*Add money\s*$/))
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!
+    await setValue(input, '300')
+    await click(byText('[role="dialog"] button[type="submit"]', /Add money/))
+    await flush()
+
+    rows = ledgerRows().map((r) => r.textContent ?? '')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatch(/Wallet credit.*Demo top-up.*\+₹300\.00/)
+    expect(rows[1]).toMatch(/Usage charge.*GPU Compute Usage.*−₹120\.00/)
+    expect(text()).toContain('₹1,300.00')
   })
 })
 

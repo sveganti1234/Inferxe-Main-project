@@ -300,6 +300,11 @@ class TestProviderStatusRoutes(unittest.TestCase):
             app.dependency_overrides[get_gpu_deployment_service] = lambda: svc
             try:
                 client = TestClient(app)
+                # Administrators only: anonymous callers cannot make the server call provider APIs.
+                self.assertEqual(client.get("/api/v1/gpu/providers").status_code, 401)
+                self.assertEqual(client.get("/api/v1/gpu/providers/health").status_code, 401)
+                from inference.admin_auth import require_admin_session
+                app.dependency_overrides[require_admin_session] = lambda: object()
                 resp = client.get("/api/v1/gpu/providers")
                 self.assertEqual(resp.status_code, 200, resp.text)
                 providers = {p["provider_id"]: p for p in resp.json()["providers"]}

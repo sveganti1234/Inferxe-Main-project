@@ -306,6 +306,8 @@ export const WORKSPACE_COLLECTIONS = [
 export type WorkspaceCollection = (typeof WORKSPACE_COLLECTIONS)[number]
 
 /* ── 8002 notifications service ── */
+export type NotificationPortal = 'all' | 'gpu' | 'llm'
+
 export interface NotificationItem {
   id: string
   title: Nullable<string>
@@ -313,6 +315,7 @@ export interface NotificationItem {
   message?: Nullable<string>
   notification_type: Nullable<string>
   is_read: boolean
+  metadata?: Record<string, unknown> | null
   created_at: Nullable<string>
   read_at?: Nullable<string>
   related_entity_id?: Nullable<string>
@@ -332,6 +335,9 @@ export interface WorkspaceBudget {
 
 export interface WalletBalance {
   balance: number
+  /** Balance minus money held for requests in progress (what can be spent now); null on an older wallet service. */
+  availableBalance?: Nullable<number>
+  heldAmount?: Nullable<number>
   currency: string
   lowBalanceAlertLevel: Nullable<string>
   updatedAt: Nullable<string>
@@ -368,6 +374,8 @@ export interface StorageUsage {
   available_bytes: number
   total_files: number
   quota_percent: number
+  /** Largest single upload the server accepts (50 MB in development, 500 MB in production). */
+  max_upload_bytes?: number
 }
 
 export interface StorageListingResponse {

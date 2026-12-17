@@ -7,8 +7,10 @@ import {
 import { authenticateCognitoRequest, readCustomerJsonBody, sendCustomerJson } from '../auth/customerAuth.js'
 import { extractAdminTokenFromRequest, verifyAdminSession, verifyAdminToken } from '../auth/adminAuth.js'
 import { getSupabaseAdminClient, isLocalMockSupabaseEnabled } from '../lib/supabase.js'
+import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
+import { handleAdminProvidersApi } from './adminProvidersApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
 
 const WORKSPACE_SELECTS = {
@@ -61,7 +63,14 @@ function getBearerToken(req) {
     : ''
 }
 
-export async function getCustomerContext(req, deps = {}) {
+const CUSTOMER_CONTEXT_CACHE_TTL_MS = 10_000
+const customerContextCache = new Map()
+
+function invalidateCustomerContextCache(userId) {
+  if (userId) customerContextCache.delete(userId)
+}
+
+export async function getCustomerContext(req, deps = {}, options = {}) {
   // deps: test-only injection; production always uses the real verifier and admin client.
   const claims = await (deps.authenticate || authenticateCognitoRequest)(req)
   let supabase
@@ -75,19 +84,37 @@ export async function getCustomerContext(req, deps = {}) {
     throw error
   }
 
+  const skipMemberships = Boolean(options.skipMemberships)
+  const useContextCache = !deps.supabase && !isTestRun()
+  const now = Date.now()
+  if (useContextCache) {
+    const cached = customerContextCache.get(claims.sub)
+    if (cached && cached.expiresAt > now && (skipMemberships || cached.hasMemberships)) {
+      return {
+        claims,
+        profile: cached.profile,
+        memberships: cached.memberships,
+        organizationIds: cached.organizationIds,
+        supabase,
+      }
+    }
+  }
+
   // Both lookups depend only on the token's sub, so run them concurrently (one round-trip of
-  // latency instead of two). The profile checks below still run first, so error precedence is unchanged.
+  // latency instead of two). Storage-only routes skip unused organization_members lookup.
   const [result, membershipResult] = await Promise.all([
     supabase
       .from('profiles')
       .select('user_id, full_name, email, username, avatar_path, role, status, organization_id')
       .eq('user_id', claims.sub)
       .maybeSingle(),
-    supabase
-      .from('organization_members')
-      .select(WORKSPACE_SELECTS.organization_members)
-      .eq('user_id', claims.sub)
-      .eq('status', 'active'),
+    skipMemberships
+      ? Promise.resolve({ data: [], error: null })
+      : supabase
+          .from('organization_members')
+          .select(WORKSPACE_SELECTS.organization_members)
+          .eq('user_id', claims.sub)
+          .eq('status', 'active'),
   ])
 
   if (result.error) throw result.error
@@ -111,15 +138,26 @@ export async function getCustomerContext(req, deps = {}) {
   }
   if (membershipResult.error) throw membershipResult.error
 
+  const memberships = membershipResult.data || []
   const organizationIds = [...new Set([
     profileData.organization_id,
-    ...(membershipResult.data || []).map((membership) => membership.organization_id),
+    ...memberships.map((membership) => membership.organization_id),
   ].filter(Boolean))]
+
+  if (useContextCache) {
+    customerContextCache.set(claims.sub, {
+      profile: profileData,
+      memberships,
+      organizationIds,
+      hasMemberships: !skipMemberships,
+      expiresAt: now + CUSTOMER_CONTEXT_CACHE_TTL_MS,
+    })
+  }
 
   return {
     claims,
     profile: profileData,
-    memberships: membershipResult.data || [],
+    memberships,
     organizationIds,
     supabase,
   }
@@ -151,6 +189,12 @@ async function getRows(supabase, table, columnList, field, value, { newestFirst 
 const CATALOG_TTL_MS = 30_000
 const catalogCache = new WeakMap()
 
+function invalidateGpuCatalog(supabase) {
+  try {
+    catalogCache.delete(supabase)
+  } catch {}
+}
+
 function getGpuCatalog(supabase) {
   const cached = catalogCache.get(supabase)
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.promise
@@ -166,6 +210,15 @@ function getGpuCatalog(supabase) {
   catalogCache.set(supabase, { at: Date.now(), promise })
   promise.catch(() => catalogCache.delete(supabase))  // never keep a failure
   return promise
+}
+
+function inferListingArchitecture(name) {
+  const n = String(name || '').toLowerCase()
+  if (n.includes('l40') || n.includes('l4') || n.includes('rtx')) return 'Ada Lovelace'
+  if (n.includes('h100') || n.includes('h200')) return 'Hopper'
+  if (n.includes('b200') || n.includes('gb200') || n.includes('gb300') || n.includes('blackwell')) return 'Blackwell'
+  if (n.includes('a100') || n.includes('a30')) return 'Ampere'
+  return null
 }
 
 // The console's usage views cover at most the last 90 days (UsageWindow 7 | 30 | 90), so only that
@@ -233,6 +286,81 @@ async function fetchNotificationsFromService8002(authHeader, queryString = '') {
     console.warn('[customer-api] Notifications service fetch error:', err?.message || err)
     return null
   }
+}
+
+async function fetchWalletBalanceFromService8002(authHeader, userId) {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/wallet/balance`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) return null
+    const body = await res.json().catch(() => null)
+    if (!body || typeof body !== 'object' || body.balance === undefined || body.balance === null) return null
+    return {
+      user_id: body.user_id || userId,
+      balance: body.balance,
+      currency: body.currency || 'INR',
+      low_balance_alert_level: body.low_balance_alert_level || 'NORMAL',
+      updated_at: body.updated_at || null,
+    }
+  } catch (err) {
+    console.warn('[customer-api] Wallet balance service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+async function fetchWalletTransactionsFromService8002(authHeader, userId, queryString = 'limit=200&offset=0') {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/wallet/transactions/history${queryString ? `?${queryString}` : ''}`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) {
+      console.warn('[customer-api] Wallet history service fetch returned', res.status)
+      return null
+    }
+    const body = await res.json().catch(() => null)
+    if (!Array.isArray(body?.transactions)) return null
+    return body.transactions.map((t) => ({
+      id: String(t.id),
+      user_id: t.user_id || userId,
+      amount: t.amount,
+      balance_after: t.balance_after ?? null,
+      currency: t.currency || 'INR',
+      status: t.status || 'completed',
+      idempotency_key: null,
+      description: t.description || null,
+      created_at: t.created_at || null,
+      updated_at: t.updated_at || t.created_at || null,
+      transaction_type: t.transaction_type ?? t.type ?? null,
+      direction: t.direction ?? null,
+    }))
+  } catch (err) {
+    console.warn('[customer-api] Wallet history service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+function mergeWalletTransactionRows(primaryRows, secondaryRows) {
+  const byId = new Map()
+  for (const row of secondaryRows || []) {
+    if (row && row.id) byId.set(String(row.id), row)
+  }
+  for (const row of primaryRows || []) {
+    if (row && row.id) byId.set(String(row.id), row)
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const tb = Date.parse(b?.created_at || '') || 0
+    const ta = Date.parse(a?.created_at || '') || 0
+    return tb - ta
+  })
 }
 
 export async function postNotificationToService8002({
@@ -388,15 +516,34 @@ async function getWorkspace(context, { req = null, useInjectedSupabase = false }
     : getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true })
         .catch((err) => (err?.code === 'MOCK_NOTIFICATIONS_DISABLED' ? [] : Promise.reject(err)))
 
+  const supabaseWalletPromise = getRows(supabase, 'wallets', WORKSPACE_SELECTS.wallets, 'user_id', claims.sub)
+    .catch(() => [])
+  const walletPromise = shouldFetchNotificationsFrom8002
+    ? Promise.all([
+        fetchWalletBalanceFromService8002(req.headers.authorization, claims.sub),
+        supabaseWalletPromise,
+      ]).then(([svcWallet, sbRows]) => (svcWallet ? [svcWallet] : sbRows))
+    : supabaseWalletPromise
+
+  const supabaseWalletTxPromise = getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true })
+  const walletTransactionsPromise = shouldFetchNotificationsFrom8002
+    ? Promise.all([
+        fetchWalletTransactionsFromService8002(req.headers.authorization, claims.sub),
+        supabaseWalletTxPromise.catch(() => []),
+      ]).then(([svcTx, sbTx]) => {
+        if (svcTx !== null) return mergeWalletTransactionRows(svcTx, sbTx)
+        return sbTx
+      })
+    : supabaseWalletTxPromise
+
   const queries = [
     getGpuCatalog(supabase).then(([providers]) => providers),
     getGpuCatalog(supabase).then(([, listings]) => listings),
     getRows(supabase, 'saved_gpu_listings', WORKSPACE_SELECTS.saved_gpu_listings, 'user_id', claims.sub),
     getRows(supabase, 'deployments', WORKSPACE_SELECTS.deployments, 'user_id', claims.sub, { newestFirst: true }),
     getRows(supabase, 'orders', WORKSPACE_SELECTS.orders, 'user_id', claims.sub, { newestFirst: true }),
-    getRows(supabase, 'wallets', WORKSPACE_SELECTS.wallets, 'user_id', claims.sub)
-      .catch(() => []),
-    getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true }),
+    walletPromise,
+    walletTransactionsPromise,
     getRows(supabase, 'api_keys', WORKSPACE_SELECTS.api_keys, 'user_id', claims.sub),
     getRows(supabase, 'ssh_public_keys', WORKSPACE_SELECTS.ssh_public_keys, 'user_id', claims.sub),
     notificationsPromise,
@@ -471,7 +618,7 @@ async function getWorkspace(context, { req = null, useInjectedSupabase = false }
   }
 }
 
-async function verifyAdminRequest(req, requiredPermission) {
+async function verifyAdminRequest(req, requiredPermission, options = {}) {
   const token = extractAdminTokenFromRequest(req)
   if (!token) {
     const error = new Error('Administrator token is required.')
@@ -489,8 +636,9 @@ async function verifyAdminRequest(req, requiredPermission) {
   let verification
   try {
     verification = await verifyAdminSession(token, secret, {
-      allowedRoles: ['admin', 'superadmin'],
+      allowedRoles: options.allowedRoles || ['admin', 'superadmin'],
       requiredPermission,
+      supabaseClient: options.supabaseClient,
       ipAddress: req.inferxeClientIp || req.socket?.remoteAddress || 'unknown',
       userAgent: req.headers['user-agent'] || '',
       path: req.url || '',
@@ -569,7 +717,62 @@ async function getInferenceRequestStats(supabase) {
 }
 
 const DEFAULT_STORAGE_QUOTA_BYTES = 10 * 1024 * 1024 * 1024 // 10 GB
-const MAX_SINGLE_UPLOAD_BYTES = 500 * 1024 * 1024 // 500 MB
+const PRODUCTION_MAX_UPLOAD_BYTES = 500 * 1024 * 1024 // 500 MB (unchanged)
+const DEVELOPMENT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024 // 50 MB: the development Supabase project's Free-plan upload limit
+
+/** Largest single upload. Development (INFERXE_ENV=development or INFERXE_DEVELOPMENT_SUPABASE_REF set, the same
+ * test as the production guard) gets 50 MB; everything else, including production (render.yaml), keeps 500 MB.
+ * Read per request so it follows the environment the server was started with. */
+export function maxSingleUploadBytes(env = process.env) {
+  return isProductionGuardActive(env) ? DEVELOPMENT_MAX_UPLOAD_BYTES : PRODUCTION_MAX_UPLOAD_BYTES
+}
+
+const INT32_MAX = 2147483647
+const CURRENCY_ERROR = 'currency must be a three-letter code such as INR or USD.'
+const MAX_MIME_TYPE_LENGTH = 128 // customer_workspace_files.mime_type is varchar(128)
+const MIME_TYPE_ERROR = `mime_type must be printable text of at most ${MAX_MIME_TYPE_LENGTH} characters.`
+
+// deployments.hourly_rate is numeric(14,4) (migration 021): values that round to 10^10 or more overflow (22003, returned as 503).
+const MAX_HOURLY_RATE = 9999999999.9999
+const HOURLY_RATE_ERROR = `hourly_rate must be a number from 0 to ${MAX_HOURLY_RATE}.`
+
+/** Missing -> 60 (unchanged default); returns null for anything the column cannot store. */
+// Must match backend/inference/auth.py hash_api_key: HMAC-SHA256 with INFERXE_API_KEY_HASH_SECRET (at least 32
+// characters) when it is set, else SHA-256. The Python verifier also accepts SHA-256 keys issued before the secret.
+export function hashApiKeySecret(secret, env = process.env) {
+  const serverSecret = String(env.INFERXE_API_KEY_HASH_SECRET || '').trim()
+  return serverSecret.length >= 32
+    ? crypto.createHmac('sha256', serverSecret).update(secret.trim()).digest('hex')
+    : crypto.createHash('sha256').update(secret.trim()).digest('hex')
+}
+
+const MAX_ORDER_TOTAL = 999999999999.99 // orders.total_cost numeric(14,2)
+
+function parseHourlyRate(value) {
+  if (value === undefined || value === null) return 60
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return value <= MAX_HOURLY_RATE ? value : null // anything above can round up past the column's range
+}
+
+/** deployments/orders.currency is char(3) with CHECK ^[A-Z]{3}$. Missing -> INR; returns null when invalid. */
+function parseCurrency(value) {
+  if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) return 'INR'
+  if (typeof value !== 'string') return null
+  const code = value.trim().toUpperCase()
+  return /^[A-Z]{3}$/.test(code) ? code : null
+}
+
+/** Missing -> application/octet-stream; returns null when it would not fit the column (checked before any upload). */
+function parseMimeType(value) {
+  if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) return 'application/octet-stream'
+  if (typeof value !== 'string') return null
+  const mime = value.trim()
+  return mime.length <= MAX_MIME_TYPE_LENGTH && /^[\x20-\x7e]+$/.test(mime) ? mime : null
+}
+
+function uploadLimitError(limit) {
+  return `File size exceeds the maximum upload limit of ${Math.round(limit / (1024 * 1024))} MB.`
+}
 
 function sanitizeStorageFileName(rawName) {
   if (typeof rawName !== 'string') return ''
@@ -617,6 +820,7 @@ async function calculateCustomerStorageUsage(supabase, userId) {
     available_bytes: availableBytes,
     total_files: totalFiles,
     quota_percent: quotaPercent,
+    max_upload_bytes: maxSingleUploadBytes(), // the browser shows and pre-checks this; the server enforces it
   }
 }
 
@@ -625,7 +829,7 @@ async function calculateCustomerStorageUsage(supabase, userId) {
  * public.customer_storage_used_bytes): never a client-reported size, and objects uploaded through a signed URL count
  * whether or not they were registered. Fails closed (503) when the measurement is unavailable.
  */
-async function trustedStorageUsedBytes(supabase, userId) {
+async function tryTrustedStorageUsedBytes(supabase, userId) {
   let result
   try {
     result = await supabase.rpc('customer_storage_used_bytes', { p_user_id: userId })
@@ -634,6 +838,14 @@ async function trustedStorageUsedBytes(supabase, userId) {
   }
   const used = Number(result?.data)
   if (result?.error || result?.data === null || result?.data === undefined || !Number.isSafeInteger(used) || used < 0) {
+    return { used: null, error: true }
+  }
+  return { used, error: false }
+}
+
+async function trustedStorageUsedBytes(supabase, userId) {
+  const { used, error: failed } = await tryTrustedStorageUsedBytes(supabase, userId)
+  if (failed || used === null) {
     const error = new Error('Storage usage cannot be verified right now. Please try again later.')
     error.statusCode = 503
     throw error
@@ -643,6 +855,28 @@ async function trustedStorageUsedBytes(supabase, userId) {
 
 // shortcut: per-process lock, correct while Render runs one instance; before scaling out, serialize with a Postgres
 // advisory lock (pg_advisory_xact_lock on the user id) inside an RPC instead.
+// Connection-level failures (no code: the request never reached PostgREST; 08 connection, 53 resources, 57 operator
+// intervention, 40 serialization/deadlock, PGRST00x connection) can succeed on a retry; data errors (22xxx, 23xxx) cannot.
+function isTransientDbError(error) {
+  const code = String(error?.code || '')
+  return !code || /^(08|53|57|40)/.test(code) || /^PGRST00/.test(code)
+}
+
+/** Upsert a customer_workspace_files row, retrying transient failures (it is idempotent on its unique key). */
+async function upsertWorkspaceFile(supabase, row, { attempts = 3, delayMs = 100 } = {}) {
+  let result
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    result = await supabase
+      .from('customer_workspace_files')
+      .upsert(row, { onConflict: 'user_id,folder_path,name' })
+      .select(WORKSPACE_SELECTS.customer_workspace_files)
+      .single()
+    if (!result.error || !isTransientDbError(result.error) || attempt === attempts) return result
+    await new Promise((resolve) => setTimeout(resolve, delayMs * attempt))
+  }
+  return result
+}
+
 const customerStorageLocks = new Map()
 /** Run one customer's quota check and write one at a time, so parallel requests cannot each pass the same check. */
 function withCustomerStorageLock(userId, task) {
@@ -685,7 +919,8 @@ function calculateSshFingerprint(publicKey) {
 export async function handleCustomerApi(req, res, path, deps = {}) {
   let context
   try {
-    context = await getCustomerContext(req, deps)
+    const skipMemberships = path.startsWith('/api/customer/storage/')
+    context = await getCustomerContext(req, deps, { skipMemberships })
   } catch (error) {
     return sendJson(res, error.statusCode || 401, {
       ok: false,
@@ -715,6 +950,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         .select('user_id, full_name, email, username, avatar_path, role, status, organization_id')
         .single()
       if (result.error) throw result.error
+      invalidateCustomerContextCache(claims.sub)
       return sendJson(res, 200, { ok: true, profile: result.data })
     }
 
@@ -747,6 +983,69 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       return sendJson(res, 200, { ok: true })
     }
 
+    if (path === '/api/customer/llm-wishlist' && req.method === 'GET') {
+      const result = await supabase
+        .from('saved_llm_models')
+        .select('user_id, model_id, model_name, provider, playground_model_id, created_at')
+        .eq('user_id', claims.sub)
+        .order('created_at', { ascending: false })
+      if (result.error) throw result.error
+      return sendJson(res, 200, { ok: true, items: result.data || [] })
+    }
+
+    if (path === '/api/customer/llm-wishlist' && req.method === 'POST') {
+      const body = await readCustomerJsonBody(req)
+      const modelId = typeof body.model_id === 'string' ? body.model_id.trim() : ''
+      const modelName = typeof body.model_name === 'string' ? body.model_name.trim() : ''
+      const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
+      const playgroundModelId = body.playground_model_id == null ? null : body.playground_model_id
+      if (
+        !modelId || modelId.length > 300 ||
+        !modelName || modelName.length > 200 ||
+        !provider || provider.length > 120 ||
+        (playgroundModelId !== null &&
+          (typeof playgroundModelId !== 'string' || !playgroundModelId.trim() || playgroundModelId.length > 300))
+      ) {
+        return sendJson(res, 400, { ok: false, error: 'A valid model ID, name, and provider are required.' })
+      }
+
+      const result = await supabase
+        .from('saved_llm_models')
+        .upsert(
+          {
+            user_id: claims.sub,
+            model_id: modelId,
+            model_name: modelName,
+            provider,
+            playground_model_id: playgroundModelId,
+          },
+          { onConflict: 'user_id,model_id' },
+        )
+        .select('user_id, model_id, model_name, provider, playground_model_id, created_at')
+        .single()
+      if (result.error) throw result.error
+      return sendJson(res, 201, { ok: true, item: result.data })
+    }
+
+    if (path.startsWith('/api/customer/llm-wishlist/') && req.method === 'DELETE') {
+      let modelId
+      try {
+        modelId = decodeURIComponent(path.slice('/api/customer/llm-wishlist/'.length))
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'The model ID is invalid.' })
+      }
+      if (!modelId || modelId.length > 300) {
+        return sendJson(res, 400, { ok: false, error: 'A valid model ID is required.' })
+      }
+      const result = await supabase
+        .from('saved_llm_models')
+        .delete()
+        .eq('user_id', claims.sub)
+        .eq('model_id', modelId)
+      if (result.error) throw result.error
+      return sendJson(res, 200, { ok: true })
+    }
+
     // GPU deployments are launched and managed by the inference service (/api/v1/gpu/deployments), which
     // prices them server-side and calls the provider. Row-level fallback endpoints with notifications:
     if (path === '/api/customer/deployments' && req.method === 'POST') {
@@ -755,9 +1054,15 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       const modelName = typeof body.model_name === 'string' ? body.model_name.trim() : ''
       const gpuModel = typeof body.gpu_model === 'string' ? body.gpu_model.trim() : ''
       const region = typeof body.region === 'string' ? body.region.trim() : 'Mumbai, IN'
-      const hourlyRate = typeof body.hourly_rate === 'number' && body.hourly_rate >= 0 ? body.hourly_rate : 60
-      const currency = typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim().toUpperCase() : 'INR'
+      const hourlyRate = parseHourlyRate(body.hourly_rate)
+      const currency = parseCurrency(body.currency)
 
+      if (hourlyRate === null) {
+        return sendJson(res, 400, { ok: false, error: HOURLY_RATE_ERROR })
+      }
+      if (!currency) {
+        return sendJson(res, 400, { ok: false, error: CURRENCY_ERROR })
+      }
       if (!name || name.length > 100) {
         return sendJson(res, 400, { ok: false, error: 'Endpoint name must be between 1 and 100 characters.' })
       }
@@ -766,6 +1071,21 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
       if (!gpuModel) {
         return sendJson(res, 400, { ok: false, error: 'A GPU selection is required for the deployment.' })
+      }
+
+      const walletRes = await supabase
+        .from('wallets')
+        .select('balance, currency')
+        .eq('user_id', claims.sub)
+        .maybeSingle()
+      if (walletRes.error) {
+        throw walletRes.error
+      }
+      if (!walletRes.data || Number(walletRes.data.balance) <= 0) {
+        return sendJson(res, 402, {
+          ok: false,
+          error: 'Insufficient wallet balance. Please add funds to your wallet before deploying a GPU.',
+        })
       }
 
       const id = crypto.randomUUID()
@@ -823,13 +1143,18 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       // Look up existing deployment to enforce ownership and detect genuine status changes
       const existing = await supabase
         .from('deployments')
-        .select('id, user_id, status, name, gpu_model, region')
+        .select('id, user_id, status, name, gpu_model, region, provider_id')
         .eq('id', deploymentId)
         .eq('user_id', claims.sub)
         .maybeSingle()
 
       if (existing.error) throw existing.error
       if (!existing.data) return sendJson(res, 404, { ok: false, error: 'Deployment was not found.' })
+      // A provider-backed GPU changes state only through the provider (POST /api/v1/gpu/deployments/{id}/stop,
+      // /resume, DELETE): writing the status here would let the database and the provider disagree.
+      if (existing.data.provider_id && body.status !== undefined) {
+        return sendJson(res, 409, { ok: false, error: 'Use Stop, Resume or Terminate for this GPU deployment; its status comes from the provider.' })
+      }
 
       const currentStatus = existing.data.status ? String(existing.data.status).toLowerCase().trim() : ''
       let nextStatus = null
@@ -843,6 +1168,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         updateData.status = nextStatus
         if (nextStatus === 'running') {
           updateData.started_at = new Date().toISOString()
+          updateData.stopped_at = null // a new run: the previous run's stop time no longer applies
         } else if (nextStatus === 'stopped' || nextStatus === 'terminated') {
           updateData.stopped_at = new Date().toISOString()
         }
@@ -914,13 +1240,17 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
       const existing = await supabase
         .from('deployments')
-        .select('id, user_id, status, name, gpu_model')
+        .select('id, user_id, status, name, gpu_model, provider_id')
         .eq('id', deploymentId)
         .eq('user_id', claims.sub)
         .maybeSingle()
 
       if (existing.error) throw existing.error
       if (!existing.data) return sendJson(res, 404, { ok: false, error: 'Deployment was not found.' })
+      // Deleting the row would leave a provider GPU running (and billing) with no record: terminate it instead.
+      if (existing.data.provider_id) {
+        return sendJson(res, 409, { ok: false, error: 'Terminate this GPU deployment instead; its record is kept for usage history.' })
+      }
 
       const result = await supabase
         .from('deployments')
@@ -960,15 +1290,19 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       const providerName = typeof body.provider_name === 'string' && body.provider_name.trim()
         ? body.provider_name.trim()
         : 'Inferxe Facility'
-      const durationMinutes = typeof body.duration_minutes === 'number' && body.duration_minutes > 0
-        ? body.duration_minutes
-        : 60
+      // orders.duration_minutes is integer: 1.5 or 1e12 used to fail in the database (503)
+      const durationMinutes = body.duration_minutes === undefined || body.duration_minutes === null ? 60 : body.duration_minutes
+      if (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0 || durationMinutes > INT32_MAX) {
+        return sendJson(res, 400, { ok: false, error: 'duration_minutes must be a positive whole number of minutes.' })
+      }
       const totalCost = typeof body.total_cost === 'number' && body.total_cost >= 0
         ? body.total_cost
         : 0
-      const currency = typeof body.currency === 'string' && body.currency.trim()
-        ? body.currency.trim().toUpperCase()
-        : 'INR'
+      if (totalCost > MAX_ORDER_TOTAL) { // orders.total_cost is numeric(14,2): larger values failed in the database (503)
+        return sendJson(res, 400, { ok: false, error: 'total_cost is too large.' })
+      }
+      const currency = parseCurrency(body.currency)
+      if (!currency) return sendJson(res, 400, { ok: false, error: CURRENCY_ERROR })
       const allowedStatuses = ['running', 'completed', 'cancelled', 'archived']
       const status = typeof body.status === 'string' && allowedStatuses.includes(body.status.toLowerCase().trim())
         ? body.status.toLowerCase().trim()
@@ -998,7 +1332,14 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         total_cost: totalCost,
         currency,
         status,
-        details: typeof body.details === 'object' && body.details ? body.details : {},
+        // The checkout is simulated: the price is the client's quote and no payment is collected. Recorded by the server so
+        // client-sent "Paid & Settled" / transaction ids are never stored as if a payment happened.
+        details: {
+          ...(typeof body.details === 'object' && body.details && !Array.isArray(body.details) ? body.details : {}),
+          price_source: 'client_quote',
+          payment_status: 'Not collected',
+          transaction_id: null,
+        },
         created_at: now,
         updated_at: now,
       }
@@ -1027,8 +1368,17 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         updateData.status = nextStatus
       }
 
-      if (typeof body.details === 'object' && body.details) {
-        updateData.details = body.details
+      if (typeof body.details === 'object' && body.details && !Array.isArray(body.details)) {
+        // The server-recorded price source and payment state cannot be rewritten by the client (no payment is collected).
+        const current = await supabase.from('orders').select('details').eq('id', orderId).eq('user_id', claims.sub).maybeSingle()
+        if (current.error) throw current.error
+        if (!current.data) return sendJson(res, 404, { ok: false, error: 'Order was not found.' })
+        const stored = current.data.details && typeof current.data.details === 'object' ? current.data.details : {}
+        updateData.details = { ...body.details }
+        for (const key of ['price_source', 'payment_status', 'transaction_id']) {
+          if (key in stored) updateData.details[key] = stored[key]
+          else delete updateData.details[key]
+        }
       }
 
       const result = await supabase
@@ -1069,6 +1419,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {
+          portal: 'gpu',
+          credential_type: 'ssh_key',
           ssh_key_id: result.data.id,
           name,
           fingerprint,
@@ -1103,6 +1455,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: keyId,
         metadata: {
+          portal: 'gpu',
+          credential_type: 'ssh_key',
           ssh_key_id: keyId,
           name: existingKey?.data?.name,
           action: 'deleted',
@@ -1126,7 +1480,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
           organization_id: context.profile.organization_id,
           name,
           key_prefix: secret.slice(0, 15),
-          secret_hash: crypto.createHash('sha256').update(secret).digest('hex'),
+          secret_hash: hashApiKeySecret(secret),
         })
         .select(WORKSPACE_SELECTS.api_keys)
         .single()
@@ -1135,13 +1489,14 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       await insertCustomerNotificationSafe(supabase, {
         userId: claims.sub,
         title: 'API Key Created',
-        message: `A new API key "${name}" (${secret.slice(0, 15)}…) was successfully generated.`,
+        message: `Your new API key "${name}" (${secret.slice(0, 15)}) was successfully created.`,
         notificationType: 'SECURITY_KEY',
         relatedEntityId: result.data.id,
         metadata: {
+          portal: 'llm',
+          credential_type: 'llm_api_key',
           key_id: result.data.id,
           name,
-          key_prefix: secret.slice(0, 15),
           action: 'created',
         },
       })
@@ -1168,6 +1523,8 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SECURITY_KEY',
         relatedEntityId: keyId,
         metadata: {
+          portal: 'llm',
+          credential_type: 'llm_api_key',
           key_id: keyId,
           name: result.data.name,
           action: 'revoked',
@@ -1413,11 +1770,12 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       const body = await readCustomerJsonBody(req)
       const folderPath = sanitizeFolderPath(body.folder_path || '/')
       const name = sanitizeStorageFileName(body.name)
-      const mimeType = (typeof body.mime_type === 'string' && body.mime_type.trim()) || 'application/octet-stream'
+      const mimeType = parseMimeType(body.mime_type)
 
       if (folderPath === null || !name) {
         return sendJson(res, 400, { ok: false, error: 'Valid folder path and file name are required.' })
       }
+      if (!mimeType) return sendJson(res, 400, { ok: false, error: MIME_TYPE_ERROR })
 
       let buffer
       if (typeof body.content_base64 === 'string') {
@@ -1428,24 +1786,28 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         return sendJson(res, 400, { ok: false, error: 'File content must be provided in content or content_base64.' })
       }
 
-      if (buffer.length > MAX_SINGLE_UPLOAD_BYTES) {
-        return sendJson(res, 400, { ok: false, error: 'File size exceeds maximum upload limit of 500 MB.' })
+      const maxUpload = maxSingleUploadBytes()
+      if (buffer.length > maxUpload) {
+        return sendJson(res, 400, { ok: false, error: uploadLimitError(maxUpload) })
       }
 
       return await withCustomerStorageLock(claims.sub, async () => {
-      const usage = await calculateCustomerStorageUsage(supabase, claims.sub)
       const fullPath = folderPath === '/' ? `/${name}` : `${folderPath}/${name}`
       const storagePath = `${claims.sub}${fullPath}`
-      // Re-uploading a file replaces it: its current size is freed, not counted twice.
-      const replaced = await supabase
-        .from('customer_workspace_files')
-        .select('size_bytes')
-        .eq('user_id', claims.sub)
-        .eq('folder_path', folderPath)
-        .eq('name', name)
-        .eq('is_folder', false)
-        .maybeSingle()
+      // Run current usage calculation and replacement lookup concurrently to save a DB round-trip.
+      const [usage, replaced] = await Promise.all([
+        calculateCustomerStorageUsage(supabase, claims.sub),
+        supabase
+          .from('customer_workspace_files')
+          .select('size_bytes')
+          .eq('user_id', claims.sub)
+          .eq('folder_path', folderPath)
+          .eq('name', name)
+          .eq('is_folder', false)
+          .maybeSingle(),
+      ])
       if (replaced.error) throw replaced.error
+      const isReplacement = Boolean(replaced.data)
       const replacedBytes = Math.max(0, Number(replaced.data?.size_bytes) || 0)
       if (usage.used_bytes - replacedBytes + buffer.length > usage.total_bytes) {
         return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })
@@ -1458,28 +1820,43 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       })
       if (uploadRes.error) throw uploadRes.error
 
-      const upsertRes = await supabase
-        .from('customer_workspace_files')
-        .upsert(
-          {
-            user_id: claims.sub,
-            name,
-            path: fullPath,
-            folder_path: folderPath,
-            is_folder: false,
-            size_bytes: buffer.length,
-            mime_type: mimeType,
-            storage_bucket: 'workspace-files',
-            storage_path: storagePath,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id,folder_path,name' }
-        )
-        .select(WORKSPACE_SELECTS.customer_workspace_files)
-        .single()
+      const upsertRes = await upsertWorkspaceFile(supabase, {
+        user_id: claims.sub,
+        name,
+        path: fullPath,
+        folder_path: folderPath,
+        is_folder: false,
+        size_bytes: buffer.length,
+        mime_type: mimeType,
+        storage_bucket: 'workspace-files',
+        storage_path: storagePath,
+        updated_at: new Date().toISOString(),
+      })
 
-      if (upsertRes.error) throw upsertRes.error
-      return sendJson(res, 201, { ok: true, item: upsertRes.data })
+      if (upsertRes.error) {
+        // A new object with no row would be invisible to the customer but still count against their quota.
+        if (!replaced.data) {
+          await storage.remove([storagePath]).catch(() => {})
+        }
+        throw upsertRes.error
+      }
+
+      const nextUsed = Math.max(0, usage.used_bytes - replacedBytes + buffer.length)
+      const nextFiles = isReplacement ? usage.total_files : usage.total_files + 1
+      const nextUsage = {
+        used_bytes: nextUsed,
+        total_bytes: usage.total_bytes,
+        available_bytes: Math.max(0, usage.total_bytes - nextUsed),
+        total_files: nextFiles,
+        quota_percent: usage.total_bytes > 0
+          ? Math.min(100, Math.round((nextUsed / usage.total_bytes) * 10000) / 100)
+          : 0,
+      }
+      return sendJson(res, 201, {
+        ok: true,
+        item: upsertRes.data,
+        usage: nextUsage,
+      })
       })
     }
 
@@ -1487,7 +1864,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       const body = await readCustomerJsonBody(req)
       const folderPath = sanitizeFolderPath(body.folder_path || '/')
       const name = sanitizeStorageFileName(body.name)
-      const mimeType = (typeof body.mime_type === 'string' && body.mime_type.trim()) || 'application/octet-stream'
+      const mimeType = parseMimeType(body.mime_type)
       const storagePath = typeof body.storage_path === 'string' ? body.storage_path.trim() : ''
 
       if (folderPath === null || !name || !storagePath) {
@@ -1499,9 +1876,12 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
 
       return await withCustomerStorageLock(claims.sub, async () => {
-      // The size is what Supabase Storage recorded for the uploaded object; any client-sent size_bytes is ignored.
+      // Fetch measured object size and trusted storage quota usage concurrently to remove 1 sequential RTT.
       const storage = supabase.storage.from('workspace-files')
-      const info = await storage.info(storagePath)
+      const [info, usedResult] = await Promise.all([
+        storage.info(storagePath),
+        tryTrustedStorageUsedBytes(supabase, claims.sub),
+      ])
       if (info.error || !info.data) {
         return sendJson(res, 404, { ok: false, error: 'The uploaded file was not found in storage.' })
       }
@@ -1509,41 +1889,54 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
         return sendJson(res, 503, { ok: false, error: 'Storage usage cannot be verified right now. Please try again later.' })
       }
+      // An object a row already references (a re-upload replaced a registered file) is never deleted: the row
+      // would point at nothing. If the lookup fails we cannot tell, so the object is kept (an orphan beats data loss).
+      const registered = async () => {
+        const row = await supabase.from('customer_workspace_files').select('id')
+          .eq('user_id', claims.sub).eq('storage_path', storagePath).maybeSingle()
+        return Boolean(row.error || row.data)
+      }
+      const removeIfUnregistered = async () => {
+        if (!(await registered())) await storage.remove([storagePath]).catch(() => {})
+      }
       const discard = async (status, error) => {
-        await storage.remove([storagePath]).catch(() => {})
+        await removeIfUnregistered()
         return sendJson(res, status, { ok: false, error })
       }
-      if (sizeBytes > MAX_SINGLE_UPLOAD_BYTES) {
-        return discard(413, 'File size exceeds maximum upload limit of 500 MB.')
+      if (!mimeType) return discard(400, MIME_TYPE_ERROR)
+      const maxUpload = maxSingleUploadBytes()
+      if (sizeBytes > maxUpload) {
+        return discard(413, uploadLimitError(maxUpload))
+      }
+      if (usedResult.error || usedResult.used === null) {
+        return sendJson(res, 503, { ok: false, error: 'Storage usage cannot be verified right now. Please try again later.' })
       }
       // Measured from storage, so it already includes this object and anything uploaded but never registered.
-      if ((await trustedStorageUsedBytes(supabase, claims.sub)) > DEFAULT_STORAGE_QUOTA_BYTES) {
+      if (usedResult.used > DEFAULT_STORAGE_QUOTA_BYTES) {
         return discard(400, 'Storage quota exceeded. Your current quota is 10 GB.')
       }
 
       const fullPath = folderPath === '/' ? `/${name}` : `${folderPath}/${name}`
 
-      const upsertRes = await supabase
-        .from('customer_workspace_files')
-        .upsert(
-          {
-            user_id: claims.sub,
-            name,
-            path: fullPath,
-            folder_path: folderPath,
-            is_folder: false,
-            size_bytes: sizeBytes,
-            mime_type: mimeType,
-            storage_bucket: 'workspace-files',
-            storage_path: storagePath,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id,folder_path,name' }
-        )
-        .select(WORKSPACE_SELECTS.customer_workspace_files)
-        .single()
+      const upsertRes = await upsertWorkspaceFile(supabase, {
+        user_id: claims.sub,
+        name,
+        path: fullPath,
+        folder_path: folderPath,
+        is_folder: false,
+        size_bytes: sizeBytes,
+        mime_type: mimeType,
+        storage_bucket: 'workspace-files',
+        storage_path: storagePath,
+        updated_at: new Date().toISOString(),
+      })
 
-      if (upsertRes.error) throw upsertRes.error
+      if (upsertRes.error) {
+        // Retries are exhausted: an unregistered object would be invisible to the customer yet count against the quota.
+        // The client uploads again and re-registers (both steps are idempotent).
+        await removeIfUnregistered()
+        throw upsertRes.error
+      }
       return sendJson(res, 201, { ok: true, item: upsertRes.data })
       })
     }
@@ -1692,8 +2085,9 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         if (!Number.isSafeInteger(declared) || declared <= 0) {
           return sendJson(res, 400, { ok: false, error: 'size_bytes (the file size in bytes) is required for uploads.' })
         }
-        if (declared > MAX_SINGLE_UPLOAD_BYTES) {
-          return sendJson(res, 413, { ok: false, error: 'File size exceeds maximum upload limit of 500 MB.' })
+        const maxUpload = maxSingleUploadBytes()
+        if (declared > maxUpload) {
+          return sendJson(res, 413, { ok: false, error: uploadLimitError(maxUpload) })
         }
         if ((await trustedStorageUsedBytes(supabase, claims.sub)) + declared > DEFAULT_STORAGE_QUOTA_BYTES) {
           return sendJson(res, 400, { ok: false, error: 'Storage quota exceeded. Your current quota is 10 GB.' })
@@ -1723,12 +2117,25 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
   }
 }
 
-async function handleAdminApi(req, res, path) {
+async function handleAdminApi(req, res, path, deps = {}) {
+  const isProviderRoute = path === '/api/admin/providers' || path.startsWith('/api/admin/providers/')
   let admin
   try {
-    const isManageRoute = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE'
-    const requiredPermission = isManageRoute ? 'users:manage' : 'users:view'
-    admin = await verifyAdminRequest(req, requiredPermission)
+    if (isProviderRoute) {
+      const isRead = (req.method || 'GET').toUpperCase() === 'GET'
+      admin = deps.admin || (await verifyAdminRequest(
+        req,
+        isRead ? 'infra:nodes:view' : undefined,
+        {
+          allowedRoles: isRead ? ['admin', 'superadmin'] : ['superadmin'],
+          supabaseClient: deps.supabase,
+        },
+      ))
+    } else {
+      const isManageRoute = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE'
+      const requiredPermission = isManageRoute ? 'users:manage' : 'users:view'
+      admin = deps.admin || (await verifyAdminRequest(req, requiredPermission, { supabaseClient: deps.supabase }))
+    }
   } catch (error) {
     return sendJson(res, error.statusCode || 401, {
       ok: false,
@@ -1738,7 +2145,10 @@ async function handleAdminApi(req, res, path) {
   }
 
   try {
-    const supabase = getSupabaseAdminClient()
+    const supabase = deps.supabase || getSupabaseAdminClient()
+    if (isProviderRoute) {
+      return await handleAdminProvidersApi(req, res, path, { supabase, admin })
+    }
     if (path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
       return await handleAdminCustomerApi(req, res, path, { supabase, admin })
     }
@@ -1748,6 +2158,92 @@ async function handleAdminApi(req, res, path) {
     }
     if (path === '/api/admin/data/users' && req.method === 'GET') {
       return sendJson(res, 200, { ok: true, users: await getAdminUsers(supabase) })
+    }
+
+    // Admin creates a marketplace GPU listing — persisted to gpu_listings for the customer GPU portal.
+    if (path === '/api/admin/data/gpu-listings' && req.method === 'POST') {
+      const body = await readCustomerJsonBody(req)
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      const gpuModel = typeof body.gpu_model === 'string' && body.gpu_model.trim()
+        ? body.gpu_model.trim()
+        : name.replace(/^NVIDIA\s+/i, '').trim()
+      const region = typeof body.region === 'string' ? body.region.trim() : ''
+      const vram = typeof body.vram === 'string' ? body.vram.trim() : ''
+      const price = Number(body.price ?? body.hourly_price)
+      const quantity = Math.max(1, Math.trunc(Number(body.quantity) || 1))
+      const currency = typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim() : 'INR'
+      const requestedId = typeof body.listing_id === 'string' ? body.listing_id.trim() : ''
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      // gpu_listings.id is uuid in Postgres — reject non-UUID client ids rather than insert and 503.
+      const listingId = uuidRe.test(requestedId) ? requestedId : crypto.randomUUID()
+      const architecture = (typeof body.architecture === 'string' && body.architecture.trim())
+        || inferListingArchitecture(name || gpuModel)
+      const bandwidth = typeof body.bandwidth === 'string' ? body.bandwidth.trim() : null
+      const tflops = typeof body.tflops === 'string' ? body.tflops.trim() : null
+
+      if (!name) return sendJson(res, 400, { ok: false, error: 'GPU Name / Model is required.' })
+      if (!Number.isFinite(price) || price <= 0) {
+        return sendJson(res, 400, { ok: false, error: 'Rate per hour must be a valid number greater than 0.' })
+      }
+
+      let providerId = typeof body.provider_id === 'string' && body.provider_id.trim() ? body.provider_id.trim() : null
+      if (!providerId) {
+        const providers = await supabase
+          .from('gpu_providers')
+          .select('id')
+          .eq('status', 'active')
+          .limit(1)
+        if (providers.error && providers.error.code !== '42501') throw providers.error
+        providerId = providers.data?.[0]?.id || null
+      }
+      // provider_id is uuid FK — drop non-UUID values so insert does not 503
+      if (providerId && !uuidRe.test(providerId)) providerId = null
+
+      const now = new Date().toISOString()
+      const row = {
+        id: listingId,
+        provider_id: providerId,
+        name,
+        gpu_model: gpuModel || name,
+        vram: vram || null,
+        architecture,
+        bandwidth,
+        tflops,
+        region: region || null,
+        quantity,
+        hourly_price: price,
+        currency,
+        status: 'available',
+        created_at: now,
+        updated_at: now,
+      }
+
+      const insert = await supabase.from('gpu_listings').insert(row).select(WORKSPACE_SELECTS.gpu_listings).single()
+      if (insert.error) throw insert.error
+      invalidateGpuCatalog(supabase)
+
+      const persisted = insert.data || row
+      return sendJson(res, 201, {
+        ok: true,
+        status: 'success',
+        message: `New GPU listing '${name}' added to inventory.`,
+        listing: {
+          id: persisted.id,
+          name: persisted.name,
+          gpu_model: persisted.gpu_model,
+          gpu: persisted.gpu_model,
+          vram: persisted.vram || vram || '',
+          region: persisted.region || region || '',
+          price: Number(persisted.hourly_price ?? price),
+          quantity: Number(persisted.quantity ?? quantity),
+          currency: persisted.currency || currency,
+          billing_unit: 'hr',
+          status: 'Available',
+          architecture: persisted.architecture || architecture,
+          updated_at: persisted.updated_at || now,
+        },
+        listing_id: persisted.id,
+      })
     }
 
     if (path === '/api/admin/data/users' && req.method === 'POST') {
@@ -2043,9 +2539,12 @@ async function handleAdminApi(req, res, path) {
     return sendJson(res, 404, { ok: false, error: 'Administrator data API route not found.' })
   } catch (error) {
     console.error('[supabase-api] Administrator operation failed:', error.message)
+    const detail = error?.message || 'The requested administrator data is currently unavailable.'
+    // Surface Postgres/PostgREST details for listing writes so the admin UI is actionable.
+    const isListingWrite = String(path || '').includes('/api/admin/data/gpu-listings')
     return sendJson(res, error.statusCode || 503, {
       ok: false,
-      error: error.statusCode ? error.message : 'The requested administrator data is currently unavailable.',
+      error: error.statusCode || isListingWrite ? detail : 'The requested administrator data is currently unavailable.',
     })
   }
 }
@@ -2102,8 +2601,14 @@ export function createSupabaseApiMiddleware(deps = {}) {
   return async function supabaseApiMiddleware(req, res, next) {
     const path = (req.url || '/').split('?')[0]
     if (path.startsWith('/api/customer/')) return handleCustomerApi(req, res, path, deps)
-    if (path.startsWith('/api/admin/data/') || path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
-      return handleAdminApi(req, res, path)
+    if (
+      path.startsWith('/api/admin/data/') ||
+      path === '/api/admin/customers' ||
+      path.startsWith('/api/admin/customers/') ||
+      path === '/api/admin/providers' ||
+      path.startsWith('/api/admin/providers/')
+    ) {
+      return handleAdminApi(req, res, path, deps)
     }
     return next()
   }

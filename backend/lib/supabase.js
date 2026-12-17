@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { assertExternalTargetAllowed } from './testSafety.js'
+import { assertRestUrlAllowed } from './productionGuard.js'
 
 let adminClient
 let cachedSignature = ''
@@ -58,6 +59,7 @@ export function getSupabaseAdminClient() {
   if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
     throw new Error('SUPABASE_URL must use HTTP or HTTPS.')
   }
+  assertRestUrlAllowed(url, 'Supabase admin client')
   assertExternalTargetAllowed(url, 'Supabase admin client')
 
   if (

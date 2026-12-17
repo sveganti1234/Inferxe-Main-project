@@ -8,6 +8,7 @@
 import { memo } from 'react'
 import { X } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import type { NotificationPortal } from '../data/types'
 import { useCustomerNotificationToasts, type CustomerToastItem } from './useCustomerNotificationToasts'
 
 interface CustomerToastProps {
@@ -71,10 +72,11 @@ export const CustomerToastCard = memo(function CustomerToastCard({ toast, onDism
 
 interface CustomerToastViewportProps {
   userId?: string | null
+  portal?: NotificationPortal
 }
 
-export function CustomerToastViewport({ userId }: CustomerToastViewportProps) {
-  const { toasts, dismissToast } = useCustomerNotificationToasts(userId)
+export function CustomerToastViewport({ userId, portal }: CustomerToastViewportProps) {
+  const { toasts, dismissToast } = useCustomerNotificationToasts(userId, portal)
 
   if (toasts.length === 0) return null
 

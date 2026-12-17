@@ -9,9 +9,9 @@
  * Burn and hours-left use deployment rates recorded with a currency (deployments.currency); the
  * trial and tier come from customer_plans. Missing data shows an honest "not available" state.
  */
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { ArrowRight, Calculator, CircleDollarSign, Cpu, KeyRound, Plus, RefreshCw, Rocket, Server, ShoppingBag, Sparkles, Wallet, X, Zap } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
+import { ArrowRight, ArrowUpRight, BrainCircuit, CircleDollarSign, Cpu, KeyRound, Plus, RefreshCw, Rocket, Server, ShoppingBag, Sparkles, Wallet, X, Zap } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { announceNotificationsChanged, fetchWalletBalance, markNotificationRead } from '../data/serviceClients'
@@ -31,6 +31,7 @@ import {
 } from '../data/selectors'
 import { getSection, sectionHref } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
+import { UsageAnalyticsSection } from '../ui/UsageAnalyticsSection'
 import { Button, ButtonLink, Card, CardHeader, Stat, StatusPill, type PillTone } from '../ui/primitives'
 import { EmptyState, ErrorState, LoadingBlock, Skeleton } from '../ui/states'
 
@@ -50,16 +51,24 @@ const isLowWallet = (level: string | null) => !!level && level.toUpperCase() !==
 
 const QUICK_ACTIONS = [
   { to: '/dashboard/app/gpus', icon: <Cpu size={18} />, label: 'GPU marketplace', hint: 'Browse listed capacity' },
-  { to: '/llm/models', icon: <Calculator size={18} />, label: 'LLM catalog', hint: 'Weights, KV cache and fit' },
+  // another portal on the same account: no second sign-in, but the card says it leaves the GPU console
+  { to: '/llm/models', icon: <BrainCircuit size={18} />, label: 'LLM portal', hint: 'Models, prices and Playground', portal: true },
   { to: '/dashboard/app/api-keys', icon: <KeyRound size={18} />, label: 'API keys', hint: 'Authenticate your requests' },
   { to: '/dashboard/app/billing', icon: <Wallet size={18} />, label: 'Billing & wallet', hint: 'Balance and transactions' },
 ] as const
 
 export default function OverviewPage() {
   usePageMeta('Overview', 'Your Inferxe account, GPUs, spend and alerts.')
+  const { hash } = useLocation()
   const { state, workspace, refresh } = useCustomerWorkspace()
   const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
   const [dismissedId, setDismissedId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (hash === '#usage-analytics') {
+      document.getElementById('usage-analytics')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [hash])
 
   const profile = workspace ? selectProfileSummary(workspace) : null
   const firstName = profile?.displayName.split(/\s+/)[0]
@@ -196,7 +205,13 @@ export default function OverviewPage() {
             value={monthSpend === null || !currency ? null : formatCurrency(monthSpend, currency)}
             hint="Completed wallet charges"
           />
-          <Link className="cx-kpi__link" to={sectionHref(getSection('usage'))}>View usage &amp; analytics <ArrowRight size={13} /></Link>
+          <Link
+            className="cx-kpi__link"
+            to="/dashboard/app#usage-analytics"
+            onClick={() => document.getElementById('usage-analytics')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            View usage &amp; analytics <ArrowRight size={13} />
+          </Link>
         </Card>
         <Card className="cx-panel">
           {!plan ? (
@@ -320,16 +335,26 @@ export default function OverviewPage() {
       {/* ── Quick actions ── */}
       <div className="cx-grid cx-grid--4 cx-section">
         {QUICK_ACTIONS.map((a) => (
-          <Link key={a.to} className="cx-plan" to={a.to}>
+          <Link
+            key={a.to}
+            className="cx-plan"
+            to={a.to}
+            title={'portal' in a ? 'Opens the LLM portal, signed in with this account' : undefined}
+          >
             <span className="cx-plan__icon" aria-hidden="true">{a.icon}</span>
             <span className="cx-plan__text">
               <strong>{a.label}</strong>
               <small>{a.hint}</small>
             </span>
-            <ArrowRight size={16} aria-hidden="true" />
+            {'portal' in a ? <ArrowUpRight size={16} aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}
           </Link>
         ))}
       </div>
+
+      {/* ── Usage & Analytics ── */}
+      <section className="cx-section" aria-label="Usage & Analytics">
+        <UsageAnalyticsSection id="usage-analytics" />
+      </section>
     </>
   )
 }

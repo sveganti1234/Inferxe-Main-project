@@ -133,7 +133,7 @@ describe('Saved Hardware Wishlist Feature', () => {
     expect(card1.textContent).toContain('8 GPUs')
     expect(card1.textContent).toContain('₹100/hr')
     expect(card1.textContent).toContain('Available')
-    expect(card1.textContent).toContain('Verify Readiness →')
+    expect(card1.textContent).toContain('Provider Status')
 
     // Second card: NVIDIA H100 SXM5
     const card2 = cards[1]
@@ -144,7 +144,7 @@ describe('Saved Hardware Wishlist Feature', () => {
     expect(card2.textContent).toContain('₹275/hr')
 
     // Action buttons match the GPU Marketplace card
-    expect(card1.querySelector('.cx-listing__btn-deploy')?.textContent).toContain('Select & Deploy →')
+    expect(card1.querySelector('.cx-listing__btn-deploy')?.textContent).toContain('Demo Sample — Not Deployable')
     expect(card1.querySelector('button[title="Share listing"]')).not.toBeNull()
     expect(card1.textContent).toContain('Compare')
   })

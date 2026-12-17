@@ -8,13 +8,16 @@
  */
 import { INFERENCE_API_BASE } from '../../../lib/apiConfig'
 import { convertToInr, type CurrencyCode } from '../../../lib/currency'
+import { isNotificationVisibleInPortal } from './notificationPortal'
 import { CustomerApiError, customerRequest, defaultMessage, kindForStatus } from './http'
 import type {
   InferenceServiceHealth,
   NotificationItem,
   NotificationPage,
+  NotificationPortal,
   StorageListingResponse,
   WalletBalance,
+  WalletTransaction,
   WorkspaceBudget,
   WorkspaceFile,
 } from './types'
@@ -26,32 +29,40 @@ const toNumber = (value: unknown): number | null => {
 
 /* ── Notifications (8002) ── */
 
-export async function fetchUnreadNotificationCount(signal?: AbortSignal): Promise<number> {
-  const body = await customerRequest<{ unread_count?: unknown }>('/api/notifications/unread-count', { signal })
+export async function fetchUnreadNotificationCount(signal?: AbortSignal, portal?: NotificationPortal): Promise<number> {
+  const scope = portal === 'gpu' || portal === 'llm' ? portal : undefined
+  const body = await customerRequest<{ unread_count?: unknown }>('/api/notifications/unread-count', {
+    query: scope ? { portal: scope } : undefined,
+    signal,
+  })
   const count = toNumber(body?.unread_count)
   if (count === null || count < 0) throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   return count
 }
 
 export async function fetchNotifications(
-  params: { limit?: number; offset?: number; unreadOnly?: boolean } = {},
+  params: { limit?: number; offset?: number; unreadOnly?: boolean; portal?: NotificationPortal } = {},
   signal?: AbortSignal,
 ): Promise<NotificationPage> {
+  const scope = params.portal === 'gpu' || params.portal === 'llm' ? params.portal : undefined
   const body = await customerRequest<Partial<NotificationPage>>('/api/notifications', {
     query: {
       limit: Math.min(Math.max(params.limit ?? 20, 1), 200),
       offset: Math.max(params.offset ?? 0, 0),
       unread_only: params.unreadOnly ? true : undefined,
+      portal: scope,
     },
     signal,
   })
   if (!body || !Array.isArray(body.items)) {
     throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   }
-  const items: NotificationItem[] = body.items.map((item) => ({ ...item, is_read: Boolean(item.is_read) }))
+  const normalized: NotificationItem[] = body.items.map((item) => ({ ...item, is_read: Boolean(item.is_read) }))
+  const items = scope ? normalized.filter((item) => isNotificationVisibleInPortal(item, scope)) : normalized
+  const droppedHidden = items.length < normalized.length
   return {
-    total: toNumber(body.total) ?? items.length,
-    unread_count: toNumber(body.unread_count) ?? items.filter((i) => !i.is_read).length,
+    total: droppedHidden ? items.length : (toNumber(body.total) ?? items.length),
+    unread_count: droppedHidden ? items.filter((i) => !i.is_read).length : (toNumber(body.unread_count) ?? items.filter((i) => !i.is_read).length),
     items,
   }
 }
@@ -66,9 +77,13 @@ export async function markNotificationRead(id: string): Promise<void> {
   await customerRequest<unknown>(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' })
 }
 
-/** PATCH /api/notifications/read-all — marks every unread notification of the signed-in customer. */
-export async function markAllNotificationsRead(): Promise<number> {
-  const body = await customerRequest<{ updated_count?: unknown }>('/api/notifications/read-all', { method: 'PATCH' })
+/** PATCH /api/notifications/read-all — marks unread notifications of the signed-in customer (optionally portal-scoped). */
+export async function markAllNotificationsRead(portal?: NotificationPortal): Promise<number> {
+  const scope = portal === 'gpu' || portal === 'llm' ? portal : undefined
+  const body = await customerRequest<{ updated_count?: unknown }>('/api/notifications/read-all', {
+    method: 'PATCH',
+    query: scope ? { portal: scope } : undefined,
+  })
   return toNumber(body?.updated_count) ?? 0
 }
 
@@ -119,10 +134,45 @@ export async function fetchWalletBalance(signal?: AbortSignal): Promise<WalletBa
   if (balance === null) throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   return {
     balance,
+    availableBalance: toNumber(body?.available_balance),
+    heldAmount: toNumber(body?.held_amount),
     currency: typeof body.currency === 'string' && body.currency ? body.currency : 'INR',
     lowBalanceAlertLevel: typeof body.low_balance_alert_level === 'string' ? body.low_balance_alert_level : null,
     updatedAt: typeof body.updated_at === 'string' ? body.updated_at : null,
   }
+}
+
+/** GET /api/wallet/transactions/history (8002) — authoritative ledger entries owned by the wallet service. */
+export async function fetchWalletTransactionHistory(signal?: AbortSignal, limit = 200): Promise<WalletTransaction[]> {
+  const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 200)
+  const body = await customerRequest<{ transactions?: unknown }>('/api/wallet/transactions/history', {
+    query: { limit: safeLimit, offset: 0 },
+    signal,
+  })
+  if (!body || !Array.isArray(body.transactions)) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+  return body.transactions
+    .filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object' && typeof (row as { id?: unknown }).id === 'string'))
+    .map((row) => ({
+      id: String(row.id),
+      wallet_id: null,
+      user_id: typeof row.user_id === 'string' ? row.user_id : '',
+      order_id: null,
+      transaction_reference: null,
+      transaction_type:
+        typeof row.transaction_type === 'string'
+          ? row.transaction_type
+          : typeof row.type === 'string'
+            ? row.type
+            : null,
+      direction: typeof row.direction === 'string' ? row.direction : null,
+      amount: typeof row.amount === 'number' || typeof row.amount === 'string' ? row.amount : null,
+      currency: typeof row.currency === 'string' && row.currency ? row.currency : 'INR',
+      status: typeof row.status === 'string' ? row.status : null,
+      description: typeof row.description === 'string' && row.description.trim() ? row.description : null,
+      created_at: typeof row.created_at === 'string' ? row.created_at : null,
+    }))
 }
 
 /** Largest single demo top-up the wallet service accepts (MAX_DEMO_TOPUP in the notifications router). */
@@ -248,25 +298,46 @@ export async function fetchInferenceHealth(signal?: AbortSignal): Promise<Infere
 
 /** A GPU a provider can launch now. Prices come from the provider, never from this client. */
 export interface GpuOffering {
+  offer_id?: string | null
   gpu_id: string
   name: string
   provider_id: string
+  provider_name?: string | null
   vram_gb: number
-  architecture: string
-  hourly_price_inr: number
+  memory_bandwidth_gbps?: number | null
+  architecture: string | null
+  tensor_tflops_fp16?: number | null
+  tensor_tflops_fp8?: number | null
+  hourly_price_inr: number | null
+  hourly_price_usd?: number | null
+  original_price?: number | null
+  original_currency?: string | null
   pricing_type: 'on_demand' | 'spot'
   region: string
   available_quantity: number
   is_available: boolean
+  data_source?: 'provider' | 'mock' | string
   supports_notebooks?: boolean
-  capabilities?: { notebooks?: boolean }
+  capabilities?: string[] | { notebooks?: boolean }
+}
+
+export interface GpuProviderStatus {
+  provider_id: string
+  display_name: string
+  status: string
+  enabled: boolean
+  configured: boolean
+  is_mock?: boolean
+  capabilities?: string[]
+  message?: string | null
 }
 
 /** True when the offering is in stock and explicitly advertises notebook deployment support. */
 export function isNotebookCapableOffering(offering: GpuOffering): boolean {
   if (!offering.is_available || offering.available_quantity <= 0) return false
   if (typeof offering.supports_notebooks === 'boolean') return offering.supports_notebooks
-  if (typeof offering.capabilities?.notebooks === 'boolean') return offering.capabilities.notebooks
+  if (Array.isArray(offering.capabilities)) return offering.capabilities.includes('notebooks')
+  if (offering.capabilities && typeof offering.capabilities.notebooks === 'boolean') return offering.capabilities.notebooks
   return false
 }
 
@@ -290,16 +361,72 @@ export interface GpuDeployment {
   started_at: string | null
   stopped_at: string | null
   created_at: string | null
+  duration_hours?: number | null
+  reserved_until?: string | null
+  wallet_reservation_id?: string | null
+  order_id?: string | null
+  coupon_code?: string | null
+  billing_mode?: string | null
+  quote_summary?: Record<string, unknown> | null
+}
+
+export interface AppliedCouponSummary {
+  code: string
+  discount_type: string
+  discount_value: number
+  description?: string | null
+}
+
+export interface GpuDeploymentQuotePayload {
+  gpu_id: string
+  offer_id?: string
+  provider_id?: string
+  region?: string
+  pricing_type?: 'on_demand' | 'spot'
+  duration_hours: number
+  coupon_code?: string
+}
+
+export interface GpuDeploymentQuote {
+  success: boolean
+  offer_id: string
+  gpu_id: string
+  gpu_model: string
+  provider_id: string
+  provider_name?: string | null
+  region: string
+  pricing_type: string
+  hourly_rate_inr: number
+  currency: string
+  duration_hours: number
+  base_cost_inr: number
+  discount_inr: number
+  coupon: AppliedCouponSummary | null
+  taxable_inr: number
+  tax_rate: number
+  tax_inr: number
+  total_inr: number
+  wallet_balance_inr: number | null
+  available_balance_inr: number | null
+  held_amount_inr: number | null
+  sufficient_balance: boolean | null
 }
 
 export interface CreateGpuDeploymentPayload {
   name: string
   model_name: string
   gpu_id: string
+  offer_id?: string
   provider_id?: string
+  region?: string
+  pricing_type?: 'on_demand' | 'spot'
+  duration_hours?: number
+  coupon_code?: string
   ssh_key_ids?: string[]
   /** Same key on a retry returns the same deployment instead of launching a second GPU. */
   idempotency_key: string
+  /** Set to 'llm' when launched from the LLM model catalog so notifications route to LLM Portal. */
+  source_portal?: 'gpu' | 'llm'
 }
 
 export async function fetchGpuOfferings(signal?: AbortSignal): Promise<GpuOffering[]> {
@@ -310,12 +437,31 @@ export async function fetchGpuOfferings(signal?: AbortSignal): Promise<GpuOfferi
   return body.offerings
 }
 
+export async function fetchGpuProviders(signal?: AbortSignal): Promise<GpuProviderStatus[]> {
+  const body = await customerRequest<{ providers?: GpuProviderStatus[] }>('/api/v1/gpu/providers', { signal })
+  if (!body || !Array.isArray(body.providers)) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+  return body.providers
+}
+
 export async function fetchGpuDeployments(signal?: AbortSignal): Promise<GpuDeployment[]> {
   const body = await customerRequest<{ deployments?: GpuDeployment[] }>('/api/v1/gpu/deployments', { signal })
   if (!Array.isArray(body.deployments)) {
     throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   }
   return body.deployments
+}
+
+export async function quoteGpuDeployment(
+  payload: GpuDeploymentQuotePayload,
+  signal?: AbortSignal,
+): Promise<GpuDeploymentQuote> {
+  return customerRequest<GpuDeploymentQuote>('/api/v1/gpu/deployments/quote', {
+    method: 'POST',
+    body: payload,
+    signal,
+  })
 }
 
 export async function createGpuDeployment(payload: CreateGpuDeploymentPayload): Promise<GpuDeployment> {
@@ -330,6 +476,54 @@ export async function runGpuDeploymentAction(id: string, action: GpuDeploymentAc
   return action === 'terminate'
     ? customerRequest<GpuDeployment>(path, { method: 'DELETE' })
     : customerRequest<GpuDeployment>(`${path}/${action}`, { method: 'POST' })
+}
+
+export interface GpuDeploymentEvent {
+  id: string
+  deployment_id: string
+  event_type: 'initiated' | 'provisioning' | 'running' | 'stopped' | 'resumed' | 'failed' | 'terminated' | string
+  previous_status: string | null
+  new_status: string
+  provider_id: string | null
+  provider_instance_id: string | null
+  message: string | null
+  metadata: Record<string, unknown>
+  created_at: string | null
+}
+
+export interface GpuDeploymentEventsPage {
+  events: GpuDeploymentEvent[]
+  hasMore: boolean
+  limit: number
+  offset: number
+}
+
+export async function fetchGpuDeploymentEvents(
+  id: string,
+  opts?: { limit?: number; offset?: number; signal?: AbortSignal },
+): Promise<GpuDeploymentEventsPage> {
+  if (!id) throw new CustomerApiError('bad_request', 'Deployment ID is required.')
+  const query: Record<string, string> = {}
+  if (opts?.limit !== undefined) query.limit = String(opts.limit)
+  if (opts?.offset !== undefined) query.offset = String(opts.offset)
+  const body = await customerRequest<{
+    events?: GpuDeploymentEvent[]
+    has_more?: boolean
+    limit?: number
+    offset?: number
+  }>(`/api/v1/gpu/deployments/${encodeURIComponent(id)}/events`, {
+    query,
+    signal: opts?.signal,
+  })
+  if (!body || !Array.isArray(body.events)) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+  return {
+    events: body.events,
+    hasMore: Boolean(body.has_more),
+    limit: typeof body.limit === 'number' ? body.limit : (opts?.limit ?? 50),
+    offset: typeof body.offset === 'number' ? body.offset : (opts?.offset ?? 0),
+  }
 }
 
 /* ── Orders & Purchase History (Customer API) ── */
@@ -454,12 +648,46 @@ export async function uploadStorageFile(
  */
 export const DIRECT_UPLOAD_MAX_BYTES = 8 * 1024
 
+/** Upload FormData to a pre-signed URL; uses XHR when a progress callback is provided and fetch otherwise. */
+async function uploadSignedFormWithProgress(
+  signedUrl: string,
+  form: FormData,
+  onProgress?: (percent: number) => void,
+): Promise<{ ok: boolean; status: number }> {
+  if (onProgress && typeof XMLHttpRequest !== 'undefined') {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('PUT', signedUrl)
+      xhr.setRequestHeader('x-upsert', 'true')
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)))
+        }
+      }
+      xhr.onload = () => {
+        onProgress(100)
+        resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status })
+      }
+      xhr.onerror = () => reject(new Error('network'))
+      xhr.onabort = () => reject(new Error('network'))
+      xhr.send(form)
+    })
+  }
+
+  const res = await fetch(signedUrl, { method: 'PUT', body: form, headers: { 'x-upsert': 'true' } })
+  return { ok: res.ok, status: res.status }
+}
+
 /**
  * Upload through a signed URL: the server checks the declared size against the quota and builds the object path under
  * the customer's own prefix; the file goes to Storage directly (no Inferxe credentials are sent there); then
  * register-file records it with the size Storage measured. If the Storage upload fails, nothing is registered.
  */
-export async function uploadStorageFileViaSignedUrl(folderPath: string, file: File): Promise<WorkspaceFile> {
+export async function uploadStorageFileViaSignedUrl(
+  folderPath: string,
+  file: File,
+  options?: { onProgress?: (percent: number) => void },
+): Promise<WorkspaceFile> {
   const name = file.name.trim()
   if (!name) throw new CustomerApiError('bad_request', 'File name is required.')
   if (!file.size) throw new CustomerApiError('bad_request', 'File content is empty.')
@@ -475,15 +703,15 @@ export async function uploadStorageFileViaSignedUrl(folderPath: string, file: Fi
   const form = new FormData() // the body Supabase Storage expects for a signed upload (as storage-js sends it)
   form.append('cacheControl', '3600')
   form.append('', file)
-  let stored: Response
+  let stored: { ok: boolean; status: number }
   try {
-    stored = await fetch(signed.signed_url, { method: 'PUT', body: form, headers: { 'x-upsert': 'true' } })
+    stored = await uploadSignedFormWithProgress(signed.signed_url, form, options?.onProgress)
   } catch {
     throw new CustomerApiError('network', 'The file could not be sent to storage. Please try again.')
   }
   if (!stored.ok) {
     throw stored.status === 413
-      ? new CustomerApiError('bad_request', 'File exceeds the 500 MB upload limit.', 413)
+      ? new CustomerApiError('bad_request', 'File exceeds the storage upload size limit.', 413)
       : new CustomerApiError(kindForStatus(stored.status), 'Upload to storage failed. Please try again.', stored.status)
   }
 

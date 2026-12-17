@@ -4,6 +4,7 @@ Runs standalone on port 8002 or can be imported into existing services.
 """
 
 import asyncio
+import inspect
 import sys
 import threading
 import os
@@ -22,9 +23,10 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from .db import init_db, close_pool, DBConnection, DBNotConfiguredError, PoolTimeoutError, PG_DB, PG_HOST, _env_number, HEALTH_CHECK_POOL_WAIT_SECONDS
+from .db import init_db, close_pool, DBConnection, DBNotConfiguredError, PoolTimeoutError, PG_DB, PG_HOST, _env_number, HEALTH_CHECK_POOL_WAIT_SECONDS, is_test_process
 from .router import router
 from .payments import router as payments_router
+from .service import NotificationService
 from .auth import COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID, _COGNITO_PLACEHOLDERS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -37,7 +39,30 @@ _RAG_MOUNT_ERROR = ""
 # once so wallet/notification requests, which share the same threadpool, always find free threads.
 RAG_CHAT_MAX_CONCURRENCY = _env_number("RAG_CHAT_MAX_CONCURRENCY", 8, int, 1, 64)
 RAG_CHAT_QUEUE_SECONDS = _env_number("RAG_CHAT_QUEUE_SECONDS", 5.0, float, 0.0, 60)
+WALLET_RESERVATION_REAP_INTERVAL_SECONDS = _env_number("WALLET_RESERVATION_REAP_INTERVAL_SECONDS", 60.0, float, 0.0, 3600)
 _chat_slots = threading.BoundedSemaphore(RAG_CHAT_MAX_CONCURRENCY)
+
+
+def _start_wallet_reservation_reaper():
+    """Start periodic expired-hold reaper thread unless disabled or inside a unit-test runner."""
+    interval = WALLET_RESERVATION_REAP_INTERVAL_SECONDS
+    if interval <= 0 or is_test_process():
+        return None, None
+    stop_event = threading.Event()
+
+    def _run():
+        while not stop_event.wait(interval):
+            try:
+                reaped = NotificationService.expire_stale_wallet_reservations(limit=500)
+                if reaped:
+                    logger.info("Expired %s stale wallet reservation(s).", reaped)
+            except Exception as exc:
+                logger.warning("Wallet reservation reaper pass skipped (%s).", type(exc).__name__)
+
+    thread = threading.Thread(target=_run, name="wallet-reservation-reaper", daemon=True)
+    thread.start()
+    return stop_event, thread
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -51,8 +76,15 @@ async def lifespan(app: FastAPI):
         logger.error("Failed to initialize database during startup (%s): %s", type(e).__name__, safe_msg)
         logger.debug("Database startup traceback:\n%s", traceback.format_exc())
     _start_vector_store_warmup()
-    yield
-    close_pool()
+    reaper_stop, reaper_thread = _start_wallet_reservation_reaper()
+    try:
+        yield
+    finally:
+        if reaper_stop is not None:
+            reaper_stop.set()
+        if reaper_thread is not None:
+            reaper_thread.join(timeout=2.0)
+        close_pool()
 
 
 def _start_vector_store_warmup():
@@ -239,6 +271,7 @@ try:
             )
 
         retrieval_org = None  # guests (and users without a verified organization) retrieve public documents only
+        verified_user_id: Optional[str] = None
         if auth_user:
             logger.info("[DIAGNOSTIC] 2. Identity verified (admin=%s).", auth_user.is_admin)
 
@@ -297,6 +330,7 @@ try:
                     detail="Finish signing in to the Inferxe console before using the signed-in assistant.",
                 )
             payload.user_id = raw_profile_uid
+            verified_user_id = raw_profile_uid
             logger.info("[DIAGNOSTIC] 3. Profile resolved (role=%s).", profile.get("role"))
 
             # Organization from server-side data only (profile, then membership); never from Cognito claims.
@@ -334,7 +368,16 @@ try:
                 headers={"Retry-After": "5"},
             )
         try:
-            return _call_rag(chat_endpoint, payload, retrieval_organization_id=retrieval_org)
+            call_kwargs: dict[str, object] = {"retrieval_organization_id": retrieval_org}
+            try:
+                sig_params = inspect.signature(chat_endpoint).parameters
+                if "verified_user_id" in sig_params:
+                    call_kwargs["verified_user_id"] = verified_user_id
+                if "verified_user_role" in sig_params:
+                    call_kwargs["verified_user_role"] = payload.user_role
+            except (TypeError, ValueError):
+                pass
+            return _call_rag(chat_endpoint, payload, **call_kwargs)
         finally:
             _chat_slots.release()
 

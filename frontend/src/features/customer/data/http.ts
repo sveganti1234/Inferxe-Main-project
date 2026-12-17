@@ -8,8 +8,8 @@
  *   the right state (sign in again, account inactive, service unavailable, retry...).
  * - Token values are never logged or included in error messages.
  */
-import { ensureFreshSession } from '../../../lib/authStore'
-import { sessionAuthHeaders } from '../../../lib/sessionAuth'
+import * as authStore from '../../../lib/authStore'
+import { ADMIN_COOKIE_SESSION, sessionAuthHeaders } from '../../../lib/sessionAuth'
 import { INFERENCE_API_BASE, NOTIFICATIONS_API_BASE } from '../../../lib/apiConfig'
 
 export type CustomerApiErrorKind =
@@ -43,7 +43,7 @@ export function kindForStatus(status: number): CustomerApiErrorKind {
   if (status === 401) return 'unauthenticated'
   if (status === 403) return 'forbidden'
   if (status === 404) return 'not_found'
-  if (status === 400 || status === 409 || status === 422) return 'bad_request'
+  if (status === 400 || status === 402 || status === 409 || status === 422) return 'bad_request'  // 402: add funds; a retry cannot succeed
   if (status === 502 || status === 503 || status === 504) return 'unavailable'
   return 'server'
 }
@@ -113,29 +113,46 @@ function buildUrl(path: string, query?: CustomerRequestOptions['query']): string
  * (proxied by Vite / the hosting layer). Resolves with the parsed JSON body.
  */
 export async function customerRequest<T>(path: string, options: CustomerRequestOptions = {}): Promise<T> {
-  const session = await ensureFreshSession()
-  const token = session?.token?.trim()
+  const session = await authStore.ensureFreshSession()
+  let token = session?.token?.trim()
   if (!token) {
     throw new CustomerApiError('unauthenticated', defaultMessage('unauthenticated'))
   }
 
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    ...sessionAuthHeaders(token),
+  const url = buildUrl(path, options.query)
+  const serializedBody = options.body === undefined ? undefined : JSON.stringify(options.body)
+  const send = async (bearerToken: string): Promise<Response> => {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...sessionAuthHeaders(bearerToken),
+    }
+    if (options.body !== undefined) headers['Content-Type'] = 'application/json'
+    try {
+      return await fetch(url, {
+        method: options.method ?? 'GET',
+        headers,
+        body: serializedBody,
+        signal: options.signal,
+      })
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') throw err
+      throw new CustomerApiError('network', defaultMessage('network'))
+    }
   }
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json'
 
-  let response: Response
-  try {
-    response = await fetch(buildUrl(path, options.query), {
-      method: options.method ?? 'GET',
-      headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: options.signal,
-    })
-  } catch (err) {
-    if ((err as { name?: string })?.name === 'AbortError') throw err
-    throw new CustomerApiError('network', defaultMessage('network'))
+  let response = await send(token)
+  if (
+    response.status === 401 &&
+    token !== ADMIN_COOKIE_SESSION &&
+    Object.prototype.hasOwnProperty.call(authStore, 'refreshCustomerSession') &&
+    typeof authStore.refreshCustomerSession === 'function'
+  ) {
+    const refreshed = await authStore.refreshCustomerSession(true)
+    const nextToken = refreshed?.token?.trim()
+    if (nextToken && nextToken !== token) {
+      token = nextToken
+      response = await send(token)
+    }
   }
 
   let body: unknown = null

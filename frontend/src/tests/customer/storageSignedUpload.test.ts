@@ -51,7 +51,7 @@ describe('workspace upload through a signed URL', () => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse(200, { ok: true, signed_url: SIGNED, path: 'sub/data/big.csv' }))
       .mockResolvedValueOnce(new Response('{"error":"Payload too large"}', { status: 413 }))
-    await expect(uploadStorageFileViaSignedUrl('/data', bigFile())).rejects.toMatchObject({ message: 'File exceeds the 500 MB upload limit.' })
+    await expect(uploadStorageFileViaSignedUrl('/data', bigFile())).rejects.toMatchObject({ message: 'File exceeds the storage upload size limit.' })
     expect(mockFetch).toHaveBeenCalledTimes(2)
   })
 

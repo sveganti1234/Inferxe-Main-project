@@ -288,7 +288,7 @@ export function CinematicDigitalUniverse({ hostRef }: { hostRef?: RefObject<HTML
 
     const drawEnergySphere = (cx: number, cy: number, R: number, nowSec: number) => {
       const breath = 1 + 0.022 * Math.sin(nowSec * 0.85)
-      const rSphere = R * breath
+      const rSphere = Math.max(1, R * breath)
 
       // 1. Expanding distorted energy waves rippling outward around the sphere
       for (let w = 0; w < 2; w++) {

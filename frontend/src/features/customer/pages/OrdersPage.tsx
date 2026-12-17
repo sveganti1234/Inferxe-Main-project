@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   Copy,
   CreditCard,
+  Download,
   ExternalLink,
   Eye,
   FileText,
@@ -32,6 +33,7 @@ import { updateOrderStatus } from '../data/serviceClients'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
 import { ConfirmDialog, Dialog } from '../ui/Dialog'
+import { downloadOrderDetailsImage } from '../ui/orderDetailsImage'
 import {
   Button,
   ButtonLink,
@@ -41,6 +43,31 @@ import {
 import { EmptyState, ErrorState, LoadingBlock } from '../ui/states'
 
 type OrderTab = 'all' | 'running' | 'completed' | 'cancelled' | 'archived'
+
+function formatExecutionWindow(order: OrderView): string {
+  if (order.details?.start_date && order.details?.end_date) {
+    return `${order.details.start_date} -> ${order.details.end_date}`
+  }
+  return 'Not specified'
+}
+
+function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value)
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
+  return `"${neutralized.replace(/"/g, '""')}"`
+}
+
+function triggerBlobDownload(content: string, mimeType: string, filename: string): void {
+  const blob = new Blob([content], { type: mimeType })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 export default function OrdersPage() {
   const section = getSection('orders')
@@ -81,6 +108,67 @@ export default function OrdersPage() {
     navigator.clipboard?.writeText(text)
     setCopiedText(label)
     setTimeout(() => setCopiedText(null), 2000)
+  }
+
+  const handleDownloadOrderDetails = async (order: OrderView) => {
+    setActionError(null)
+    try {
+      const { filename } = await downloadOrderDetailsImage(order, workspace?.profile)
+      setActionSuccess(`Downloaded order details image (${filename}).`)
+    } catch {
+      setActionError(`Failed to generate order details image for ${order.orderNumber}.`)
+    }
+  }
+
+  const handleDownloadOrdersCsv = () => {
+    if (filteredOrders.length === 0) return
+    const headers = [
+      'Order ID',
+      'Status',
+      'Workload',
+      'Hardware Configuration',
+      'Datacenter Facility',
+      'Order Date',
+      'Duration',
+      'Execution Window',
+      'Estimated Cost',
+      'Actual Cost',
+      'Currency',
+      'Payment Method',
+      'Payment Status',
+      'Transaction Reference',
+      'Invoice Number',
+      'Deployment ID',
+    ]
+    const rows = filteredOrders.map((order) =>
+      [
+        order.orderNumber,
+        order.status,
+        order.workload,
+        order.details?.specs || order.hardware,
+        order.datacenterFacility,
+        order.details?.start_date || order.orderDate,
+        order.duration,
+        formatExecutionWindow(order),
+        order.estimatedCost,
+        order.actualCost,
+        order.currency,
+        order.details?.payment_method || 'Prepaid Compute Wallet',
+        order.details?.payment_status || 'Paid & Settled',
+        order.details?.transaction_id || '',
+        order.details?.invoice_number || '',
+        order.deploymentId || '',
+      ]
+        .map(escapeCsvCell)
+        .join(','),
+    )
+    const csv = [headers.map(escapeCsvCell).join(','), ...rows].join('\n')
+    triggerBlobDownload(
+      csv,
+      'text/csv;charset=utf-8;',
+      `inferxe-orders-${new Date().toISOString().slice(0, 10)}.csv`,
+    )
+    setActionSuccess(`Downloaded ${filteredOrders.length} order record${filteredOrders.length === 1 ? '' : 's'} as CSV.`)
   }
 
   // Handle Archive Order
@@ -136,6 +224,15 @@ export default function OrdersPage() {
           <ButtonLink to="/dashboard/app/gpus" variant="primary">
             <Plus size={16} /> New Compute Order
           </ButtonLink>
+          <Button
+            variant="secondary"
+            onClick={handleDownloadOrdersCsv}
+            disabled={filteredOrders.length === 0}
+            title="Download visible orders as CSV"
+            aria-label="Download orders CSV"
+          >
+            <Download size={15} /> Download Orders CSV
+          </Button>
           <button
             type="button"
             className="cx-iconbtn cx-orders-refresh"
@@ -364,6 +461,15 @@ export default function OrdersPage() {
                           >
                             <Eye size={14} /> View Details
                           </Button>
+                          <button
+                            type="button"
+                            className="cx-iconbtn"
+                            onClick={() => void handleDownloadOrderDetails(order)}
+                            aria-label={`Download Details for ${order.orderNumber}`}
+                            title="Download order details image"
+                          >
+                            <Download size={14} />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -553,6 +659,13 @@ export default function OrdersPage() {
                     <FileText size={15} /> View Tax Invoice
                   </Button>
                 ) : null}
+
+                <Button
+                  variant="secondary"
+                  onClick={() => void handleDownloadOrderDetails(selectedOrder)}
+                >
+                  <Download size={15} /> Download Details
+                </Button>
               </div>
 
               <Button variant="primary" onClick={() => setSelectedOrder(null)}>

@@ -79,7 +79,6 @@ const SECTION_KEYWORDS: Record<string, string> = {
   '/dashboard/provider/workloads': 'workloads deployments inference models running endpoints',
   '/dashboard/provider/analytics': 'provider analytics telemetry charts utilization throughput latency',
   '/dashboard/provider/earnings': 'earnings payouts revenue billing settlements invoices',
-  '/dashboard/provider/integrations': 'integrations api webhook adapter maintenance settings',
   '/dashboard/provider/profile': 'provider profile datacenter facilities tier specifications',
   '/dashboard/super-admin': 'super admin governance rbac security overview',
   '/dashboard/super-admin/accounts': 'admin accounts administrators staff suspend',

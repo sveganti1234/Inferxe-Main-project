@@ -21,6 +21,7 @@ _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # b
 if _GUARD_DIR not in _sys.path:
     _sys.path.append(_GUARD_DIR)
 from isolation_guard import load_dotenv  # noqa: E402  (tests never load the project .env: isolation_guard.py)
+from production_guard import assert_rest_url_allowed  # noqa: E402  (development may reach only the dev project)
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 BACKEND_ENV_FILE = BACKEND_DIR / ".env"
@@ -183,13 +184,21 @@ def get_supabase_settings(
         load_backend_env(env_file=env_file, override=False)
 
     if is_local_mock_supabase_enabled():
-        port = (os.getenv("ADMIN_AUTH_PORT") or "5174").strip() or "5174"
+        raw_port = (
+            os.getenv("LOCAL_MOCK_SUPABASE_PORT")
+            or os.getenv("ADMIN_AUTH_PORT")
+            or "5174"
+        ).strip()
+        port = raw_port if raw_port.isdigit() else "5174"
+        mock_url = f"http://127.0.0.1:{port}"
+        assert_rest_url_allowed(mock_url, "Supabase settings")
         return SupabaseSettings(
-            url=f"http://127.0.0.1:{port}",
+            url=mock_url,
             service_role_key="local-mock-service-key",
         )
 
     url = _validate_supabase_url(os.getenv("SUPABASE_URL", ""))
+    assert_rest_url_allowed(url, "Supabase settings")
     service_role_key = _validate_service_role_key(os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""))
     return SupabaseSettings(url=url, service_role_key=service_role_key)
 

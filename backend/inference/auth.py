@@ -4,6 +4,7 @@ Enforces SHA-256 hashed storage, constant-time comparison, lifecycle verificatio
 and Cognito verified identity association.
 """
 
+import hmac
 import os
 import sys
 import hashlib
@@ -11,7 +12,7 @@ import secrets
 import logging
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Optional, Tuple, Dict, Any
+from typing import Callable, Optional, Tuple, Dict, Any, List
 from dotenv import dotenv_values  # public VITE_COGNITO_* keys from frontend/.env only
 import sys as _sys
 _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # backend/
@@ -155,33 +156,54 @@ def assert_profile_active(user_id: str) -> None:
         return
     rows = []
     pg_checked = False
+    pg_failed = False
     try:
-        import sys as _sys
-        from pathlib import Path as _Path
+        from inference.database import LEGACY_SQL_CONFIGURED, engine
 
-        _root_dir = str(_Path(__file__).resolve().parents[2])
-        if _root_dir not in _sys.path:
-            _sys.path.insert(0, _root_dir)
-        from backend.notifications.db import DBConnection, _resolve_notifications_dsn
+        if LEGACY_SQL_CONFIGURED and getattr(getattr(engine, "dialect", None), "name", "") == "postgresql":
+            from sqlalchemy import text
 
-        dsn = _resolve_notifications_dsn()
-        if dsn and dsn.startswith(("postgresql://", "postgres://")):
             pg_checked = True
-            with DBConnection(autocommit=True) as conn:
-                cur = conn.cursor()
-                cur.execute("SELECT status FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
-                prow = cur.fetchone()
+            with engine.connect() as conn:
+                prow = conn.execute(
+                    text("SELECT status FROM public.profiles WHERE user_id = :uid LIMIT 1"),
+                    {"uid": user_id},
+                ).mappings().first()
             if prow is not None:
-                status_val = prow["status"] if isinstance(prow, dict) else prow[0]
-                rows = [{"status": status_val}]
+                rows = [{"status": prow.get("status")}]
+        else:
+            import sys as _sys
+            from pathlib import Path as _Path
+
+            _root_dir = str(_Path(__file__).resolve().parents[2])
+            if _root_dir not in _sys.path:
+                _sys.path.insert(0, _root_dir)
+            from backend.notifications.db import DBConnection, _resolve_notifications_dsn
+
+            dsn = _resolve_notifications_dsn()
+            if dsn and dsn.startswith(("postgresql://", "postgres://")):
+                pg_checked = True
+                with DBConnection(autocommit=True) as conn:
+                    cur = conn.cursor()
+                    cur.execute("SELECT status FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
+                    prow = cur.fetchone()
+                if prow is not None:
+                    status_val = prow["status"] if isinstance(prow, dict) else prow[0]
+                    rows = [{"status": status_val}]
     except Exception as pg_err:
         logger.warning("PostgreSQL profile status lookup failed (%s); falling back to Supabase REST.", type(pg_err).__name__)
         pg_checked = False
+        pg_failed = True
 
-    if not pg_checked:
+    from inference.supabase_config import (
+        get_supabase_settings,
+        is_admin_dev_fallback_enabled,
+        is_local_mock_supabase_enabled,
+    )
+
+    local_mock_enabled = is_local_mock_supabase_enabled()
+    if not pg_checked or (not rows and local_mock_enabled):
         try:
-            from inference.supabase_config import get_supabase_settings
-
             settings = get_supabase_settings(auto_load=False)
             response = _get_profile_http_client().get(
                 settings.rest_url("profiles"),
@@ -192,18 +214,22 @@ def assert_profile_active(user_id: str) -> None:
                 raise RuntimeError(f"profile lookup returned HTTP {response.status_code}")
             rows = response.json() or []
         except Exception as lookup_err:
-            from inference.supabase_config import is_admin_dev_fallback_enabled, is_local_mock_supabase_enabled
-
-            if is_local_mock_supabase_enabled() or is_test_mode_enabled() or is_admin_dev_fallback_enabled():
-                logger.warning("Profile status lookup fallback in dev mode: %s", lookup_err)
-                _ACTIVE_PROFILE_CACHE[user_id] = now + _ACTIVE_PROFILE_TTL_SECONDS
-                return
-            logger.error("Profile status lookup failed: %s", type(lookup_err).__name__)
+            if not pg_checked:
+                if local_mock_enabled or is_test_mode_enabled() or is_admin_dev_fallback_enabled():
+                    logger.warning("Profile status lookup fallback in dev mode: %s", lookup_err)
+                    _ACTIVE_PROFILE_CACHE[user_id] = now + _ACTIVE_PROFILE_TTL_SECONDS
+                    return
+                logger.error("Profile status lookup failed: %s", type(lookup_err).__name__)
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Account status could not be verified. Please try again shortly.",
+                )
+    if not rows:
+        if pg_failed and local_mock_enabled:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Account status could not be verified. Please try again shortly.",
             )
-    if not rows:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Finish signing in to the Inferxe console before using this feature.",
@@ -223,9 +249,35 @@ def assert_profile_active(user_id: str) -> None:
 COGNITO_REGION, COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID = get_cognito_runtime_config()
 
 
+API_KEY_HASH_SECRET_ENV = "INFERXE_API_KEY_HASH_SECRET"
+
+
+def _api_key_hash_secret() -> Optional[bytes]:
+    """Server-side secret for API key hashes (at least 32 characters), or None when not configured."""
+    secret = (os.getenv(API_KEY_HASH_SECRET_ENV) or "").strip()
+    if not secret:
+        return None
+    if len(secret) < 32:
+        logger.error("%s is shorter than 32 characters; it is ignored and keys are hashed without it.", API_KEY_HASH_SECRET_ENV)
+        return None
+    return secret.encode("utf-8")
+
+
 def hash_api_key(raw_key: str) -> str:
-    """Compute SHA-256 hex digest of a raw API key."""
-    return hashlib.sha256(raw_key.strip().encode("utf-8")).hexdigest()
+    """Hex digest stored for an API key: HMAC-SHA256 with the server secret when one is configured, else SHA-256.
+    Both are 64 hex characters, so the column and its unique index are unchanged."""
+    secret = _api_key_hash_secret()
+    if secret is None:
+        return hashlib.sha256(raw_key.strip().encode("utf-8")).hexdigest()
+    return hmac.new(secret, raw_key.strip().encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def candidate_api_key_hashes(raw_key: str) -> List[str]:
+    """Hashes to look a presented key up by: the current scheme first, then plain SHA-256 for keys issued before the
+    server secret was configured (they keep working; nothing is re-hashed)."""
+    legacy = hashlib.sha256(raw_key.strip().encode("utf-8")).hexdigest()
+    current = hash_api_key(raw_key)
+    return [current] if current == legacy else [current, legacy]
 
 
 def generate_api_key(environment: str = "live") -> Tuple[str, str, str]:
@@ -318,7 +370,7 @@ def require_api_key_scope(scope: str) -> Callable[..., SupabaseAPIKeyRecord]:
 
 def _require_scope(record: SupabaseAPIKeyRecord, scope: str) -> SupabaseAPIKeyRecord:
     if not record.has_scope(scope):
-        logger.warning("API key prefix=%s lacks scope %s.", record.key_prefix, scope)
+        logger.warning("API key id=%s lacks scope %s.", record.id, scope)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"This API key is not permitted for '{scope}'.",
@@ -360,11 +412,13 @@ def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepo
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    computed_hash = hash_api_key(raw_key)
-
     try:
-        # Query API key from Supabase REST API by SHA-256 secret_hash
-        key_record = repo.get_by_secret_hash(computed_hash)
+        # Look the key up by its stored digest (current scheme, then the pre-secret SHA-256 for older keys)
+        key_record = None
+        for computed_hash in candidate_api_key_hashes(raw_key):
+            key_record = repo.get_by_secret_hash(computed_hash)
+            if key_record:
+                break
     except SupabaseAPIKeyError as sb_err:
         logger.error("Supabase error during API key verification: %s", sb_err)
         raise HTTPException(
@@ -388,7 +442,7 @@ def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepo
 
     # Validate active state and revocation
     if key_record.is_revoked_or_inactive:
-        logger.warning(f"Authentication rejected for revoked/inactive key: prefix={key_record.key_prefix}")
+        logger.warning("Authentication rejected for revoked/inactive API key id=%s.", key_record.id)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Inferxe API key has been revoked or is inactive.",
@@ -397,7 +451,34 @@ def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepo
 
     # Validate expiration timestamp when present
     if key_record.is_expired:
-        logger.warning(f"Authentication rejected for expired key: prefix={key_record.key_prefix}")
+        logger.warning("Authentication rejected for expired API key id=%s.", key_record.id)
+        try:
+            from inference.supabase_notifications import emit_llm_notification
+
+            emit_llm_notification(
+                "api_key_expired",
+                user_id=str(key_record.user_id or ""),
+                notification_type="SECURITY_KEY",
+                title="API Key Expired",
+                message=f'API key "{key_record.name or "Unnamed"}" has expired and can no longer authenticate requests.',
+                related_entity_id=str(key_record.id),
+                metadata={
+                    "portal": "llm",
+                    "credential_type": "llm_api_key",
+                    "key_id": str(key_record.id),
+                    "name": key_record.name,
+                    "action": "expired",
+                },
+                idempotency_key=f"llm_key:{key_record.id}:expired",
+            )
+        except Exception:
+            pass
+        marker = getattr(repo, "mark_expired", None)
+        if callable(marker) and key_record.status == "active":
+            try:  # keep the stored status truthful; the key is refused either way
+                marker(key_id=key_record.id, user_id=key_record.user_id)
+            except Exception as mark_err:  # noqa: BLE001
+                logger.warning("Could not mark key %s expired: %s", key_record.key_prefix, type(mark_err).__name__)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Inferxe API key has expired.",
@@ -413,7 +494,7 @@ def _authenticate_api_key(authorization: Optional[str], repo: SupabaseAPIKeyRepo
         try:
             repo.update_last_used(key_id=key_record.id, user_id=key_record.user_id)
         except Exception as update_err:
-            logger.warning(f"Could not update last_used_at for key {key_record.key_prefix}: {type(update_err).__name__}")
+            logger.warning("Could not update last_used_at for API key id=%s: %s", key_record.id, type(update_err).__name__)
 
     return key_record
 

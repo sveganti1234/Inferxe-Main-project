@@ -81,6 +81,6 @@ describe('console preview routing', () => {
     storeCustomerSession()
     await renderApp('/dashboard/app/api-keys')
     expect(host.querySelector('.cx-app')).not.toBeNull()
-    expect(host.querySelectorAll('.cx-nav__item')).toHaveLength(16) // 18 sections; Inference Playground and the standalone SSH Keys page are routable but not listed
+    expect(host.querySelectorAll('.cx-nav__item')).toHaveLength(10) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, Rewards & Discounts, Payment & Checkout, and Chatbot & Help are hidden from sidebar nav
   })
 })

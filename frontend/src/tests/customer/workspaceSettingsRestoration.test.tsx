@@ -69,10 +69,10 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const renderSettings = async () => {
+const renderSettings = async (entry = '/dashboard/app/settings?section=workspace') => {
   await act(async () => {
     root?.render(
-      <MemoryRouter initialEntries={['/dashboard/app/settings']}>
+      <MemoryRouter initialEntries={[entry]}>
         <WorkspaceProvider loader={async () => mockWorkspace}>
           <Routes>
             <Route path="/dashboard/app/settings" element={<SettingsPage />} />
@@ -93,23 +93,43 @@ function setInputValue(el: HTMLInputElement, value: string) {
   el.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
-describe('Workspace Settings & Quotas Restoration', () => {
-  it('renders breadcrumb, page header, description, and backlink', async () => {
+describe('Unified Settings (Account & Workspace)', () => {
+  it('renders breadcrumb, unified Settings header, tabs, and backlink', async () => {
     await renderSettings()
 
     const breadcrumb = host.querySelector('.cx-page-breadcrumb')
     expect(breadcrumb?.textContent).toContain('Customer Portal')
-    expect(breadcrumb?.textContent).toContain('Settings & Quotas')
+    expect(breadcrumb?.textContent).toContain('Settings')
+    expect(breadcrumb?.textContent).toContain('Workspace Settings')
 
     const header = host.querySelector('.cx-page-header')
-    expect(header?.textContent).toContain('Settings & Quotas')
-    expect(header?.textContent).toContain(
-      'Configure demo preferences, quotas and workspace details.',
-    )
+    expect(header?.querySelector('h1')?.textContent).toBe('Settings')
 
     const backLink = header?.querySelector('a')
     expect(backLink?.textContent).toContain('Back to overview')
     expect(backLink?.getAttribute('href')).toBe('/dashboard/app')
+
+    expect(host.querySelector('#cx-settings-tab-account')?.textContent).toContain('Account Settings')
+    expect(host.querySelector('#cx-settings-tab-workspace')?.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('defaults to Account Settings and switches smoothly between Account and Workspace tabs without duplicating headers', async () => {
+    await renderSettings('/dashboard/app/settings')
+
+    expect(host.querySelector('#cx-settings-tab-account')?.getAttribute('aria-selected')).toBe('true')
+    expect(host.querySelectorAll('h1')).toHaveLength(1)
+    expect(host.textContent).toContain('Profile Credentials')
+    expect(host.textContent).toContain('Change Account Password')
+
+    const workspaceTab = host.querySelector('#cx-settings-tab-workspace') as HTMLButtonElement
+    await act(async () => {
+      workspaceTab.click()
+    })
+
+    expect(workspaceTab.getAttribute('aria-selected')).toBe('true')
+    expect(host.querySelectorAll('h1')).toHaveLength(1)
+    expect(host.textContent).toContain('Workspace Preferences')
+    expect(host.textContent).toContain('Organization & Account')
   })
 
   it('renders Workspace Preferences card with inputs and checkboxes', async () => {
@@ -155,11 +175,11 @@ describe('Workspace Settings & Quotas Restoration', () => {
     expect(stored.spendingLimit).toBe('25000')
   })
 
-  it('does not duplicate personal profile or password sections (they live on Profile & Settings)', async () => {
+  it('does not mix personal profile/password inputs into the Workspace Settings tab', async () => {
     await renderSettings()
 
     expect(host.textContent).not.toContain('Change Account Password')
-    expect(host.textContent).not.toContain('Profile Details')
+    expect(host.textContent).not.toContain('Profile Credentials')
     expect(host.querySelector('.cx-update-pwd-btn')).toBeNull()
     expect(host.querySelector('input[type="password"]')).toBeNull()
     expect(host.querySelector('input[autocomplete="name"]')).toBeNull()
@@ -195,5 +215,31 @@ describe('Workspace Settings & Quotas Restoration', () => {
     })
     const stored = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || '{}')
     expect(stored.weeklyReport).toBe(true)
+  })
+
+  it('includes Chatbot & Help tab beside Workspace Settings and switches cleanly without duplicate headings', async () => {
+    await renderSettings('/dashboard/app/settings')
+
+    const tabs = [...host.querySelectorAll('[role="tablist"][aria-label="Settings sections"] [role="tab"]')]
+    expect(tabs.map((t) => t.textContent?.trim())).toEqual([
+      'Account Settings',
+      'Workspace Settings',
+      'Chatbot & Help',
+    ])
+
+    const helpTab = host.querySelector('#cx-settings-tab-help') as HTMLButtonElement
+    await act(async () => {
+      helpTab.click()
+    })
+
+    expect(helpTab.getAttribute('aria-selected')).toBe('true')
+    expect(host.querySelector('.cx-page-breadcrumb__curr')?.textContent).toBe('Chatbot & Help')
+    expect(host.querySelectorAll('h1')).toHaveLength(1)
+    expect(host.textContent).toContain('Frequently Asked Questions & Support Hub')
+    expect(host.textContent).toContain('Need instant answers? Ask our AI Chatbot')
+
+    await renderSettings('/dashboard/app/settings?section=help')
+    expect(host.querySelector('#cx-settings-tab-help')?.getAttribute('aria-selected')).toBe('true')
+    expect(host.textContent).toContain('Frequently Asked Questions & Support Hub')
   })
 })

@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
 import { ArrowLeft, LogOut, PanelLeft } from 'lucide-react'
 import { Logo } from '../../../components/Logo'
-import { getSession, performSignOut } from '../../../lib/authStore'
+import { decodeJwt, getSession, performSignOut } from '../../../lib/authStore'
+import { ConsoleSignalsContext, useConsoleSignals } from '../../customer/shell/useConsoleSignals'
 import { useConsoleTheme } from '../../customer/shell/useConsoleTheme'
+import { CustomerToastViewport } from '../../customer/ui/CustomerToast'
 import { LLM_NAV } from '../navigation'
 import { LLM_PORTAL_PATH } from '../paths'
+import { LlmWishlistProvider } from '../data/LlmWishlistContext'
 import { LlmTopbar } from './LlmTopbar'
 
 /** The LLM portal frame: sidebar, topbar (search / theme / account) and page outlet. */
@@ -13,6 +16,7 @@ export function LlmShell() {
   const [session, setSession] = useState(() => getSession())
   const [collapsed, setCollapsed] = useState(false)
   const { theme, toggleTheme } = useConsoleTheme()
+  const signals = useConsoleSignals('llm')
 
   useEffect(() => {
     const refresh = () => setSession(getSession())
@@ -27,8 +31,10 @@ export function LlmShell() {
   const name = session?.user.fullName || session?.user.email || 'Account'
   const email = session?.user.email || null
   const initials = name.charAt(0).toUpperCase()
+  const sessionUserId = session?.user?.id || (session?.token ? String(decodeJwt(session.token)?.sub || '') : '') || null
 
   return (
+    <ConsoleSignalsContext.Provider value={signals}>
     <div className={`llm-app${collapsed ? ' is-collapsed' : ''}`} data-llm-theme={theme}>
       <div className="llm-frame">
         <aside className="llm-side" aria-label="LLM portal">
@@ -86,24 +92,29 @@ export function LlmShell() {
           </div>
         </aside>
 
-        <div className="llm-stage">
-          <LlmTopbar
-            displayName={name}
-            email={email}
-            initials={initials}
-            theme={theme}
-            onToggleTheme={toggleTheme}
-            onToggleNav={() => setCollapsed((c) => !c)}
-            navCollapsed={collapsed}
-            onSignOut={() => void performSignOut('/')}
-          />
-          <div className="llm-scroll">
-            <main className="llm-main" id="llm-main">
-              <Outlet context={theme} />
-            </main>
+        <LlmWishlistProvider key={sessionUserId ?? 'anonymous'} userId={sessionUserId}>
+          <div className="llm-stage">
+            <LlmTopbar
+              displayName={name}
+              email={email}
+              initials={initials}
+              unreadCount={signals.unreadCount}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+              onToggleNav={() => setCollapsed((c) => !c)}
+              navCollapsed={collapsed}
+              onSignOut={() => void performSignOut('/')}
+            />
+            <div className="llm-scroll">
+              <main className="llm-main" id="llm-main">
+                <Outlet context={theme} />
+              </main>
+            </div>
           </div>
-        </div>
+        </LlmWishlistProvider>
       </div>
+      <CustomerToastViewport userId={sessionUserId} portal="llm" />
     </div>
+    </ConsoleSignalsContext.Provider>
   )
 }

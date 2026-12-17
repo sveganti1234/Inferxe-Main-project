@@ -17,9 +17,15 @@ import {
 import { CURRENCY_OPTIONS, usePreferredCurrency, type CurrencyCode } from '../../../lib/currency'
 import { usePageMeta } from '../../../lib/hooks'
 import { CustomerApiError } from '../data/http'
-import { saveGpuListing, unsaveGpuListing } from '../data/serviceClients'
+import {
+  fetchGpuOfferings,
+  fetchGpuProviders,
+  saveGpuListing,
+  unsaveGpuListing,
+} from '../data/serviceClients'
 import {
   filterListings,
+  reconcileMarketplaceListings,
   selectFilterOptions,
   selectListings,
   selectUnavailableSaved,
@@ -31,6 +37,7 @@ import {
   type ListingSort,
   type ListingView,
 } from '../data/marketplace'
+import { useAsyncResource } from '../data/useAsyncResource'
 import { formatDate, formatInteger, selectMarketplaceSummary } from '../data/selectors'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
@@ -53,6 +60,8 @@ export default function GpusPage() {
   usePageMeta(section.label, section.description)
   const navigate = useNavigate()
   const { state, workspace, refresh } = useCustomerWorkspace()
+  const offeringsRes = useAsyncResource(fetchGpuOfferings, { cacheKey: 'gpu-offerings' })
+  const providersRes = useAsyncResource(fetchGpuProviders, { cacheKey: 'gpu-providers' })
 
   const [query, setQuery] = useState('')
   const [providerId, setProviderId] = useState('')
@@ -83,10 +92,21 @@ export default function GpusPage() {
     return () => window.removeEventListener('inferxe_wishlist_change', onWishlistChange)
   }, [])
 
-  const liveListings = useMemo(() => (workspace ? selectListings(workspace) : []), [workspace])
+  const dbListings = useMemo(() => (workspace ? selectListings(workspace) : []), [workspace])
+  const liveListings = useMemo(() => {
+    if (offeringsRes.state.status === 'ready') {
+      return reconcileMarketplaceListings(
+        dbListings,
+        offeringsRes.state.data,
+        providersRes.state.data ?? [],
+        localWishlist,
+      )
+    }
+    return dbListings
+  }, [dbListings, offeringsRes.state.status, offeringsRes.state.data, providersRes.state.data, localWishlist])
   const orphans = useMemo(() => (workspace ? selectUnavailableSaved(workspace) : []), [workspace])
 
-  // Use real listings when present; fall back to development sample data when empty and sample mode is active
+  // Use real/live listings when present; fall back to development sample data when empty and sample mode is active
   const isUsingSample = liveListings.length === 0 && showSampleData
   const listings = useMemo(() => {
     if (liveListings.length > 0) return liveListings
@@ -95,7 +115,20 @@ export default function GpusPage() {
   }, [liveListings, isUsingSample])
 
   const summary = useMemo(() => {
-    if (workspace && liveListings.length > 0) return selectMarketplaceSummary(workspace)
+    if (liveListings.length > 0) {
+      const uniqueProviders = new Set(liveListings.map((l) => l.providerId).filter(Boolean))
+      const uniqueRegions = [...new Set(liveListings.map((l) => l.region).filter((r): r is string => Boolean(r)))]
+      const availableGpus = liveListings.reduce(
+        (sum, l) => sum + ((l.status || '').toLowerCase() === 'available' ? (l.quantity ?? 0) : 0),
+        0,
+      )
+      return {
+        providers: uniqueProviders.size,
+        listings: liveListings.length,
+        availableGpus,
+        regions: uniqueRegions,
+      }
+    }
     if (isUsingSample) {
       return {
         providers: 4,
@@ -111,7 +144,7 @@ export default function GpusPage() {
 
   const isSaved = (l: ListingView) => {
     if (overrides[l.id] !== undefined) return overrides[l.id]
-    if (l.isSample) return localWishlist.includes(l.id)
+    if (l.isSample || l.hasDbListing === false) return localWishlist.includes(l.id)
     return l.saved
   }
   const withSaved = listings.map((l) => ({ ...l, saved: isSaved(l) }))
@@ -129,8 +162,8 @@ export default function GpusPage() {
     inFlight.current.add(listing.id)
     setBusyId(listing.id)
     setMessage(null)
-    if (listing.isSample) {
-      // Development sample data wishlist toggle (persisted locally)
+    if (listing.isSample || listing.hasDbListing === false) {
+      // Development sample / offering-only wishlist toggle (persisted locally when not a DB listing row)
       toggleLocalWishlistId(listing.id)
       setOverrides((o) => ({ ...o, [listing.id]: !currentlySaved }))
       inFlight.current.delete(listing.id)
@@ -173,7 +206,22 @@ export default function GpusPage() {
   }
 
   const handleDeploy = (listing: ListingView) => {
-    navigate(`/dashboard/app/deployments?gpu=${encodeURIComponent(listing.gpuModel)}`)
+    if (listing.isSample || listing.deployDisabled) return
+    const params = new URLSearchParams({ gpu: listing.gpuModel })
+    if (listing.offerId) params.set('offer_id', listing.offerId)
+    if (listing.gpuId) params.set('gpu_id', listing.gpuId)
+    if (listing.providerId) params.set('provider', listing.providerId)
+    if (listing.region) params.set('region', listing.region)
+    const vramMatch = (listing.vram ?? '').match(/\d+/)
+    if (vramMatch) params.set('vram_gb', vramMatch[0])
+    if (listing.id) params.set('listing_id', listing.id)
+    navigate(`/dashboard/app/deployments?${params.toString()}`)
+  }
+
+  const refreshAll = () => {
+    refresh()
+    offeringsRes.refresh()
+    providersRes.refresh()
   }
 
   const toggleCompare = (id: string) => {
@@ -206,7 +254,7 @@ export default function GpusPage() {
           <ButtonLink to="/gpus" variant="secondary" size="sm">
             <ExternalLink size={13} style={{ marginRight: 4 }} /> Public GPU Guide
           </ButtonLink>
-          <Button variant="secondary" onClick={refresh} disabled={state.status === 'loading'} aria-label="Refresh GPU listings" data-tip="Refresh">
+          <Button variant="secondary" onClick={refreshAll} disabled={state.status === 'loading'} aria-label="Refresh GPU listings" data-tip="Refresh">
             <RefreshCw size={15} />
           </Button>
         </div>
@@ -214,17 +262,17 @@ export default function GpusPage() {
     />
   )
 
-  // Show error only if workspace failed AND we are not showing development sample listings
-  if (state.status === 'error' && !workspace && !showSampleData) {
+  // Show error only if workspace failed AND neither offerings nor sample listings are available
+  if (state.status === 'error' && !workspace && offeringsRes.state.status !== 'ready' && !showSampleData) {
     return (
       <>
         {header}
-        <Card><ErrorState error={state.error} onRetry={refresh} onSignIn={() => void signOutToLogin()} what="GPU listings" /></Card>
+        <Card><ErrorState error={state.error} onRetry={refreshAll} onSignIn={() => void signOutToLogin()} what="GPU listings" /></Card>
       </>
     )
   }
 
-  if ((!workspace && !isUsingSample) || !summary) {
+  if ((!workspace && offeringsRes.state.status !== 'ready' && !isUsingSample) || !summary) {
     return (
       <>
         {header}
@@ -295,8 +343,21 @@ export default function GpusPage() {
 
       {isUsingSample ? (
         <Notice icon={<Info size={17} />} tone="warning">
-          <strong>Development Sample Dataset:</strong> Showing 5 sovereign GPU configurations across Indian Tier-IV datacenters for demonstration and testing. Live listings will replace these as soon as providers publish capacity.
+          <strong>Development Sample Dataset:</strong> Showing demo GPU configurations for preview only (not deployable). Live provider offers appear automatically when backend GPU adapters are enabled.
           {' '}<button type="button" onClick={() => setShowSampleData(false)} style={{ background: 'none', border: 'none', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', padding: 0 }}>View empty live state</button>
+        </Notice>
+      ) : offeringsRes.state.status === 'ready' ? (
+        <Notice icon={<Info size={17} />} tone={liveListings.every((l) => l.dataSource === 'mock') ? 'warning' : 'info'}>
+          <strong>Live Provider Inventory:</strong>{' '}
+          {liveListings.every((l) => l.dataSource === 'mock')
+            ? 'Active offers below are served by the local development provider adapter (mock).'
+            : 'Availability and pricing are retrieved from active GPU provider offers.'}
+          {(providersRes.state.data ?? []).some((p) => !p.enabled || !p.configured)
+            ? ` Inactive adapters: ${(providersRes.state.data ?? [])
+                .filter((p) => !p.enabled || !p.configured)
+                .map((p) => `${p.display_name} (${p.status})`)
+                .join(', ')}.`
+            : ''}
         </Notice>
       ) : (
         <Notice icon={<Info size={17} />}>

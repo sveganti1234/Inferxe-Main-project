@@ -6,12 +6,14 @@
  * Specs (`vram`, `bandwidth`, `tflops`) are free text in the database, so they are displayed
  * verbatim without assuming units. There are no ratings, scores or availability estimates.
  */
-import { toFiniteNumber } from './selectors'
-import type { GpuDeployment } from './serviceClients'
+import { formatCurrency, toFiniteNumber } from './selectors'
+import type { GpuDeployment, GpuOffering, GpuProviderStatus } from './serviceClients'
 import type { CustomerWorkspace } from './types'
 
 export interface ListingView {
   id: string
+  offerId?: string | null
+  gpuId?: string | null
   name: string
   gpuModel: string
   providerId: string | null
@@ -25,6 +27,11 @@ export interface ListingView {
   hourlyPrice: number | null
   currency: string | null
   status: 'Available' | 'Paused' | 'Maintenance' | string
+  dataSource?: string | null
+  isLiveOffering?: boolean
+  hasDbListing?: boolean
+  deployDisabled?: boolean
+  unavailableReason?: string | null
   isSample?: boolean
   saved: boolean
   savedAt: string | null
@@ -181,6 +188,8 @@ export function selectListings(ws: CustomerWorkspace): ListingView[] {
     const quantity = toFiniteNumber(l.quantity)
     return {
       id: l.id,
+      offerId: text((l as any).offer_id) ?? undefined,
+      gpuId: text((l as any).gpu_id) ?? undefined,
       name: text(l.name) ?? text(l.gpu_model) ?? 'GPU listing',
       gpuModel: text(l.gpu_model) ?? text(l.name) ?? 'GPU',
       providerId: l.provider_id ?? null,
@@ -231,6 +240,12 @@ export interface DeploymentView {
   endpointUrl?: string | null
   ssh?: GpuDeployment['ssh']
   errorMessage?: string | null
+  durationHours?: number | null
+  reservedUntil?: string | null
+  walletReservationId?: string | null
+  orderId?: string | null
+  couponCode?: string | null
+  billingMode?: string | null
 }
 
 /** A deployment from the GPU provider API (`/api/v1/gpu/deployments`). */
@@ -252,6 +267,12 @@ export function toDeploymentView(d: GpuDeployment): DeploymentView {
     endpointUrl: d.endpoint_url,
     ssh: d.ssh,
     errorMessage: d.error_message,
+    durationHours: d.duration_hours ?? null,
+    reservedUntil: d.reserved_until ?? null,
+    walletReservationId: d.wallet_reservation_id ?? null,
+    orderId: d.order_id ?? null,
+    couponCode: d.coupon_code ?? null,
+    billingMode: d.billing_mode ?? null,
   }
 }
 
@@ -315,6 +336,294 @@ export function selectBurn(deployments: DeploymentView[], currency: string): Bur
     perHour: priced.length ? priced.reduce((sum, d) => sum + d.hourlyRate!, 0) : null,
     unpriced: running.length - priced.length,
   }
+}
+
+const GPU_NOISE_TOKENS = new Set([
+  'nvidia',
+  'geforce',
+  'tesla',
+  'quadro',
+  'tensor',
+  'core',
+  'pcie',
+  'sxm',
+  'sxm4',
+  'sxm5',
+  'nvl',
+  'vgpu',
+  'gpu',
+])
+
+function extractGpuSignature(raw: string, explicitVramGb?: number | null): { core: string[]; vramGb: number | null } {
+  const cleaned = raw.trim().toLowerCase().replace(/[_/()-]+/g, ' ')
+  let vramGb: number | null = typeof explicitVramGb === 'number' && explicitVramGb > 0 ? explicitVramGb : null
+  const tokens: string[] = []
+  for (const part of cleaned.split(/\s+/)) {
+    if (!part) continue
+    const vramMatch = part.match(/^(\d+)gb$/)
+    if (vramMatch) {
+      if (vramGb === null) vramGb = Number(vramMatch[1])
+      continue
+    }
+    if (GPU_NOISE_TOKENS.has(part)) continue
+    tokens.push(part)
+  }
+  return { core: tokens, vramGb }
+}
+
+function normalizeProviderHint(raw: string | null | undefined): string {
+  const clean = (raw ?? '').trim().toLowerCase()
+  if (!clean) return ''
+  return clean.replace(/^(?:prov_|provider-)/, '')
+}
+
+export interface GpuOfferMatchCriteria {
+  offerId?: string | null
+  gpu?: string | null
+  gpuId?: string | null
+  vramGb?: number | null
+  provider?: string | null
+  region?: string | null
+}
+
+function parseVramGb(raw: string | number | null | undefined): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.round(raw)
+  if (typeof raw === 'string') {
+    const m = raw.match(/(\d+)\s*gb/i) || raw.match(/^(\d+)$/)
+    if (m) return Number(m[1])
+  }
+  return null
+}
+
+/**
+ * Match a GPU marketplace link/hint against real provider offerings without inventing fallbacks.
+ * Enforces provider, region, and VRAM constraints strictly when specified so an unavailable
+ * Azure A30 or Lambda A100 40GB never silently resolves to a different provider or GPU capacity.
+ */
+export function matchGpuOffering(offers: GpuOffering[], criteria: GpuOfferMatchCriteria): GpuOffering | undefined {
+  const offerIdHint = (criteria.offerId ?? '').trim().toLowerCase()
+  const gpuIdHint = (criteria.gpuId ?? '').trim().toLowerCase()
+  const gpuHint = (criteria.gpu ?? '').trim().toLowerCase()
+  const wantedProvider = normalizeProviderHint(criteria.provider)
+  const wantedRegion = (criteria.region ?? '').trim().toLowerCase()
+  const explicitVram = typeof criteria.vramGb === 'number' && criteria.vramGb > 0 ? criteria.vramGb : null
+
+  if (offerIdHint) {
+    const exactOffer = offers.find((o) => {
+      const candidateId = (o.offer_id ?? `${o.provider_id}:${o.gpu_id}:${o.region}:${o.pricing_type}`).trim().toLowerCase()
+      if (candidateId !== offerIdHint) return false
+      if (wantedProvider && normalizeProviderHint(o.provider_id) !== wantedProvider) return false
+      if (wantedRegion && o.region.trim().toLowerCase() !== wantedRegion) return false
+      if (explicitVram !== null && o.vram_gb !== explicitVram) return false
+      return true
+    })
+    if (exactOffer) return exactOffer
+  }
+
+  if (!gpuIdHint && !gpuHint) return undefined
+  const querySig = extractGpuSignature(gpuHint || gpuIdHint, explicitVram)
+
+  const scored: Array<{ offer: GpuOffering; score: number }> = []
+  for (const offer of offers) {
+    const oProvider = normalizeProviderHint(offer.provider_id)
+    if (wantedProvider && oProvider !== wantedProvider) continue
+    if (wantedRegion && offer.region.trim().toLowerCase() !== wantedRegion) continue
+
+    const oId = offer.gpu_id.trim().toLowerCase()
+    const oName = offer.name.trim().toLowerCase()
+    const offerSig = extractGpuSignature(`${offer.name} ${offer.gpu_id}`, offer.vram_gb)
+
+    if (querySig.vramGb !== null && offerSig.vramGb !== null && querySig.vramGb !== offerSig.vramGb) {
+      continue
+    }
+
+    let baseScore = 0
+    if (gpuIdHint && oId === gpuIdHint) {
+      baseScore = 100
+    } else if (gpuHint && oId === gpuHint) {
+      baseScore = 95
+    } else if (gpuHint && oName === gpuHint) {
+      baseScore = 90
+    } else if (querySig.core.length > 0 && offerSig.core.length > 0) {
+      const qCompact = querySig.core.join('')
+      const oNameSig = extractGpuSignature(offer.name, offer.vram_gb)
+      const oCompact = oNameSig.core.join('')
+      const tokensEqual =
+        querySig.core.length === oNameSig.core.length &&
+        querySig.core.every((tok) => oNameSig.core.includes(tok))
+      if (tokensEqual || qCompact === oCompact) {
+        baseScore = 80
+      } else if (gpuHint && oName.includes(gpuHint)) {
+        baseScore = 60
+      }
+    }
+
+    if (baseScore === 0) continue
+    scored.push({ offer, score: baseScore })
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score
+    const priceA = typeof a.offer.hourly_price_inr === 'number' ? a.offer.hourly_price_inr : Number.MAX_SAFE_INTEGER
+    const priceB = typeof b.offer.hourly_price_inr === 'number' ? b.offer.hourly_price_inr : Number.MAX_SAFE_INTEGER
+    return priceA - priceB
+  })
+
+  return scored[0]?.offer
+}
+
+export function explainUnavailableOffer(
+  criteria: GpuOfferMatchCriteria,
+  allOfferings: GpuOffering[],
+  providers: GpuProviderStatus[],
+): string {
+  const gpuLabel = (criteria.gpu || criteria.gpuId || 'Selected GPU').trim()
+  const unavailableMatch = matchGpuOffering(allOfferings, criteria)
+  if (unavailableMatch && (!unavailableMatch.is_available || unavailableMatch.available_quantity <= 0)) {
+    return `Provider ${unavailableMatch.provider_name || unavailableMatch.provider_id} (${unavailableMatch.region}) currently has 0 available units for ${unavailableMatch.name}.`
+  }
+
+  const wantedProvider = normalizeProviderHint(criteria.provider)
+  if (wantedProvider && providers.length > 0) {
+    const prov = providers.find((p) => normalizeProviderHint(p.provider_id) === wantedProvider)
+    if (!prov) {
+      const configuredNames = providers.map((p) => `${p.provider_id} (${p.status})`).join(', ')
+      return `Provider '${criteria.provider}' has no active backend adapter/integration in /api/v1/gpu/providers. Registered providers: ${configuredNames || 'none'}.`
+    }
+    if (!prov.enabled || !prov.configured) {
+      return `Provider '${prov.display_name}' (${prov.provider_id}) cannot fulfill deployments (${prov.status}): ${prov.message || 'Provider is disabled or missing credentials.'}`
+    }
+  }
+
+  if (wantedProvider || criteria.region) {
+    const details = [criteria.provider, criteria.region].filter(Boolean).join(' · ')
+    return `${gpuLabel} is not offered in the active provider inventory for ${details}.`
+  }
+
+  return `${gpuLabel} is not available right now.`
+}
+
+export function canonicalOfferId(o: GpuOffering): string {
+  return o.offer_id || `${o.provider_id}:${o.gpu_id}:${o.region}:${o.pricing_type}`
+}
+
+export function offeringToListingView(
+  o: GpuOffering,
+  opts?: { dbListingId?: string; saved?: boolean; savedAt?: string | null },
+): ListingView {
+  const offerId = canonicalOfferId(o)
+  const inStock = Boolean(o.is_available && o.available_quantity > 0)
+  const useInr = typeof o.hourly_price_inr === 'number' && Number.isFinite(o.hourly_price_inr)
+  const hourlyPrice = useInr
+    ? o.hourly_price_inr
+    : typeof o.original_price === 'number' && Number.isFinite(o.original_price)
+      ? o.original_price
+      : typeof o.hourly_price_usd === 'number' && Number.isFinite(o.hourly_price_usd)
+        ? o.hourly_price_usd
+        : null
+  const currency = useInr
+    ? 'INR'
+    : (o.original_currency ?? (typeof o.hourly_price_usd === 'number' ? 'USD' : null))
+  return {
+    id: opts?.dbListingId ?? offerId,
+    offerId,
+    gpuId: o.gpu_id,
+    name: o.name,
+    gpuModel: o.name,
+    providerId: o.provider_id,
+    providerName: o.provider_name ?? o.provider_id,
+    region: o.region,
+    vram: o.vram_gb ? `${o.vram_gb} GB` : null,
+    architecture: o.architecture ?? null,
+    bandwidth: typeof o.memory_bandwidth_gbps === 'number' ? `${o.memory_bandwidth_gbps} GB/s` : null,
+    tflops:
+      typeof o.tensor_tflops_fp16 === 'number'
+        ? `${o.tensor_tflops_fp16} TFLOPS`
+        : typeof o.tensor_tflops_fp8 === 'number'
+          ? `${o.tensor_tflops_fp8} TFLOPS`
+          : null,
+    quantity: Math.max(0, Math.trunc(o.available_quantity ?? 0)),
+    hourlyPrice,
+    currency,
+    status: inStock ? 'Available' : 'Paused',
+    dataSource: o.data_source ?? 'provider',
+    isLiveOffering: true,
+    hasDbListing: Boolean(opts?.dbListingId),
+    deployDisabled: !inStock,
+    unavailableReason: inStock ? null : `0 units currently available on ${o.provider_name ?? o.provider_id} (${o.region}).`,
+    isSample: false,
+    saved: Boolean(opts?.saved),
+    savedAt: opts?.savedAt ?? null,
+  }
+}
+
+export function reconcileMarketplaceListings(
+  dbListings: ListingView[],
+  offerings: GpuOffering[],
+  providers: GpuProviderStatus[],
+  savedLocalIds: string[] = [],
+): ListingView[] {
+  const savedLocalSet = new Set(savedLocalIds)
+  const matchedOfferIds = new Set<string>()
+  const reconciledDb: ListingView[] = []
+
+  for (const row of dbListings) {
+    const criteria: GpuOfferMatchCriteria = {
+      offerId: row.offerId,
+      gpu: row.gpuModel,
+      gpuId: row.gpuId,
+      vramGb: parseVramGb(row.vram),
+      provider: row.providerId,
+      region: row.region,
+    }
+    const availableOffer = matchGpuOffering(
+      offerings.filter((o) => o.is_available && o.available_quantity > 0),
+      criteria,
+    )
+    if (availableOffer) {
+      const offerId = canonicalOfferId(availableOffer)
+      matchedOfferIds.add(offerId)
+      const view = offeringToListingView(availableOffer, {
+        dbListingId: row.id,
+        saved: row.saved,
+        savedAt: row.savedAt,
+      })
+      reconciledDb.push(view)
+    } else {
+      const reason = explainUnavailableOffer(criteria, offerings, providers)
+      reconciledDb.push({
+        ...row,
+        hasDbListing: true,
+        deployDisabled: true,
+        unavailableReason: reason,
+      })
+    }
+  }
+
+  const extraLive = offerings
+    .filter((o) => !matchedOfferIds.has(canonicalOfferId(o)))
+    .map((o) => {
+      const id = canonicalOfferId(o)
+      return offeringToListingView(o, {
+        saved: savedLocalSet.has(id),
+      })
+    })
+
+  return [...reconciledDb, ...extraLive]
+}
+
+export function formatOfferHourlyRate(offer: GpuOffering | null | undefined): string {
+  if (!offer) return '—'
+  if (typeof offer.hourly_price_inr === 'number' && Number.isFinite(offer.hourly_price_inr)) {
+    return `${formatCurrency(offer.hourly_price_inr, 'INR').replace(/\.00$/, '')}/hr`
+  }
+  if (typeof offer.original_price === 'number' && Number.isFinite(offer.original_price) && offer.original_currency) {
+    return `${formatCurrency(offer.original_price, offer.original_currency).replace(/\.00$/, '')}/hr`
+  }
+  if (typeof offer.hourly_price_usd === 'number' && Number.isFinite(offer.hourly_price_usd)) {
+    return `${formatCurrency(offer.hourly_price_usd, 'USD').replace(/\.00$/, '')}/hr`
+  }
+  return 'Unpriced'
 }
 
 export interface ListingFilters {

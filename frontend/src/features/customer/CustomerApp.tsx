@@ -30,8 +30,6 @@ const StoragePage = lazy(() => import('./pages/StoragePage'))
 const SshKeysPage = lazy(() => import('./pages/SshKeysPage'))
 const OrdersPage = lazy(() => import('./pages/OrdersPage'))
 const CheckoutPage = lazy(() => import('./pages/CheckoutPage'))
-const RewardsPage = lazy(() => import('./pages/RewardsPage'))
-const ProfilePage = lazy(() => import('./pages/ProfilePage'))
 const HelpPage = lazy(() => import('./pages/HelpPage'))
 const SectionPreview = lazy(() => import('./pages/SectionPreview'))
 import type { SectionId } from './navigation'
@@ -40,7 +38,7 @@ import type { ReactElement } from 'react'
 /** Sections implemented natively so far; the rest show an honest in-progress preview. */
 const IMPLEMENTED: Partial<Record<SectionId, () => ReactElement>> = {
   'api-keys': () => <ApiKeysPage />,
-  notifications: () => <NotificationsPage />,
+  notifications: () => <NotificationsPage portal="gpu" />,
   settings: () => <SettingsPage />,
   billing: () => <BillingPage />,
   usage: () => <UsagePage />,
@@ -53,8 +51,8 @@ const IMPLEMENTED: Partial<Record<SectionId, () => ReactElement>> = {
   'ssh-keys': () => <SshKeysPage />,
   orders: () => <OrdersPage />,
   checkout: () => <CheckoutPage />,
-  rewards: () => <RewardsPage />,
-  profile: () => <ProfilePage />,
+  rewards: () => <Navigate to={`${CONSOLE_BASE}/billing#rewards-discounts`} replace />,
+  profile: () => <Navigate to={`${CONSOLE_BASE}/settings?section=account`} replace />,
   help: () => <HelpPage />,
 }
 import { ButtonLink, Card } from './ui/primitives'
@@ -87,8 +85,8 @@ export default function CustomerApp() {
           })}
           <Route path="faq" element={<HelpPage />} />
           <Route path="chatbot" element={<HelpPage />} />
-          <Route path="workspace" element={<SettingsPage />} />
-          <Route path="quotas" element={<SettingsPage />} />
+          <Route path="workspace" element={<Navigate to={`${CONSOLE_BASE}/settings?section=workspace`} replace />} />
+          <Route path="quotas" element={<Navigate to={`${CONSOLE_BASE}/settings?section=workspace`} replace />} />
           <Route path="*" element={<ConsoleNotFound />} />
         </Route>
       </Routes>

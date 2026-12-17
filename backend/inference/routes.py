@@ -12,19 +12,38 @@ import logging
 import os
 import re
 import threading
+import itertools
+import urllib.parse
+from datetime import datetime, timedelta, timezone
 import uuid
 import asyncio
 import httpx2
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from inference import chat_gateway
+from inference.wallet_billing import (
+    get_pending_unbilled_inr,
+    validate_client_request_id,
+)
 
-from inference.database import check_database_connection, engine
+from inference.database import LEGACY_SQL_CONFIGURED, check_database_connection, engine
 from inference.supabase_config import SupabaseConfigurationError, get_supabase_settings
-from inference.supabase_notifications import insert_customer_notification_safe
+from inference.supabase_notifications import (
+    emit_llm_high_latency_notification,
+    emit_llm_inference_completed_notification,
+    emit_llm_inference_failed_notification,
+    emit_llm_inference_timeout_notification,
+    emit_llm_model_unavailable_notification,
+    emit_llm_provider_fallback_notification,
+    emit_llm_provider_unavailable_notification,
+    emit_llm_rate_limit_notification,
+    insert_customer_notification_safe,
+)
 from inference.supabase_api_keys import (
     APIKeyForbiddenError,
     APIKeyNotFoundError,
@@ -67,11 +86,16 @@ from inference.gpu_deployment_service import (
     DeploymentRequestError,
     DeploymentStateError,
     GpuDeploymentService,
+    InsufficientWalletBalanceError,
 )
 from providers.base import ProviderCapacityUnavailableError, ProviderError, ProviderTimeoutError
 from inference.schemas import (
     ChatCompletionRequest,
     GpuDeploymentCreateRequest,
+    GpuDeploymentEventResponse,
+    GpuDeploymentEventsResponse,
+    GpuDeploymentQuoteRequest,
+    GpuDeploymentQuoteResponse,
     GpuDeploymentResponse,
     InferenceRequest,
     InferenceResponse,
@@ -110,9 +134,12 @@ from providers.llm_router import (
     LlmProviderUnavailableError,
     customer_price_per_1m,
     gateway_catalog,
+    price_usage,
     route_chat_completion,
 )
+from inference import wallet_billing
 from inference.catalog import load_catalog
+from inference.admin_auth import require_admin_session
 from inference.routing import recommend, estimate_price, summarize_usage
 from inference.ssh_key_service import (
     SSHKeyValidationError,
@@ -142,6 +169,7 @@ from inference.routing_engine import (
     REFERENCE_HARDWARE,
 )
 from inference.auth import (
+    SessionCaller,
     test_mode_enabled,
     verify_customer_api_key,
     verify_inference_caller,
@@ -190,6 +218,131 @@ async def _acquire_inference_slot(http_request: Request) -> asyncio.Semaphore:
     return semaphore
 
 
+def _is_playground_caller(api_key: Any, http_request: Request) -> bool:
+    """Trustworthy interactive Playground identification: verified Cognito session caller only (never API keys)."""
+    if not isinstance(api_key, SessionCaller):
+        return False
+    surface = (http_request.headers.get("x-inferxe-surface") or "").strip().lower()
+    return surface in ("", "llm-playground")
+
+
+def _extract_header_client_request_id(http_request: Request) -> Optional[str]:
+    return (
+        http_request.headers.get("Idempotency-Key")
+        or http_request.headers.get("X-Client-Request-Id")
+    )
+
+
+async def _acquire_inference_slot_for_caller(
+    http_request: Request,
+    *,
+    user_id: str,
+    model: Optional[str] = None,
+) -> asyncio.Semaphore:
+    try:
+        return await _acquire_inference_slot(http_request)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            emit_llm_rate_limit_notification(
+                user_id=user_id,
+                model=model,
+                source="queue_saturation",
+            )
+        raise
+
+
+def _emit_gateway_success_notifications(
+    *,
+    user_id: str,
+    request_id: str,
+    is_playground: bool,
+    info: Dict[str, Any],
+) -> None:
+    model_id = str(info.get("model") or "")
+    provider = str(info.get("provider") or "")
+    latency_ms = int(info.get("latency_ms") or 0)
+    usage = info.get("usage") if isinstance(info.get("usage"), dict) else {}
+    attempts = info.get("attempts") if isinstance(info.get("attempts"), list) else []
+    failed_providers = [
+        str(a.get("provider") or "")
+        for a in attempts
+        if isinstance(a, dict) and a.get("status") == "failed"
+    ]
+    if failed_providers:
+        emit_llm_provider_fallback_notification(
+            user_id=user_id,
+            model=model_id,
+            selected_provider=provider,
+            failed_providers=failed_providers,
+        )
+    emit_llm_high_latency_notification(
+        user_id=user_id,
+        model=model_id,
+        provider=provider,
+        latency_ms=latency_ms,
+    )
+    if is_playground:
+        emit_llm_inference_completed_notification(
+            user_id=user_id,
+            request_id=request_id,
+            model=model_id,
+            provider=provider,
+            latency_ms=latency_ms,
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+            source="playground",
+        )
+
+
+def _emit_gateway_error_notification(
+    *,
+    user_id: str,
+    requested_model: str,
+    request_id: str,
+    err: chat_gateway.ChatGatewayError,
+) -> None:
+    reason = getattr(err, "reason", None)
+    provider = getattr(err, "provider", None)
+    if reason == "timeout" or err.status_code == status.HTTP_504_GATEWAY_TIMEOUT:
+        emit_llm_inference_timeout_notification(
+            user_id=user_id,
+            request_id=request_id,
+            model=requested_model,
+            provider=provider,
+        )
+    elif reason == "rate_limit" or err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+        emit_llm_rate_limit_notification(
+            user_id=user_id,
+            model=requested_model,
+            source="upstream_provider",
+            provider=provider,
+        )
+    elif reason in ("model_unknown", "model_unconfigured") or err.status_code == status.HTTP_404_NOT_FOUND:
+        emit_llm_model_unavailable_notification(
+            user_id=user_id,
+            model=requested_model,
+            reason=reason or "model_unavailable",
+        )
+    elif reason in ("provider_unconfigured", "upstream_failed") or err.status_code in (
+        status.HTTP_502_BAD_GATEWAY,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+    ):
+        emit_llm_provider_unavailable_notification(
+            user_id=user_id,
+            provider=provider,
+            model=requested_model,
+            reason=reason or "provider_unavailable",
+        )
+    else:
+        emit_llm_inference_failed_notification(
+            user_id=user_id,
+            request_id=request_id,
+            model=requested_model,
+            provider=provider,
+            error_reason=reason or f"http_{err.status_code}",
+        )
+
+
 @router.post(
     "/inference",
     response_model=InferenceResponse,
@@ -204,7 +357,7 @@ async def run_inference(
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
     """
-    Execute prompt inference using NVIDIA Nemotron.
+    Execute prompt inference using NVIDIA Nemotron or configured multi-provider models.
     Requires Bearer token authentication with a valid Inferxe customer API key.
 
     Concurrency is limited by INFERENCE_MAX_CONCURRENCY (default 8).
@@ -212,7 +365,22 @@ async def run_inference(
     Authentication (the dependencies above) runs before a slot is requested, so rejected keys never
     occupy one; waiting happens on the event loop and holds no worker thread.
     """
-    semaphore = await _acquire_inference_slot(http_request)
+    user_id = str(getattr(api_key, "user_id", "") or "").strip()
+    is_playground = _is_playground_caller(api_key, http_request)
+    bill = _new_bill(api_key, http_request)
+    client_request_id = (
+        None
+        if bill is not None
+        else validate_client_request_id(
+            body_id=request.client_request_id,
+            header_id=_extract_header_client_request_id(http_request),
+        )
+    )
+    semaphore = await _acquire_inference_slot_for_caller(
+        http_request,
+        user_id=user_id,
+        model=getattr(request, "model", None),
+    )
     try:
         # Execute the synchronous inference service in a threadpool
         # so the event loop is not blocked during provider calls.
@@ -221,9 +389,15 @@ async def run_inference(
             request=request,
             api_key=api_key,
             telemetry_repo=telemetry_repo,
+            is_playground=is_playground,
+            **({"bill": bill} if bill is not None else {"client_request_id": client_request_id}),
         )
+    except wallet_billing.BillingError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.message)
     finally:
         semaphore.release()
+        if bill is not None:
+            await run_in_threadpool(bill.finish, None)  # releases the hold unless the answer was settled (no-op then)
 
 
 @router.get(
@@ -245,14 +419,72 @@ def inference_models(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_ca
     }
 
 
-def _telemetry_recorder(api_key: Any, telemetry_repo: SupabaseTelemetryRepository) -> chat_gateway.Recorder:
-    def record(provider: str, model: str, status_: str, prompt_tokens: int, completion_tokens: int, latency_ms: int, error: Optional[str]) -> None:
+def _new_bill(api_key: Any, http_request: Request) -> Optional[wallet_billing.InferenceBill]:
+    """The request's wallet bill when WALLET_BILLING_ENABLED, keyed by the optional Idempotency-Key header (a repeat
+    of the same key is refused, never charged twice). The customer is the verified caller of the API key."""
+    if not wallet_billing.billing_enabled():
+        return None
+    user_id = getattr(api_key, "user_id", None)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This credential has no customer wallet.")
+    try:
+        client_request_id = wallet_billing.client_request_id_from(http_request.headers.get("Idempotency-Key"))
+    except wallet_billing.BillingError as err:
+        raise HTTPException(status_code=err.status_code, detail=err.message)
+    reference = f"llm:{client_request_id or uuid.uuid4()}"
+    return wallet_billing.InferenceBill(wallet_billing.WalletRpc(), str(user_id), reference, client_request_id)
+
+
+def _telemetry_recorder(api_key: Any, telemetry_repo: SupabaseTelemetryRepository, requested_model: Optional[str] = None,
+                        route: Optional[str] = None, bill: Optional[wallet_billing.InferenceBill] = None) -> chat_gateway.Recorder:
+    """One row per provider attempt; the attempts of one API call share request_group_id and count up attempt_no.
+    With a wallet bill, the answering attempt settles the provider-reported cost once and its row links the hold and
+    the debit (migration 030); estimated usage is not charged and not recorded as tokens."""
+    group_id = uuid.uuid4()
+    attempts = itertools.count(1)
+
+    def record(provider: str, model: str, status_: str, prompt_tokens: int, completion_tokens: int, latency_ms: int,
+               error: Optional[str], usage_verified: bool = True) -> None:
+        links: Dict[str, Any] = {}
+        if bill is None:
+            if status_ == "interrupted":
+                status_ = "failed"  # nothing is billed without a wallet bill; same row as before billing existed
+        else:
+            links = {"client_request_id": bill.client_request_id, "reservation_id": bill.reservation_id}
+            if status_ in ("success", "interrupted"):
+                if not usage_verified:
+                    prompt_tokens = completion_tokens = 0
+                    error = f"{error + ' ' if error else ''}The provider reported no usage; not charged."
+                cost = price_usage(model, prompt_tokens, completion_tokens)["customer_cost"] if usage_verified else None
+                links["wallet_transaction_id"] = bill.finish(cost, description=f"LLM inference {model}"[:200])
         inference_service._record_telemetry(
             request_id=uuid.uuid4(), telemetry_repo=telemetry_repo, api_key=api_key, provider_name=provider, model=model,
             status=status_, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, latency_ms=latency_ms,
-            error_message=error,
+            error_message=error, requested_model=requested_model, request_group_id=group_id,
+            attempt_no=next(attempts), route=route, **links,
         )
     return record
+
+
+def _reserver(bill: Optional[wallet_billing.InferenceBill], messages: List[Dict[str, Any]], max_tokens: int,
+              record: chat_gateway.Recorder, requested_model: str) -> Optional[chat_gateway.Reserver]:
+    """Holds the most the request can cost on any endpoint it may reach. Refused for balance: a not_started row is
+    recorded (no hold, no debit, no request id so the same key can be retried after a top-up) and 402 follows."""
+    if bill is None:
+        return None
+    prompt_bound = wallet_billing.max_prompt_tokens(messages)
+
+    def reserve(model_ids: List[str]) -> None:
+        amount = wallet_billing.max_cost(price_usage, model_ids, prompt_bound, max_tokens)
+        try:
+            bill.reserve(amount, {"models": model_ids[:3], "max_output_tokens": max_tokens})
+        except wallet_billing.BillingError as err:
+            if err.code == "IXW01":
+                cid, bill.client_request_id = bill.client_request_id, None
+                record("inferxe", requested_model, "not_started", 0, 0, 0, "Insufficient available wallet balance.", True)
+                bill.client_request_id = cid
+            raise
+    return reserve
 
 
 def _gateway_http_error(err: chat_gateway.ChatGatewayError) -> HTTPException:
@@ -273,26 +505,137 @@ async def chat_completions(
     api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
-    kwargs = dict(
-        model=request.model.strip(), messages=[m.model_dump() for m in request.messages],
-        max_tokens=request.output_tokens(), temperature=request.temperature, route=request.route,
-        record=_telemetry_recorder(api_key, telemetry_repo),
+    requested_model = request.model.strip()
+    user_id = str(getattr(api_key, "user_id", "") or "").strip()
+    is_playground = _is_playground_caller(api_key, http_request)
+    request_id = str(uuid.uuid4())
+    bill = _new_bill(api_key, http_request)
+    client_request_id = (
+        None
+        if bill is not None
+        else validate_client_request_id(
+            body_id=request.client_request_id,
+            header_id=_extract_header_client_request_id(http_request),
+        )
     )
-    semaphore = await _acquire_inference_slot(http_request)
+    messages = [m.model_dump() for m in request.messages]
+    record = _telemetry_recorder(
+        api_key,
+        telemetry_repo,
+        requested_model=requested_model,
+        route=request.route,
+        bill=bill,
+    )
+    kwargs = dict(
+        model=requested_model,
+        messages=messages,
+        max_tokens=request.output_tokens(),
+        temperature=request.temperature,
+        route=request.route,
+        record=record,
+    )
+    reserve = _reserver(bill, messages, request.output_tokens(), record, requested_model)
+    if reserve is not None:
+        kwargs["reserve"] = reserve
+    else:
+        kwargs.update(
+            user_id=user_id,
+            client_request_id=client_request_id,
+            telemetry_repo=telemetry_repo,
+            api_key=api_key,
+        )
+    semaphore = await _acquire_inference_slot_for_caller(
+        http_request,
+        user_id=user_id,
+        model=requested_model,
+    )
     if not request.stream:
         try:
-            return await run_in_threadpool(chat_gateway.complete, **kwargs)
+            result = await run_in_threadpool(chat_gateway.complete, **kwargs)
         except chat_gateway.ChatGatewayError as err:
+            _emit_gateway_error_notification(
+                user_id=user_id,
+                requested_model=requested_model,
+                request_id=request_id,
+                err=err,
+            )
             raise _gateway_http_error(err)
+        except wallet_billing.BillingError as err:
+            raise HTTPException(status_code=err.status_code, detail=err.message)
+        except Exception as exc:
+            emit_llm_inference_failed_notification(
+                user_id=user_id,
+                request_id=request_id,
+                model=requested_model,
+                error_reason=type(exc).__name__,
+            )
+            raise
         finally:
             semaphore.release()
+            if bill is not None:
+                await run_in_threadpool(bill.finish, None)
+        _emit_gateway_success_notifications(
+            user_id=user_id,
+            request_id=request_id,
+            is_playground=is_playground,
+            info=result,
+        )
+        return result
+
+    def _on_stream_complete(info: dict) -> None:
+        _emit_gateway_success_notifications(
+            user_id=user_id,
+            request_id=request_id,
+            is_playground=is_playground,
+            info=info,
+        )
+
+    def _on_stream_error(exc: BaseException, model_id: str, provider: str, latency_ms: int) -> None:
+        if isinstance(exc, (TimeoutError, httpx2.TimeoutException)) or type(exc).__name__ == "APITimeoutError":
+            emit_llm_inference_timeout_notification(
+                user_id=user_id,
+                request_id=request_id,
+                model=model_id,
+                provider=provider,
+                latency_ms=latency_ms,
+            )
+        else:
+            emit_llm_inference_failed_notification(
+                user_id=user_id,
+                request_id=request_id,
+                model=model_id,
+                provider=provider,
+                error_reason=f"stream_{type(exc).__name__}",
+            )
 
     try:
-        events = await run_in_threadpool(chat_gateway.stream, **kwargs)  # raises before the first byte if nothing can answer
+        events = await run_in_threadpool(
+            chat_gateway.stream,
+            **kwargs,
+            on_complete=_on_stream_complete,
+            on_stream_error=_on_stream_error,
+        )  # raises before the first byte if nothing can answer
     except BaseException as err:
         semaphore.release()
+        if bill is not None:
+            await run_in_threadpool(bill.finish, None)
         if isinstance(err, chat_gateway.ChatGatewayError):
+            _emit_gateway_error_notification(
+                user_id=user_id,
+                requested_model=requested_model,
+                request_id=request_id,
+                err=err,
+            )
             raise _gateway_http_error(err)
+        if isinstance(err, wallet_billing.BillingError):
+            raise HTTPException(status_code=err.status_code, detail=err.message)
+        if isinstance(err, Exception):
+            emit_llm_inference_failed_notification(
+                user_id=user_id,
+                request_id=request_id,
+                model=requested_model,
+                error_reason=type(err).__name__,
+            )
         raise
 
     async def body():
@@ -304,7 +647,10 @@ async def chat_completions(
             try:
                 await run_in_threadpool(events.close)  # records usage if the client disconnected mid-reply
             except ValueError:
-                pass  # still running in its thread (cancelled mid-read); it records when it ends
+                pass  # still running in its thread (cancelled mid-read); it records (and settles) when it ends
+            else:
+                if bill is not None:
+                    await run_in_threadpool(bill.finish, None)  # a reply that recorded nothing: release the hold
 
     return StreamingResponse(body(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -437,6 +783,8 @@ def create_api_key(
             name=req.name or "Default Key",
             key_prefix=key_prefix,
             secret_hash=key_hash,
+            scopes=req.scopes,
+            expires_at=(datetime.now(timezone.utc) + timedelta(days=req.expires_in_days)) if req.expires_in_days else None,
         )
     except SupabaseAPIKeyValidationError as ve:
         raise HTTPException(
@@ -457,16 +805,18 @@ def create_api_key(
     insert_customer_notification_safe(
         user_id=user_id,
         title="API Key Created",
-        message=f'A new API key "{new_key.name}" ({new_key.key_prefix}…) was successfully generated.',
+        message="Your new API key was successfully created.",
         notification_type="SECURITY_KEY",
         related_entity_id=str(new_key.id),
         metadata={
+            "portal": "llm",
+            "credential_type": "llm_api_key",
             "key_id": str(new_key.id),
             "name": new_key.name,
-            "key_prefix": new_key.key_prefix,
             "environment": new_key.environment,
             "action": "created",
         },
+        idempotency_key=f"llm_key:{new_key.id}:created",
     )
 
     return APIKeyCreateResponse(
@@ -590,10 +940,13 @@ def revoke_api_key(
         notification_type="SECURITY_KEY",
         related_entity_id=str(key.id),
         metadata={
+            "portal": "llm",
+            "credential_type": "llm_api_key",
             "key_id": str(key.id),
             "name": key.name,
             "action": "revoked",
         },
+        idempotency_key=f"llm_key:{key.id}:revoked",
     )
 
     return APIKeyRevokeResponse(
@@ -662,7 +1015,10 @@ def register_ssh_key(
         notification_type="SECURITY_KEY",
         related_entity_id=str(new_key.id),
         metadata={
+            "portal": "gpu",
+            "credential_type": "ssh_key",
             "key_id": str(new_key.id),
+            "ssh_key_id": str(new_key.id),
             "name": new_key.name,
             "fingerprint": new_key.fingerprint,
             "action": "created",
@@ -797,7 +1153,10 @@ def remove_ssh_key(
         notification_type="SECURITY_KEY",
         related_entity_id=str(key_uuid),
         metadata={
+            "portal": "gpu",
+            "credential_type": "ssh_key",
             "key_id": str(key_uuid),
+            "ssh_key_id": str(key_uuid),
             "action": "deleted",
         },
     )
@@ -810,11 +1169,65 @@ def remove_ssh_key(
 
 # --- Notebook Management Endpoints ---
 
+def _check_wallet_balance(user_id: str, *, authorization: Optional[str] = None) -> float:
+    """
+    Resolve the customer's authoritative wallet balance (fail closed when unreachable).
+    Checks the shared Postgres `wallets` table when SQL is configured, otherwise queries the
+    notifications/wallet service on NOTIFICATIONS_PORT or Supabase REST.
+    """
+    if LEGACY_SQL_CONFIGURED and engine is not None:
+        is_pg = getattr(getattr(engine, "dialect", None), "name", "") == "postgresql"
+        tbl = "public.wallets" if is_pg else "wallets"
+        try:
+            with engine.connect() as conn:
+                row = conn.execute(
+                    text(f"SELECT balance FROM {tbl} WHERE user_id = :user_id LIMIT 1"),
+                    {"user_id": user_id},
+                ).first()
+            return float(row[0]) if row and row[0] is not None else 0.0
+        except SQLAlchemyError as err:
+            logger.warning("Wallet SQL balance lookup failed (%s); trying HTTP fallback.", type(err).__name__)
+
+    if authorization:
+        notifications_port = (os.environ.get("NOTIFICATIONS_PORT") or "8002").strip() or "8002"
+        url = f"http://127.0.0.1:{notifications_port}/api/wallet/balance"
+        try:
+            resp = httpx2.get(url, headers={"Authorization": authorization}, timeout=3.0)
+            if resp.status_code == 200:
+                payload = resp.json()
+                return float((payload or {}).get("balance") or 0.0)
+        except Exception as err:
+            logger.warning("Wallet HTTP balance lookup failed (%s).", type(err).__name__)
+
+    try:
+        sb_settings = get_supabase_settings()
+        rest_url = f"{sb_settings.rest_url('wallets')}?select=balance&user_id=eq.{urllib.parse.quote(user_id, safe='')}&limit=1"
+        resp = httpx2.get(rest_url, headers=sb_settings.auth_headers(), timeout=3.0)
+        if resp.status_code == 200:
+            rows = resp.json()
+            if isinstance(rows, list):
+                if not rows:
+                    return 0.0
+                return float((rows[0] or {}).get("balance") or 0.0)
+    except SupabaseConfigurationError:
+        pass
+    except Exception as err:
+        logger.warning("Wallet Supabase REST lookup failed (%s).", type(err).__name__)
+
+    raise DeploymentStoreUnavailableError("Wallet balance could not be verified right now. Please try again.")
+
+
 def get_gpu_deployment_service(
+    request: Request,
     repo: SupabaseDeploymentRepository = Depends(get_deployment_repository),
     ssh_repo: SupabaseSSHKeyRepository = Depends(get_ssh_key_repository),
 ) -> GpuDeploymentService:
-    return GpuDeploymentService(repo=repo, ssh_repo=ssh_repo)
+    auth_header = request.headers.get("authorization") if request else None
+    return GpuDeploymentService(
+        repo=repo,
+        ssh_repo=ssh_repo,
+        wallet_checker=lambda uid: _check_wallet_balance(uid, authorization=auth_header),
+    )
 
 
 @router.post(
@@ -1640,10 +2053,14 @@ def pricing_estimate(req: PricingEstimateRequest):
 @router.get(
     "/usage",
     summary="Inference Usage Summary",
-    description="Requests, tokens, cost and latency for the authenticated customer's most recent inference requests.",
+    description="Summary of the authenticated customer's most recent inference requests; optionally includes sanitized per-request history.",
 )
 def usage_summary(
     limit: int = 1000,
+    include_records: bool = Query(
+        False,
+        description="Include sanitized request details for the same bounded result set.",
+    ),
     api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
@@ -1655,7 +2072,30 @@ def usage_summary(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Usage database is unavailable.")
     except SupabaseTelemetryError:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Upstream usage database rejected the request.")
-    return {"success": True, **summarize_usage(records)}
+    response = {
+        "success": True,
+        "currency": "INR",
+        "unbilled_inr": get_pending_unbilled_inr(api_key.user_id),
+        **summarize_usage(records),
+    }
+    if include_records:
+        response["records"] = [
+            {
+                "id": str(record.id),
+                "created_at": record.created_at.isoformat() if record.created_at else None,
+                "model": record.model_name,
+                "provider": record.provider_name,
+                "input_tokens": record.input_tokens,
+                "output_tokens": record.output_tokens,
+                "total_tokens": record.input_tokens + record.output_tokens,
+                "latency_ms": record.latency_ms,
+                "status": record.status,
+                "cost": record.cost,
+                "error_message": record.error_message,
+            }
+            for record in records
+        ]
+    return response
 
 
 
@@ -1664,12 +2104,16 @@ def usage_summary(
 
 def _gpu_http_error(err: Exception) -> HTTPException:
     """Map service, provider and store errors to HTTP. Provider messages are not echoed (they can carry upstream text)."""
+    if isinstance(err, wallet_billing.BillingError):
+        return HTTPException(err.status_code, err.message)
     if isinstance(err, DeploymentNotFoundError):
         return HTTPException(status.HTTP_404_NOT_FOUND, "Deployment not found.")
     if isinstance(err, (DeploymentRequestError, SupabaseSSHKeyValidationError, SSHKeyValidationError)):
         return HTTPException(status.HTTP_400_BAD_REQUEST, str(err))
     if isinstance(err, DeploymentStateError):
         return HTTPException(status.HTTP_409_CONFLICT, str(err))
+    if isinstance(err, InsufficientWalletBalanceError):
+        return HTTPException(status.HTTP_402_PAYMENT_REQUIRED, str(err))
     if isinstance(err, ProviderTimeoutError):
         return HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, "The GPU provider did not respond in time.")
     if isinstance(err, ProviderCapacityUnavailableError):
@@ -1686,8 +2130,9 @@ def _gpu_http_error(err: Exception) -> HTTPException:
     return HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "GPU deployment request failed.")
 
 
-_GPU_ERRORS = (DeploymentNotFoundError, DeploymentRequestError, DeploymentStateError, ProviderError,
-               DeploymentStoreError, SupabaseSSHKeyError, SSHKeyValidationError)
+_GPU_ERRORS = (wallet_billing.BillingError, InsufficientWalletBalanceError, DeploymentNotFoundError,
+               DeploymentRequestError, DeploymentStateError, ProviderError, DeploymentStoreError,
+               SupabaseSSHKeyError, SSHKeyValidationError)
 
 
 @router.get("/gpu/offerings", summary="GPU offerings from enabled providers",
@@ -1702,6 +2147,7 @@ def list_gpu_offerings(service: GpuDeploymentService = Depends(get_gpu_deploymen
 
 @router.get(
     "/gpu/providers",
+    dependencies=[Depends(require_admin_session)],  # operations data; no customer page calls it
     summary="Registered GPU providers and capabilities",
     description="Sanitized configuration statuses and supported capabilities per GPU provider (never exposes credentials).",
 )
@@ -1715,6 +2161,7 @@ def list_gpu_providers(service: GpuDeploymentService = Depends(get_gpu_deploymen
 
 @router.get(
     "/gpu/providers/health",
+    dependencies=[Depends(require_admin_session)],  # each call reaches every provider's API: administrators only
     summary="Provider API connectivity health checks",
     description="Checks upstream provider API connectivity and credential readiness (separate from GPU hardware health).",
 )
@@ -1724,6 +2171,29 @@ def check_gpu_providers_health(service: GpuDeploymentService = Depends(get_gpu_d
     except ProviderError as err:
         raise _gpu_http_error(err)
     return {"success": True, "count": len(results), "providers": results}
+
+
+@router.post("/gpu/deployments/quote", response_model=GpuDeploymentQuoteResponse,
+             summary="Quote GPU deployment cost, coupon discount, GST and wallet balance")
+def quote_gpu_deployment(
+    req: GpuDeploymentQuoteRequest,
+    user_id: str = Depends(require_cognito_user),
+    service: GpuDeploymentService = Depends(get_gpu_deployment_service),
+):
+    try:
+        quote = service.quote(
+            user_id=user_id,
+            gpu_id=req.gpu_id,
+            offer_id=req.offer_id,
+            provider_id=req.provider_id,
+            region=req.region,
+            pricing_type=req.pricing_type,
+            duration_hours=req.duration_hours,
+            coupon_code=req.coupon_code,
+        )
+    except _GPU_ERRORS as err:
+        raise _gpu_http_error(err)
+    return GpuDeploymentQuoteResponse(**quote)
 
 
 @router.post("/gpu/deployments", response_model=GpuDeploymentResponse, status_code=status.HTTP_201_CREATED,
@@ -1736,7 +2206,9 @@ def create_gpu_deployment(
     try:
         row = service.create(user_id=user_id, name=req.name, model_name=req.model_name, gpu_id=req.gpu_id,
                              provider_id=req.provider_id, region=req.region, ssh_key_ids=req.ssh_key_ids,
-                             idempotency_key=req.idempotency_key)
+                             idempotency_key=req.idempotency_key, source_portal=req.source_portal,
+                             offer_id=req.offer_id, pricing_type=req.pricing_type,
+                             duration_hours=req.duration_hours, coupon_code=req.coupon_code)
     except DeploymentProvisioningError as err:
         http = _gpu_http_error(err.cause)
         # The failed deployment is kept so the customer can see it; return it with the error.
@@ -1773,6 +2245,32 @@ def _gpu_action(action, user_id: str, deployment_id: str) -> GpuDeploymentRespon
 def get_gpu_deployment(deployment_id: str, user_id: str = Depends(require_cognito_user),
                        service: GpuDeploymentService = Depends(get_gpu_deployment_service)):
     return _gpu_action(service.get, user_id, deployment_id)
+
+
+@router.get(
+    "/gpu/deployments/{deployment_id}/events",
+    response_model=GpuDeploymentEventsResponse,
+    summary="List chronological history events for a GPU deployment",
+)
+def list_gpu_deployment_events(
+    deployment_id: str,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user_id: str = Depends(require_cognito_user),
+    service: GpuDeploymentService = Depends(get_gpu_deployment_service),
+):
+    try:
+        page = service.list_events(user_id, deployment_id, limit=limit, offset=offset)
+    except _GPU_ERRORS as err:
+        raise _gpu_http_error(err)
+    return GpuDeploymentEventsResponse(
+        success=True,
+        deployment_id=deployment_id,
+        limit=limit,
+        offset=offset,
+        has_more=bool(page.get("has_more")),
+        events=[GpuDeploymentEventResponse.from_row(r) for r in page.get("events", [])],
+    )
 
 
 @router.post("/gpu/deployments/{deployment_id}/stop", response_model=GpuDeploymentResponse, summary="Stop a GPU instance")

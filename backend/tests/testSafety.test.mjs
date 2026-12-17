@@ -99,7 +99,10 @@ test('live mode requires an explicit, non-production target and still blocks eve
   assert.ok(prodErr instanceof TestSafetyError && /production Supabase project/.test(prodErr.message))
   assert.ok(!prodErr.message.includes('prod-listed-fake'))
 
-  const live = { ...base, INFERXE_LIVE_SUPABASE_URL: FAKE_LIVE_URL, INFERXE_LIVE_SUPABASE_SERVICE_ROLE_KEY: 'fake-live-key' }
+  const live = {
+    ...base, INFERXE_LIVE_SUPABASE_URL: FAKE_LIVE_URL, INFERXE_LIVE_SUPABASE_SERVICE_ROLE_KEY: 'fake-live-key',
+    INFERXE_PRODUCTION_SUPABASE_HOSTS: 'prod-listed-fake.supabase.co',
+  }
   assert.equal(validateLiveTarget(live), 'live-test-project-fake.supabase.co')
   assert.equal(isHostAllowed('live-test-project-fake.supabase.co', live), true)
   assert.equal(isHostAllowed('abcdefghijklmnopqrst.supabase.co', live), false)
@@ -244,4 +247,40 @@ test('the network guard blocks outbound sockets and fetch to non-loopback hosts 
   assert.ok(fetchError, 'fetch must fail')
   const cause = fetchError.cause || fetchError
   assert.equal(cause.name, 'TestSafetyError')
+})
+
+
+// ── Production stays known after the project .env files switch to the development project ───────────────
+const FAKE_DEV_REF = 'aaaabbbbccccdddd0001'
+const FAKE_PROD_REF = 'ppppqqqqrrrrssss0002'
+
+function withEnvFile(content, fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inferxe-prodtargets-'))
+  try {
+    const file = path.join(dir, 'backend.env')
+    fs.writeFileSync(file, content)
+    return fn(file)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+const devEnvFile = (ref = FAKE_DEV_REF) => [
+  `SUPABASE_URL=https://${FAKE_DEV_REF}.supabase.co`, 'SUPABASE_SERVICE_ROLE_KEY=fake-dev-key', 'INFERXE_ENV=development',
+  `INFERXE_DEVELOPMENT_SUPABASE_REF=${ref}`, `INFERXE_PRODUCTION_SUPABASE_HOSTS=${FAKE_PROD_REF}.supabase.co`, '',
+].join('\n')
+
+test('production stays known after the .env files switch to the development project', () => {
+  withEnvFile(devEnvFile(), (file) => {
+    const prod = productionTargets({}, [file])
+    assert.deepEqual([...prod.hosts], [`${FAKE_PROD_REF}.supabase.co`])
+    assert.equal(prod.keys.size, 0)
+  })
+})
+
+test('an .env file that does not declare development still counts as production', () => {
+  withEnvFile(devEnvFile('zzzzyyyyxxxxwwww0003'), (file) => {
+    const prod = productionTargets({}, [file])
+    assert.ok(prod.hosts.has(`${FAKE_DEV_REF}.supabase.co`) && prod.keys.has('fake-dev-key'))
+  })
 })

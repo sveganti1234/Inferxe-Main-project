@@ -11,6 +11,7 @@ import {
   type BackendApiKey,
   type GeneratedApiKeyResponse,
 } from '../../../lib/apiKeyService'
+import { announceNotificationsChanged } from '../../customer/data/serviceClients'
 import { CopyButton } from '../../customer/ui/controls'
 import { ConfirmDialog, Dialog } from '../../customer/ui/Dialog'
 import { LLM_PORTAL_PATH } from '../paths'
@@ -73,6 +74,7 @@ export default function ApiKeysPage() {
     setCreateOpen(false)
     setAcknowledged(false)
     setRevealed(res.data)
+    announceNotificationsChanged()
     setNotice({ tone: 'success', text: `API key "${res.data.name}" created.` })
     void load()
   }
@@ -86,6 +88,7 @@ export default function ApiKeysPage() {
     if (!res.ok) return setRevokeError(res.error ?? 'The API key could not be revoked.')
     setNotice({ tone: 'success', text: `API key "${revokeTarget.name}" revoked.` })
     setRevokeTarget(null)
+    announceNotificationsChanged()
     void load()
   }
 

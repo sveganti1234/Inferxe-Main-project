@@ -337,9 +337,14 @@ class ProviderRegistry:
                 continue
             for offer in provider_offerings:
                 offer_supports_notebooks = provider_supports_notebooks and (offer.supports_notebooks is not False)
+                resolved_offer_id = offer.offer_id or (
+                    f"{offer.provider_id}:{offer.gpu_id}:{offer.region}:{offer.pricing_type.value}"
+                )
                 offerings.append(
                     offer.model_copy(
                         update={
+                            "offer_id": resolved_offer_id,
+                            "provider_name": offer.provider_name or provider.display_name,
                             "supports_notebooks": offer_supports_notebooks,
                             "capabilities": offer.capabilities or caps,
                             "data_source": "mock" if provider.is_mock else offer.data_source,
@@ -355,8 +360,12 @@ class ProviderRegistry:
         region: Optional[str] = None,
         notebook: bool = False,
         container: Optional[ContainerConfig] = None,
+        offer_id: Optional[str] = None,
+        pricing_type: Optional[str] = None,
     ) -> Tuple[BaseGpuProvider, GpuOffering]:
-        """Pick the provider for a GPU: the requested one, else the cheapest enabled available provider."""
+        """Pick the provider for a GPU: the requested offer/provider, else the cheapest enabled available provider."""
+        clean_offer_id = (offer_id or "").strip() or None
+        clean_pricing_type = (pricing_type or "").strip().lower() or None
         candidates = self.enabled_providers()
         if provider_id:
             clean = provider_id.strip().lower()
@@ -408,11 +417,22 @@ class ProviderRegistry:
                     continue
                 if region and offer.region != region:
                     continue
+                resolved_offer_id = offer.offer_id or (
+                    f"{offer.provider_id}:{offer.gpu_id}:{offer.region}:{offer.pricing_type.value}"
+                )
+                if clean_offer_id and resolved_offer_id != clean_offer_id:
+                    continue
+                if clean_pricing_type and offer.pricing_type.value.lower() != clean_pricing_type:
+                    continue
                 if notebook and (not provider_supports_notebooks or offer.supports_notebooks is False):
                     unsupported_match = True
                     continue
                 resolved = offer.model_copy(
-                    update={"supports_notebooks": provider_supports_notebooks and (offer.supports_notebooks is not False)}
+                    update={
+                        "offer_id": resolved_offer_id,
+                        "provider_name": offer.provider_name or provider.display_name,
+                        "supports_notebooks": provider_supports_notebooks and (offer.supports_notebooks is not False),
+                    }
                 )
                 if best is None or self._offering_sort_key(resolved) < self._offering_sort_key(best[1]):
                     best = (provider, resolved)

@@ -6,7 +6,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useOutletContext } from 'react-router-dom'
-import { BrainCircuit, Check, GitCompareArrows, Info, Search, X } from 'lucide-react'
+import { BrainCircuit, Check, GitCompareArrows, Info, Search, TriangleAlert, X } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { fmtGB } from '../../../lib/calc'
 import { Segmented, TextInput } from '../../customer/ui/controls'
@@ -31,6 +31,8 @@ import {
 } from '../data/models'
 import { LLM_PATHS } from '../paths'
 import { fetchEndpoints, formatPrice, type Endpoint } from '../data/chatClient'
+import { useLlmWishlist } from '../data/LlmWishlistContext'
+import { ModelWishlistButton } from '../components/ModelWishlistButton'
 
 type Offer = Endpoint | null | undefined | 'unavailable'
 
@@ -45,6 +47,93 @@ function cheapestOffer(modelId: string, endpoints: Endpoint[] | null | undefined
 }
 
 const quantLabel = (q: Quant) => QUANTS.find((x) => x.id === q)?.label ?? q
+
+const totalPrice = (e: Endpoint) => e.inputPer1m + e.outputPer1m
+
+/** Models the gateway serves that the static catalogue has no card for: one entry per model, its cheapest enabled offer. */
+function gatewayOnlyModels(endpoints: Endpoint[] | null | undefined): Endpoint[] {
+  const catalogued = new Set(Object.values(SERVED_MODELS))
+  const best = new Map<string, Endpoint>()
+  for (const e of endpoints ?? []) {
+    if (!e.enabled || catalogued.has(e.model)) continue
+    const cur = best.get(e.model)
+    if (!cur || totalPrice(e) < totalPrice(cur)) best.set(e.model, e)
+  }
+  return [...best.values()].sort((a, b) => a.model.localeCompare(b.model))
+}
+
+const NOT_PUBLISHED = 'Not published'
+
+/**
+ * A served model with no static specifications, in the same layout as ModelCard: every slot is kept, and the
+ * figures the catalogue does not have say "Not published" rather than a guess.
+ */
+function GatewayModelCard({ offer }: { offer: Endpoint }) {
+  const tilt = useTilt()
+  const slash = offer.model.indexOf('/')
+  const developer = slash > 0 ? offer.model.slice(0, slash) : offer.provider
+  const name = slash > 0 ? offer.model.slice(slash + 1) : offer.model
+  return (
+    <div className="cx-tilt" {...tilt}>
+      <Card as="article" className="cx-listing cx-model" aria-label={offer.model}>
+        <div className="cx-listing__top-row">
+          <span className="cx-listing__icon-badge" aria-hidden="true">
+            <BrainCircuit size={19} />
+          </span>
+          <StatusPill tone="info">{developer}</StatusPill>
+          <span className="cx-model__params" style={{ marginLeft: 'auto' }}>
+            {offer.free ? 'Free · dev & testing' : `via ${offer.provider}`}
+          </span>
+        </div>
+
+        <div className="cx-listing__titles">
+          <h3 className="cx-listing__model">{name}</h3>
+          <p className="cx-listing__subtitle">{offer.tags.length ? offer.tags.join(' · ') : 'General purpose'}</p>
+        </div>
+
+        <dl className="cx-kv cx-listing__specs">
+          <div className="cx-listing__spec">
+            <dt>Parameters</dt>
+            <dd>{NOT_PUBLISHED}</dd>
+          </div>
+          <div className="cx-listing__spec">
+            <dt>Family</dt>
+            <dd>{developer}</dd>
+          </div>
+        </dl>
+
+        <div className="cx-listing__metrics">
+          <div>
+            <span className="cx-listing__metric-label">WEIGHTS</span>
+            <strong className="cx-listing__metric-val cx-listing__metric-val--price">{NOT_PUBLISHED}</strong>
+          </div>
+          <div>
+            <span className="cx-listing__metric-label">KV CACHE / TOKEN</span>
+            <strong className="cx-listing__metric-val">{NOT_PUBLISHED}</strong>
+          </div>
+        </div>
+
+        <p className="cx-small cx-model__price">
+          <strong>{formatPrice(offer.inputPer1m)}</strong> input · <strong>{formatPrice(offer.outputPer1m)}</strong> output
+          per 1M tokens
+        </p>
+
+        <div className="cx-listing__actions-bar">
+          <ButtonLink variant="primary" size="sm" to={`${LLM_PATHS.playground}?model=${encodeURIComponent(offer.id)}`}>
+            Try in Playground
+          </ButtonLink>
+          <ModelWishlistButton
+            item={{ modelId: offer.model, modelName: name, provider: offer.provider, playgroundModelId: offer.id }}
+          />
+          {/* the comparison table is built from reference specifications, which this model has none of */}
+          <Button variant="secondary" size="sm" disabled aria-label={`${name} has no reference specifications to compare`}>
+            <GitCompareArrows size={14} /> Compare
+          </Button>
+        </div>
+      </Card>
+    </div>
+  )
+}
 
 function ModelCard({
   model,
@@ -138,6 +227,14 @@ function ModelCard({
               Try in Playground
             </ButtonLink>
           ) : null}
+          <ModelWishlistButton
+            item={{
+              modelId: model.id,
+              modelName: model.name,
+              provider: model.family,
+              playgroundModelId: offer && offer !== 'unavailable' ? offer.id : null,
+            }}
+          />
           <Button
             variant={compared ? 'primary' : 'secondary'}
             size="sm"
@@ -239,6 +336,7 @@ export default function ModelsPage() {
   // the shell's theme, so the page follows the topbar toggle
   const theme = useOutletContext<ConsoleTheme | undefined>() ?? 'forest'
   const rows = useMemo(selectModelRows, [])
+  const { error: wishlistError, refresh: refreshWishlist } = useLlmWishlist()
   const [query, setQuery] = useState('')
   const [family, setFamily] = useState<ModelFamily | 'all'>('all')
   const [compare, setCompare] = useState<string[]>([])
@@ -257,6 +355,11 @@ export default function ModelsPage() {
   }, [])
 
   const filtered = filterModels(rows, { query, family })
+  const allServed = useMemo(() => gatewayOnlyModels(endpoints), [endpoints])
+  const q = query.trim().toLowerCase()
+  // they belong to none of the catalogue families, so a family filter hides them
+  const served = family === 'all' ? allServed.filter((e) => [e.model, ...e.tags].some((v) => v.toLowerCase().includes(q))) : []
+  const shown = filtered.length + served.length
   const comparedModels = compare.map((id) => rows.find((m) => m.id === id)).filter((m): m is ModelRow => Boolean(m))
   const toggleCompare = (id: string) =>
     setCompare((cur) => (cur.includes(id) ? cur.filter((c) => c !== id) : cur.length >= MAX_COMPARE ? cur : [...cur, id]))
@@ -279,6 +382,12 @@ export default function ModelsPage() {
             for the models Inferxe serves. The <Link to={LLM_PATHS.playground}>Playground</Link> lists every model on
             offer.
           </Notice>
+          {wishlistError ? (
+            <Notice icon={<TriangleAlert size={17} />}>
+              <span>Your wishlist could not be loaded or updated: {wishlistError}</span>{' '}
+              <Button variant="secondary" size="sm" onClick={refreshWishlist}>Retry</Button>
+            </Notice>
+          ) : null}
 
           <div className="cx-filterbar">
             <div className="cx-searchbox">
@@ -299,11 +408,11 @@ export default function ModelsPage() {
               options={[{ value: 'all', label: 'All' }, ...MODEL_FAMILIES.map((f) => ({ value: f, label: f }))]}
             />
             <span className="cx-muted cx-small" aria-live="polite">
-              {filtered.length} of {rows.length} models
+              {shown} of {rows.length + allServed.length} models
             </span>
           </div>
 
-          {filtered.length === 0 ? (
+          {shown === 0 ? (
             <Card>
               <EmptyState
                 icon={<BrainCircuit size={24} />}
@@ -334,6 +443,11 @@ export default function ModelsPage() {
                     compareFull={compare.length >= MAX_COMPARE}
                     onToggleCompare={() => toggleCompare(m.id)}
                   />
+                </div>
+              ))}
+              {served.map((e) => (
+                <div role="listitem" key={e.model} className="cx-grid__item">
+                  <GatewayModelCard offer={e} />
                 </div>
               ))}
             </div>

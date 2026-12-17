@@ -1,16 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { createPortal } from 'react-dom'
-import { Link } from 'react-router-dom'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   BookOpen,
   Bot,
-  Check,
-  ChevronDown,
   Globe2,
   Loader2,
-  Mic,
   Plus,
-  Search,
   Send,
   Square,
   Terminal,
@@ -18,29 +12,27 @@ import {
   User,
   Wrench,
 } from 'lucide-react'
+import { Button } from '../../../components/ui/Button'
 import {
   CHAT_MAX_MESSAGE_CHARS,
   ChatError,
   fetchChatAvailability,
-  fetchRoutedModels,
-  formatPrice,
-  groupBySpeciality,
-  modelName,
   sendChat,
   type ChatAvailability,
+  type ChatContent,
   type ChatMessage,
   type ChatReply,
-  type GatewayModel,
-  type RoutedModel,
 } from '../data/chatClient'
-import { LLM_PATHS } from '../paths'
 
-function shortModel(id: string) {
-  const slash = id.lastIndexOf('/')
-  return slash >= 0 ? id.slice(slash + 1) : id
+type Turn = ChatMessage & { meta?: Pick<ChatReply, 'model' | 'provider' | 'usage'> }
+
+function contentAsText(content: ChatContent): string {
+  if (typeof content === 'string') return content
+  return content
+    .map((part) => (part.type === 'text' ? part.text : '[image]'))
+    .join('\n')
+    .trim()
 }
-
-type Turn = ChatMessage & { meta?: Omit<ChatReply, 'reply'> }
 
 const SUGGESTIONS: { icon: typeof Globe2; tone: string; text: string }[] = [
   { icon: Globe2, tone: 'travel', text: '7-day Japan trip itinerary with key highlights' },
@@ -56,31 +48,18 @@ const SUGGESTIONS: { icon: typeof Globe2; tone: string; text: string }[] = [
 export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   const [availability, setAvailability] = useState<ChatAvailability | null>(null)
   const [availabilityError, setAvailabilityError] = useState<string | null>(null)
-  const [routed, setRouted] = useState<RoutedModel[]>([])
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
-  const [streamed, setStreamed] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const [chosen, setChosen] = useState<string | undefined>(pinnedModel)
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const [modelQuery, setModelQuery] = useState('')
-  const [menuBox, setMenuBox] = useState<{ bottom: number; right: number } | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const autoBtnRef = useRef<HTMLButtonElement>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-  const searchRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const controller = new AbortController()
-    // Routed models are optional: without them the picker still lists every provider's models.
-    Promise.all([fetchChatAvailability(controller.signal), fetchRoutedModels(controller.signal).catch(() => [])])
-      .then(([a, r]) => {
-        setRouted(r)
-        setAvailability(a)
-      })
+    fetchChatAvailability(controller.signal)
+      .then(setAvailability)
       .catch((err) => {
         if (!controller.signal.aborted) {
           setAvailabilityError(err instanceof ChatError ? err.message : 'The chat service is unavailable.')
@@ -95,136 +74,42 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
   useEffect(() => {
     const list = listRef.current
     if (list) list.scrollTop = list.scrollHeight
-  }, [turns, sending, streamed])
+  }, [turns, sending])
 
-  const placeMenu = () => {
-    const btn = autoBtnRef.current
-    if (!btn) return
-    const rect = btn.getBoundingClientRect()
-    setMenuBox({
-      bottom: window.innerHeight - rect.top + 8,
-      right: Math.max(12, window.innerWidth - rect.right),
-    })
-  }
-
-  const openPicker = () => {
-    setModelQuery('')
-    placeMenu()
-    setPickerOpen(true)
-  }
-
-  useEffect(() => {
-    if (!pickerOpen) return
-    searchRef.current?.focus()
-    const onPointer = (event: MouseEvent) => {
-      const target = event.target as Node
-      if (menuRef.current?.contains(target) || autoBtnRef.current?.contains(target)) return
-      setPickerOpen(false)
-    }
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setPickerOpen(false)
-    }
-    const onLayout = () => placeMenu()
-    document.addEventListener('mousedown', onPointer)
-    document.addEventListener('keydown', onKey)
-    window.addEventListener('resize', onLayout)
-    window.addEventListener('scroll', onLayout, true)
-    return () => {
-      document.removeEventListener('mousedown', onPointer)
-      document.removeEventListener('keydown', onKey)
-      window.removeEventListener('resize', onLayout)
-      window.removeEventListener('scroll', onLayout, true)
-    }
-  }, [pickerOpen])
-
-  const enabledModels = availability?.models.filter((m) => m.enabled) ?? []
-  const routedChoices = routed.filter((r) => r.id !== 'auto')
-  const targetModel =
-    (chosen
-      ? (enabledModels.find((m) => m.id === chosen) ?? routed.find((m) => m.id === chosen))
-      : undefined) ??
-    routed.find((m) => m.id === 'auto') ??
-    enabledModels.find((m) => m.id === availability?.defaultModel) ??
-    enabledModels[0]
   const unavailable =
     availabilityError ??
-    (availability && !availability.enabled
-      ? 'No model provider is configured on the server, so the chat cannot answer yet.'
-      : availability && chosen && !enabledModels.some((m) => m.id === chosen) && !routedChoices.some((m) => m.id === chosen)
-        ? `${chosen} is not available right now. Pick another model.`
-        : null)
-  const modelLabel = chosen || 'Auto routing'
-  const autoLabel = chosen ? shortModel(chosen) : 'Auto'
-  const modelChoices = enabledModels.filter((m) => {
-    const q = modelQuery.trim().toLowerCase()
-    return !q || m.id.toLowerCase().includes(q) || modelName(m).toLowerCase().includes(q) || m.provider.toLowerCase().includes(q)
-  })
-  // Searching is a direct hunt for a model, so it shows one flat list; browsing shows the tasks instead. Models with
-  // no tag (and every model, when none is tagged) stay reachable under "All models".
-  const searching = modelQuery.trim().length > 0
-  const groups = searching ? [] : groupBySpeciality(modelChoices)
-  const grouped = new Set(groups.flatMap((g) => g.models.map((m) => m.id)))
-  const untagged = searching ? modelChoices : modelChoices.filter((m) => !grouped.has(m.id))
-  // modelName() drops the provider, so two providers serving one model render the same. Name the provider on those.
-  const nameCount = new Map<string, number>()
-  for (const m of modelChoices) nameCount.set(modelName(m), (nameCount.get(modelName(m)) ?? 0) + 1)
-  const modelRow = (m: GatewayModel, recommended: boolean) => {
-    const selected = chosen === m.id
-    const ambiguous = (nameCount.get(modelName(m)) ?? 0) > 1
-    return (
-      <li key={m.id}>
-        <button
-          type="button"
-          className={`model-picker__row ${selected ? 'is-selected' : ''}`}
-          onClick={() => {
-            setChosen(m.id)
-            setPickerOpen(false)
-          }}
-        >
-          <span className="model-picker__name" title={m.id}>
-            {modelName(m)}
-            {ambiguous && <span className="model-picker__provider"> · {m.provider}</span>}
-          </span>
-          {recommended && <span className="model-picker__badge">Recommended</span>}
-          {/* Shared capacity that can rate-limit: say so, since the customer is choosing it deliberately. */}
-          {m.free && <span className="model-picker__badge model-picker__badge--free">Free</span>}
-          {m.id === availability?.defaultModel && <span className="model-picker__badge">Default</span>}
-          {selected && <Check aria-hidden size={16} strokeWidth={2.5} />}
-        </button>
-      </li>
-    )
-  }
-  const canSend = !sending && !unavailable && !!targetModel && draft.trim().length > 0
-  const placeholder = unavailable
-    ? 'Chat is unavailable'
-    : turns.length
-      ? 'Send follow-up'
-      : `Message ${modelLabel}`
+    (availability && !availability.enabled ? 'No model provider is configured on the server, so the chat cannot answer yet.' : null)
+  const modelLabel = pinnedModel || 'Auto routing'
+  const canSend = !sending && !unavailable && draft.trim().length > 0
 
   const send = async (text = draft) => {
     const content = text.trim()
-    if (!content || sending || unavailable || !targetModel) return
+    if (!content || sending || unavailable) return
     const history: Turn[] = [...turns, { role: 'user', content }]
     setTurns(history)
     setDraft('')
     setError(null)
-    setStreamed('')
     setSending(true)
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const { reply, ...meta } = await sendChat(
+      const r = await sendChat(
         history.map(({ role, content: c }) => ({ role, content: c })),
-        targetModel.id,
+        pinnedModel || 'auto',
         controller.signal,
-        { route: 'cheapest', onText: setStreamed },
       )
-      setTurns((t) => [...t, { role: 'assistant', content: reply, meta }])
+      setTurns((t) => [
+        ...t,
+        {
+          role: 'assistant',
+          content: r.reply,
+          meta: { model: r.model, provider: r.provider, usage: r.usage },
+        },
+      ])
     } catch (err) {
       setError(err instanceof ChatError ? err.message : 'The chat could not answer this message.')
     } finally {
       abortRef.current = null
-      setStreamed('')
       setSending(false)
       inputRef.current?.focus()
     }
@@ -240,7 +125,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
     inputRef.current?.focus()
   }
 
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void send()
@@ -256,9 +141,12 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
             {' · '}
             {modelLabel}
           </span>
+          <Button variant="ghost" size="sm" icon={<Plus aria-hidden />} onClick={newChat} disabled={!turns.length && !draft}>
+            New chat
+          </Button>
         </div>
 
-        {availability?.demo && (!chosen || chosen === availability.defaultModel) && (
+        {availability?.demo && (
           <p className="chat-notice" role="status">
             <TriangleAlert aria-hidden /> Demo mode: the server has no model key, so replies are simulated and no model is
             called.
@@ -284,7 +172,7 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                       role="listitem"
                       className={`llm-playground__suggestion llm-playground__suggestion--${s.tone}`}
                       onClick={() => void send(s.text)}
-                      disabled={!!unavailable || !targetModel}
+                      disabled={!!unavailable}
                     >
                       <span className="llm-playground__suggestion-icon" aria-hidden>
                         <Icon size={18} />
@@ -303,25 +191,14 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                 </span>
                 <div className="chat-msg__body">
                   <span className="sr-only">{t.role === 'user' ? 'You' : 'Inferxe'}:</span>
-                  <p className="chat-msg__text">
-                    {t.content || (
-                      <span className="dim">
-                        The model returned no text (reasoning models can spend the whole token budget thinking). Try again or pick another model.
-                      </span>
-                    )}
-                  </p>
+                  <p className="chat-msg__text">{contentAsText(t.content)}</p>
                   {t.meta && (
                     <p className="chat-msg__meta">
-                      {t.meta.provider && <span className="tag">{t.meta.provider}</span>}
+                      {t.meta.provider ? <span className="tag">{t.meta.provider}</span> : null}
                       <span>
                         Answered by <code>{t.meta.model}</code>
                       </span>
-                      <span className="dim">
-                        {t.meta.usage.promptTokens} in + {t.meta.usage.completionTokens} out tokens
-                      </span>
-                      {t.meta.latencyMs !== null && <span className="dim">{(t.meta.latencyMs / 1000).toFixed(2)} s</span>}
-                      {t.meta.cost !== null && <span className="dim">{formatPrice(t.meta.cost, t.meta.currency)}</span>}
-                      {t.meta.fallbackFrom.length > 0 && <span className="dim">after {t.meta.fallbackFrom.join(', ')} failed</span>}
+                      <span className="dim">{t.meta.usage.totalTokens} tokens</span>
                     </p>
                   )}
                 </div>
@@ -334,13 +211,9 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
                 <Bot />
               </span>
               <div className="chat-msg__body">
-                {streamed ? (
-                  <p className="chat-msg__text">{streamed}</p>
-                ) : (
-                  <p className="chat-msg__text dim">
-                    <Loader2 className="spin" aria-hidden /> {chosen ? 'Thinking…' : 'Choosing a model and thinking…'}
-                  </p>
-                )}
+                <p className="chat-msg__text dim">
+                  <Loader2 className="spin" aria-hidden /> {pinnedModel ? 'Thinking…' : 'Choosing a model and thinking…'}
+                </p>
               </div>
             </article>
           )}
@@ -359,133 +232,30 @@ export function ChatPanel({ model: pinnedModel }: { model?: string }) {
             void send()
           }}
         >
-          <div className="chat-composer__shell">
-            <button
-              type="button"
-              className="chat-composer__new"
-              onClick={newChat}
-              disabled={!turns.length && !draft}
-              aria-label="New chat"
-              title="New chat"
-            >
-              <Plus aria-hidden size={18} strokeWidth={2.25} />
-            </button>
-            <label htmlFor="chat-input" className="sr-only">
-              Message
-            </label>
-            <textarea
-              id="chat-input"
-              ref={inputRef}
-              className="chat-composer__input"
-              rows={1}
-              value={draft}
-              maxLength={CHAT_MAX_MESSAGE_CHARS}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={onKeyDown}
-              placeholder={placeholder}
-              disabled={!!unavailable}
-            />
-            <div className="chat-composer__tools">
-              <button
-                type="button"
-                ref={autoBtnRef}
-                className="chat-composer__auto"
-                title={modelLabel}
-                aria-haspopup="dialog"
-                aria-expanded={pickerOpen}
-                onClick={() => (pickerOpen ? setPickerOpen(false) : openPicker())}
-              >
-                {autoLabel}
-                <ChevronDown aria-hidden size={14} strokeWidth={2.25} />
-              </button>
-              <button type="button" className="chat-composer__mic" disabled aria-label="Voice input" title="Voice input coming soon">
-                <Mic aria-hidden size={18} strokeWidth={2} />
-              </button>
-              {sending ? (
-                <button type="button" className="chat-composer__send" onClick={stop} aria-label="Stop">
-                  <Square aria-hidden size={14} fill="currentColor" />
-                </button>
-              ) : (
-                <button type="submit" className="chat-composer__send" disabled={!canSend} aria-label="Send">
-                  <Send aria-hidden size={16} strokeWidth={2.25} />
-                </button>
-              )}
-            </div>
-          </div>
-          {pickerOpen &&
-            menuBox &&
-            createPortal(
-              <div
-                ref={menuRef}
-                className="model-picker"
-                role="dialog"
-                aria-label="Choose a model"
-                style={{ bottom: menuBox.bottom, right: menuBox.right }}
-              >
-                <label className="model-picker__search">
-                  <Search aria-hidden size={15} />
-                  <span className="sr-only">Search models</span>
-                  <input
-                    ref={searchRef}
-                    type="search"
-                    value={modelQuery}
-                    placeholder="Search models"
-                    onChange={(e) => setModelQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') e.preventDefault()
-                    }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="model-picker__row model-picker__row--auto"
-                  onClick={() => {
-                    setChosen(undefined)
-                    setPickerOpen(false)
-                  }}
-                >
-                  <span>Auto</span>
-                  <span className={`model-picker__switch ${chosen ? '' : 'is-on'}`} aria-hidden />
-                </button>
-                {modelChoices.length === 0 ? (
-                  <ul className="model-picker__list">
-                    <li className="model-picker__empty">
-                      {availability
-                        ? 'No models match your search.'
-                        : availabilityError
-                          ? 'The model list is unavailable.'
-                          : 'Models are still loading.'}
-                    </li>
-                  </ul>
-                ) : (
-                  <div className="model-picker__groups">
-                    {groups.map((g) => (
-                      <section key={g.tag} className="model-picker__group">
-                        <h3 className="model-picker__group-title">
-                          {g.label}
-                          <span className="model-picker__group-blurb">{g.blurb}</span>
-                        </h3>
-                        <ul className="model-picker__list">{g.models.map((m, i) => modelRow(m, i === 0))}</ul>
-                      </section>
-                    ))}
-                    {untagged.length > 0 && (
-                      <section className="model-picker__group">
-                        {!searching && (
-                          <h3 className="model-picker__group-title">
-                            {groups.length > 0 ? 'Other models' : 'All models'}
-                          </h3>
-                        )}
-                        <ul className="model-picker__list">{untagged.map((m) => modelRow(m, false))}</ul>
-                      </section>
-                    )}
-                  </div>
-                )}
-                <Link to={LLM_PATHS.models} className="model-picker__more" onClick={() => setPickerOpen(false)}>
-                  More Models
-                </Link>
-              </div>,
-              autoBtnRef.current?.closest('.llm-app') ?? document.body,
-            )}
+          <label htmlFor="chat-input" className="sr-only">
+            Message
+          </label>
+          <textarea
+            id="chat-input"
+            ref={inputRef}
+            className="textarea chat-composer__input"
+            rows={2}
+            value={draft}
+            maxLength={CHAT_MAX_MESSAGE_CHARS}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder={unavailable ? 'Chat is unavailable' : `Message ${modelLabel}`}
+            disabled={!!unavailable}
+          />
+          {sending ? (
+            <Button type="button" variant="glass" icon={<Square aria-hidden />} onClick={stop} aria-label="Stop">
+              Stop
+            </Button>
+          ) : (
+            <Button type="submit" icon={<Send aria-hidden />} disabled={!canSend} aria-label="Send">
+              Send
+            </Button>
+          )}
         </form>
         <p className="chat-fine dim">Conversations are not saved. Do not share passwords or personal data.</p>
       </section>

@@ -13,11 +13,11 @@ const MENU_MOTION = {
 } as const
 
 /** Real destinations only: each item opens an existing console page. */
-const QUICK_ACTIONS: Array<{ id: SectionId; label: string; hint: string; icon: typeof KeyRound }> = [
+const QUICK_ACTIONS: Array<{ id: SectionId; hash?: string; label: string; hint: string; icon: typeof KeyRound }> = [
   { id: 'api-keys', label: 'Create an API key', hint: 'Authenticate inference requests', icon: KeyRound },
   { id: 'deployments', label: 'Manage deployments', hint: 'Reserved GPU instances and status', icon: Rocket },
   { id: 'gpus', label: 'Browse GPU capacity', hint: 'What providers have listed', icon: Cpu },
-  { id: 'usage', label: 'View usage report', hint: 'Requests, tokens and latency', icon: BarChart3 },
+  { id: 'overview', hash: '#usage-analytics', label: 'View usage report', hint: 'Requests, tokens and latency', icon: BarChart3 },
 ]
 
 /** Close a popover on outside pointer-down or Escape (returns focus handling to the caller). */
@@ -122,8 +122,8 @@ export function CustomerTopbar({
         <AnimatePresence>
         {quickOpen ? (
           <motion.div key="quick" className="cx-menu cx-menu--quick" role="menu" aria-label="Quick actions" style={{ transformOrigin: 'top right' }} {...MENU_MOTION}>
-            {QUICK_ACTIONS.map(({ id, label, hint, icon: Icon }) => (
-              <Link key={id} to={sectionHref(getSection(id))} className="cx-menu__item cx-menu__item--rich" role="menuitem" onClick={() => setQuickOpen(false)}>
+            {QUICK_ACTIONS.map(({ id, hash, label, hint, icon: Icon }) => (
+              <Link key={`${id}${hash ?? ''}`} to={`${sectionHref(getSection(id))}${hash ?? ''}`} className="cx-menu__item cx-menu__item--rich" role="menuitem" onClick={() => setQuickOpen(false)}>
                 <span className="cx-menu__icon" aria-hidden="true"><Icon size={16} /></span>
                 <span className="cx-menu__label">
                   <strong>{label}</strong>

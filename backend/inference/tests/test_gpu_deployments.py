@@ -33,6 +33,7 @@ from inference.gpu_deployment_service import (  # noqa: E402
     DeploymentRequestError,
     DeploymentStateError,
     GpuDeploymentService,
+    InsufficientWalletBalanceError,
 )
 from inference.main import app  # noqa: E402
 from inference.routes import get_gpu_deployment_service  # noqa: E402
@@ -41,7 +42,9 @@ from inference.supabase_deployments import (  # noqa: E402
     DeploymentConflictError,
     DeploymentStoreError,
     DeploymentStoreUnavailableError,
+    PostgresDeploymentRepository,
     SupabaseDeploymentRepository,
+    is_postgres_deployment_store_configured,
 )
 from providers.base import (  # noqa: E402
     ProviderCapacityUnavailableError,
@@ -61,6 +64,8 @@ class InMemoryDeploymentRepo:
 
     def __init__(self):
         self.rows = {}
+        self.events = []
+        self._event_tick = 0
         self.fail_updates = False
 
     def create(self, row):
@@ -101,6 +106,41 @@ class InMemoryDeploymentRepo:
             return None
         return self.update(user_id, deployment_id, fields)
 
+    def record_event(self, event):
+        dep_id = str(event["deployment_id"])
+        idem = event.get("idempotency_key")
+        if idem and any(e["deployment_id"] == dep_id and e.get("idempotency_key") == idem for e in self.events):
+            return None
+        self._event_tick += 1
+        minute, second = divmod(self._event_tick, 60)
+        created_at = f"2026-12-14T12:{minute % 60:02d}:{second:02d}.000000+00:00"
+        stored = {
+            "id": str(uuid.uuid4()),
+            "deployment_id": dep_id,
+            "user_id": event["user_id"],
+            "event_type": event["event_type"],
+            "previous_status": event.get("previous_status"),
+            "new_status": event["new_status"],
+            "provider_id": event.get("provider_id"),
+            "provider_instance_id": event.get("provider_instance_id"),
+            "message": event.get("message"),
+            "metadata": dict(event.get("metadata") or {}),
+            "idempotency_key": idem,
+            "created_at": created_at,
+        }
+        self.events.append(stored)
+        return dict(stored)
+
+    def list_events(self, user_id, deployment_id, limit=50, offset=0):
+        dep_id = str(deployment_id)
+        matching = [
+            dict(e) for e in self.events
+            if e["deployment_id"] == dep_id and e["user_id"] == user_id
+        ]
+        matching.sort(key=lambda e: (e["created_at"], e["id"]), reverse=True)
+        sliced = matching[offset:offset + limit]
+        return {"events": sliced, "has_more": len(matching) > offset + limit}
+
 
 class FakeSshRepo:
     def __init__(self):
@@ -119,10 +159,16 @@ def _mock(registry: ProviderRegistry) -> MockGpuProvider:
     return cast(MockGpuProvider, registry.get("mock"))
 
 
-def make_service(enabled=("mock",), timeout=5.0):
+def make_service(enabled=("mock",), timeout=5.0, wallet_checker=None):
     registry = ProviderRegistry(enabled=list(enabled))
     repo, ssh = InMemoryDeploymentRepo(), FakeSshRepo()
-    return GpuDeploymentService(repo=cast(Any, repo), ssh_repo=cast(Any, ssh), registry=registry, provider_timeout=timeout), repo, ssh, registry
+    return GpuDeploymentService(
+        repo=cast(Any, repo),
+        ssh_repo=cast(Any, ssh),
+        registry=registry,
+        provider_timeout=timeout,
+        wallet_checker=wallet_checker,
+    ), repo, ssh, registry
 
 
 def _make_secondary_provider():
@@ -245,6 +291,45 @@ class TestProvisioning(unittest.TestCase):
             service.create("alice", name="x", model_name="m", gpu_id="l4", ssh_key_ids=[bobs_key])
         self.assertEqual(repo.rows, {})
         self.assertEqual(_mock(registry)._instances, {})
+
+    def test_create_blocked_without_positive_wallet_balance(self):
+        for bad_balance in (0.0, -25.0, None):
+            service, repo, _, registry = make_service(wallet_checker=lambda _uid, val=bad_balance: val)
+            with self.assertRaises(InsufficientWalletBalanceError):
+                service.create("alice", name="x", model_name="m", gpu_id="l4")
+            self.assertEqual(repo.rows, {})
+            self.assertEqual(_mock(registry)._instances, {})
+
+        ok_service, ok_repo, _, ok_registry = make_service(wallet_checker=lambda _uid: 50.0)
+        row = ok_service.create("alice", name="x", model_name="m", gpu_id="l4")
+        self.assertEqual(row["status"], "running")
+        self.assertEqual(len(ok_repo.rows), 1)
+        self.assertEqual(len(_mock(ok_registry)._instances), 1)
+
+    def test_resume_blocked_without_positive_wallet_balance(self):
+        balance = [100.0]
+        service, repo, _, _ = make_service(wallet_checker=lambda _uid: balance[0])
+        row = service.create("alice", name="x", model_name="m", gpu_id="l4")
+        stopped = service.stop("alice", row["id"])
+        self.assertEqual(stopped["status"], "stopped")
+
+        balance[0] = 0.0
+        with self.assertRaises(InsufficientWalletBalanceError):
+            service.resume("alice", row["id"])
+        self.assertEqual(repo.rows[row["id"]]["status"], "stopped")
+
+        balance[0] = 15.0
+        resumed = service.resume("alice", row["id"])
+        self.assertEqual(resumed["status"], "running")
+
+    def test_idempotency_replay_still_returns_existing_deployment_when_balance_is_zero(self):
+        balance = [100.0]
+        service, _, _, registry = make_service(wallet_checker=lambda _uid: balance[0])
+        first = service.create("alice", name="x", model_name="m", gpu_id="l4", idempotency_key="idem-wallet-1")
+        balance[0] = 0.0
+        second = service.create("alice", name="x", model_name="m", gpu_id="l4", idempotency_key="idem-wallet-1")
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(len(_mock(registry)._instances), 1)
 
     def test_ssh_keys_refused_for_provider_without_support(self):
         service, repo, ssh, registry = make_service(enabled=("stubcloud",))
@@ -716,6 +801,41 @@ class TestApi(unittest.TestCase):
         self.assertEqual(self.client.delete(dep_url, headers=self.auth).json()["status"], "terminated")
         other = {"Authorization": f"Bearer {_jwt('bob')}"}
         self.assertEqual(self.client.get(dep_url, headers=other).status_code, 404)
+        self.assertEqual(self.client.get(dep_url + "/events", headers=other).status_code, 404)
+
+        events_resp = self.client.get(dep_url + "/events", headers=self.auth)
+        self.assertEqual(events_resp.status_code, 200, events_resp.text)
+        events = events_resp.json()["events"]
+        self.assertEqual(
+            [e["event_type"] for e in events],
+            ["terminated", "resumed", "stopped", "running", "initiated"],
+        )
+        self.assertEqual(events[0]["new_status"], "terminated")
+        self.assertEqual(events[0]["previous_status"], "running")
+
+        page1 = self.client.get(dep_url + "/events?limit=2&offset=0", headers=self.auth).json()
+        page2 = self.client.get(dep_url + "/events?limit=2&offset=2", headers=self.auth).json()
+        self.assertEqual(len(page1["events"]), 2)
+        self.assertTrue(page1["has_more"])
+        self.assertEqual(len(page2["events"]), 2)
+        self.assertTrue(page2["has_more"])
+
+    def test_failed_stop_or_terminate_does_not_add_false_history_event(self):
+        resp = self.client.post("/api/v1/gpu/deployments", headers=self.auth, json={
+            "name": "stable-gpu", "model_name": "m", "gpu_id": "l4",
+        })
+        self.assertEqual(resp.status_code, 201)
+        dep_id = resp.json()["id"]
+        dep_url = f"/api/v1/gpu/deployments/{dep_id}"
+
+        self.registry.get("mock").pause_instance = AsyncMock(side_effect=ProviderError("pause failed"))
+        self.assertEqual(self.client.post(dep_url + "/stop", headers=self.auth).status_code, 502)
+
+        self.registry.get("mock").terminate_instance = AsyncMock(side_effect=ProviderError("terminate failed"))
+        self.assertEqual(self.client.delete(dep_url, headers=self.auth).status_code, 502)
+
+        events = self.client.get(dep_url + "/events", headers=self.auth).json()["events"]
+        self.assertEqual([e["event_type"] for e in events], ["running", "initiated"])
 
     def test_requires_login_and_valid_input(self):
         self.assertEqual(self.client.post("/api/v1/gpu/deployments", json={"name": "x", "model_name": "m", "gpu_id": "l4"}).status_code, 401)
@@ -732,6 +852,34 @@ class TestApi(unittest.TestCase):
         detail = resp.json()["detail"]
         self.assertEqual(detail["deployment"]["status"], "failed")
         self.assertNotIn("secret upstream detail", detail["message"])
+
+    def test_create_and_resume_return_402_when_wallet_balance_is_not_positive(self):
+        balance = [0.0]
+        gated_service, _, _, _ = make_service(wallet_checker=lambda _uid: balance[0])
+        app.dependency_overrides[get_gpu_deployment_service] = lambda: gated_service
+
+        blocked = self.client.post("/api/v1/gpu/deployments", headers=self.auth, json={"name": "x", "model_name": "m", "gpu_id": "l4"})
+        self.assertEqual(blocked.status_code, 402, blocked.text)
+        self.assertIn("wallet balance", blocked.json()["detail"].lower())
+
+        balance[0] = 250.0
+        created = self.client.post("/api/v1/gpu/deployments", headers=self.auth, json={"name": "x", "model_name": "m", "gpu_id": "l4"})
+        self.assertEqual(created.status_code, 201, created.text)
+        dep_id = created.json()["id"]
+        self.assertEqual(self.client.post(f"/api/v1/gpu/deployments/{dep_id}/stop", headers=self.auth).json()["status"], "stopped")
+
+        balance[0] = 0.0
+        resume_blocked = self.client.post(f"/api/v1/gpu/deployments/{dep_id}/resume", headers=self.auth)
+        self.assertEqual(resume_blocked.status_code, 402, resume_blocked.text)
+
+    def test_wallet_checker_unavailable_returns_503(self):
+        def _broken_wallet(_uid: str):
+            raise DeploymentStoreUnavailableError("wallet lookup unavailable")
+
+        broken_service, _, _, _ = make_service(wallet_checker=_broken_wallet)
+        app.dependency_overrides[get_gpu_deployment_service] = lambda: broken_service
+        resp = self.client.post("/api/v1/gpu/deployments", headers=self.auth, json={"name": "x", "model_name": "m", "gpu_id": "l4"})
+        self.assertEqual(resp.status_code, 503, resp.text)
 
 
 class TestSupabaseRepository(unittest.TestCase):
@@ -767,6 +915,368 @@ class TestSupabaseRepository(unittest.TestCase):
         with self.assertRaises(DeploymentStoreUnavailableError):
             self.repo.list("alice")
         self.assertIsNone(self.repo.get("alice", "not-a-uuid"))
+
+    def test_event_methods_target_deployment_events_and_ignore_conflicts(self):
+        dep_id = str(uuid.uuid4())
+        self.response = (409, {}, json.dumps({"code": "23505", "message": "duplicate"}).encode())
+        res = self.repo.record_event({
+            "deployment_id": dep_id,
+            "user_id": "alice",
+            "event_type": "running",
+            "previous_status": "provisioning",
+            "new_status": "running",
+            "idempotency_key": f"dep:{dep_id}:seq:0:running:provisioning",
+        })
+        self.assertIsNone(res)
+        self.assertEqual(self.calls[0][0], "POST")
+        self.assertIn("/deployment_events", self.calls[0][1])
+
+        self.response = (200, {}, b"[]")
+        page = self.repo.list_events("alice", dep_id, limit=10, offset=5)
+        self.assertEqual(page, {"events": [], "has_more": False})
+        self.assertIn("/deployment_events", self.calls[1][1])
+        self.assertIn(f"deployment_id=eq.{dep_id}", self.calls[1][1])
+        self.assertIn("user_id=eq.alice", self.calls[1][1])
+        self.assertIn("order=created_at.desc,id.desc", self.calls[1][1])
+
+    def test_coupon_and_order_methods_use_scoped_rest_queries(self):
+        dep_id = str(uuid.uuid4())
+        self.response = (200, {}, json.dumps([{"code": "INFERXE10", "discount_type": "percent"}]).encode())
+        coupon = self.repo.get_coupon(" inferxe10 ")
+        self.assertEqual(coupon["code"], "INFERXE10")
+        self.assertIn("/coupons", self.calls[0][1])
+        self.assertIn("code=eq.INFERXE10", self.calls[0][1])
+
+        self.response = (200, {}, json.dumps([
+            {"user_id": "alice", "status": "reserved"},
+            {"user_id": "bob", "status": "applied"},
+        ]).encode())
+        counts = self.repo.count_coupon_redemptions("INFERXE10", "alice")
+        self.assertEqual(counts, {"total": 2, "user": 1})
+        self.assertIn("/coupon_redemptions", self.calls[1][1])
+
+        self.response = (200, {}, json.dumps([{"id": "ord-1", "deployment_id": dep_id, "details": "{}"}]).encode())
+        order = self.repo.upsert_linked_order({
+            "user_id": "alice", "deployment_id": dep_id, "order_number": "ORD-1", "total_cost": 100.0,
+        })
+        self.assertEqual(order["id"], "ord-1")
+        self.assertIn("user_id=eq.alice", self.calls[2][1])
+        self.assertIn(f"deployment_id=eq.{dep_id}", self.calls[2][1])
+
+
+class TestPostgresDeploymentRepository(unittest.TestCase):
+    def setUp(self):
+        from sqlalchemy import create_engine, text
+        self.engine = create_engine("sqlite:///:memory:")
+        with self.engine.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE deployments (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    organization_id TEXT,
+                    listing_id TEXT,
+                    name TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    gpu_model TEXT NOT NULL,
+                    region TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    hourly_rate NUMERIC NOT NULL,
+                    currency TEXT NOT NULL DEFAULT 'INR',
+                    provider_id TEXT,
+                    provider_instance_id TEXT,
+                    endpoint_url TEXT,
+                    ssh_host TEXT,
+                    ssh_port INTEGER,
+                    ssh_username TEXT,
+                    error_message TEXT,
+                    idempotency_key TEXT,
+                    last_status_sync_at TIMESTAMP,
+                    started_at TIMESTAMP,
+                    stopped_at TIMESTAMP,
+                    metadata TEXT NOT NULL DEFAULT '{}',
+                    created_at TIMESTAMP NOT NULL,
+                    updated_at TIMESTAMP NOT NULL
+                )
+            """))
+            conn.execute(text("""
+                CREATE UNIQUE INDEX uq_dep_user_idem ON deployments (user_id, idempotency_key)
+                WHERE idempotency_key IS NOT NULL
+            """))
+            conn.execute(text("""
+                CREATE TABLE deployment_events (
+                    id TEXT PRIMARY KEY,
+                    deployment_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    previous_status TEXT,
+                    new_status TEXT NOT NULL,
+                    provider_id TEXT,
+                    provider_instance_id TEXT,
+                    message TEXT,
+                    metadata TEXT NOT NULL DEFAULT '{}',
+                    idempotency_key TEXT,
+                    created_at TIMESTAMP NOT NULL
+                )
+            """))
+            conn.execute(text("""
+                CREATE UNIQUE INDEX uq_evt_idem ON deployment_events (deployment_id, idempotency_key)
+                WHERE idempotency_key IS NOT NULL
+            """))
+        self.repo = PostgresDeploymentRepository(engine=self.engine)
+
+    def test_test_mode_never_enables_live_pg_store(self):
+        self.assertFalse(is_postgres_deployment_store_configured())
+
+    def test_list_preserves_statuses_and_enforces_tenant_isolation(self):
+        self.repo.create({
+            "user_id": "alice", "name": "d-run", "model_name": "m", "gpu_model": "L4",
+            "region": "in-south-1", "status": "running", "hourly_rate": 41, "currency": "INR",
+            "provider_id": "mock", "created_at": "2026-12-14T05:19:02+00:00",
+        })
+        self.repo.create({
+            "user_id": "alice", "name": "d-stop", "model_name": "m", "gpu_model": "L4",
+            "region": "in-south-1", "status": "stopped", "hourly_rate": 41, "currency": "INR",
+            "provider_id": "mock", "created_at": "2026-12-14T05:23:07+00:00",
+        })
+        self.repo.create({
+            "user_id": "alice", "name": "d-term", "model_name": "m", "gpu_model": "L40S",
+            "region": "in-south-1", "status": "terminated", "hourly_rate": 118, "currency": "INR",
+            "provider_id": "mock", "created_at": "2026-12-14T05:23:20+00:00",
+        })
+        self.repo.create({
+            "user_id": "alice", "name": "d-legacy", "model_name": "m", "gpu_model": "L4",
+            "region": "Mumbai", "status": "provisioning", "hourly_rate": 60, "currency": "INR",
+            "provider_id": None, "created_at": "2026-11-23T04:09:45+00:00",
+        })
+        self.repo.create({
+            "user_id": "bob", "name": "bob-dep", "model_name": "m", "gpu_model": "H100",
+            "region": "in-south-1", "status": "running", "hourly_rate": 330, "currency": "INR",
+            "provider_id": "mock",
+        })
+        rows = self.repo.list("alice")
+        self.assertEqual([r["name"] for r in rows], ["d-term", "d-stop", "d-run"])
+        self.assertEqual([r["status"] for r in rows], ["terminated", "stopped", "running"])
+
+    def test_crud_idempotency_events_and_guards(self):
+        created = self.repo.create({
+            "user_id": "alice", "name": "dep-1", "model_name": "m", "gpu_model": "L4",
+            "region": "in-south-1", "status": "provisioning", "hourly_rate": 41, "currency": "INR ",
+            "provider_id": "mock", "idempotency_key": "idem-1",
+            "metadata": {"gpu_id": "l4"},
+        })
+        self.assertEqual(created["currency"], "INR")
+        self.assertEqual(created["metadata"], {"gpu_id": "l4"})
+        with self.assertRaises(DeploymentConflictError):
+            self.repo.create({
+                "user_id": "alice", "name": "dep-1", "model_name": "m", "gpu_model": "L4",
+                "region": "in-south-1", "status": "provisioning", "hourly_rate": 41, "currency": "INR",
+                "provider_id": "mock", "idempotency_key": "idem-1",
+            })
+        self.assertIsNone(self.repo.get("alice", "not-a-uuid"))
+        self.assertIsNone(self.repo.get("bob", created["id"]))
+        self.assertIsNone(self.repo.update_if_status("alice", created["id"], ("running",), {"status": "stopped"}))
+        updated = self.repo.update_if_status("alice", created["id"], ("provisioning",), {"status": "running"})
+        self.assertEqual(updated["status"], "running")
+
+        evt1 = self.repo.record_event({
+            "deployment_id": created["id"], "user_id": "alice", "event_type": "initiated",
+            "previous_status": None, "new_status": "provisioning", "idempotency_key": "e1",
+            "created_at": "2026-12-14T05:19:02+00:00",
+        })
+        self.assertIsNotNone(evt1)
+        self.assertIsNone(self.repo.record_event({
+            "deployment_id": created["id"], "user_id": "alice", "event_type": "initiated",
+            "previous_status": None, "new_status": "provisioning", "idempotency_key": "e1",
+        }))
+        self.repo.record_event({
+            "deployment_id": created["id"], "user_id": "alice", "event_type": "running",
+            "previous_status": "provisioning", "new_status": "running", "idempotency_key": "e2",
+            "created_at": "2026-12-14T05:19:05+00:00",
+        })
+        page = self.repo.list_events("alice", created["id"], limit=1, offset=0)
+        self.assertTrue(page["has_more"])
+        self.assertEqual(page["events"][0]["event_type"], "running")
+        self.assertEqual(self.repo.list_events("bob", created["id"])["events"], [])
+
+    def test_pre037_schema_ignores_optional_billing_columns_safely(self):
+        created = self.repo.create({
+            "user_id": "alice", "name": "dep-pre037", "model_name": "m", "gpu_model": "L4",
+            "region": "in-south-1", "status": "provisioning", "hourly_rate": 41, "currency": "INR",
+            "provider_id": "mock", "duration_hours": 12, "billing_mode": "prepaid_hold",
+            "coupon_code": "INFERXE10", "wallet_reservation_id": str(uuid.uuid4()),
+        })
+        self.assertEqual(created["name"], "dep-pre037")
+        self.assertIsNone(self.repo.get_coupon("INFERXE10"))
+        self.assertEqual(self.repo.count_coupon_redemptions("INFERXE10", "alice"), {"total": 0, "user": 0})
+
+    def test_037_usage_coupons_and_linked_orders(self):
+        from sqlalchemy import create_engine, text
+        pg_sim = create_engine("sqlite:///:memory:")
+        with pg_sim.begin() as conn:
+            conn.execute(text("""
+                CREATE TABLE deployments (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    organization_id TEXT,
+                    listing_id TEXT,
+                    name TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    gpu_model TEXT NOT NULL,
+                    region TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    hourly_rate NUMERIC NOT NULL,
+                    currency TEXT NOT NULL DEFAULT 'INR',
+                    provider_id TEXT,
+                    provider_instance_id TEXT,
+                    endpoint_url TEXT,
+                    ssh_host TEXT,
+                    ssh_port INTEGER,
+                    ssh_username TEXT,
+                    error_message TEXT,
+                    idempotency_key TEXT,
+                    last_status_sync_at TIMESTAMP,
+                    started_at TIMESTAMP,
+                    stopped_at TIMESTAMP,
+                    metadata TEXT NOT NULL DEFAULT '{}',
+                    created_at TIMESTAMP NOT NULL,
+                    updated_at TIMESTAMP NOT NULL,
+                    duration_hours INTEGER,
+                    reserved_until TIMESTAMP,
+                    wallet_reservation_id TEXT,
+                    order_id TEXT,
+                    coupon_code TEXT,
+                    billing_mode TEXT
+                )
+            """))
+            conn.execute(text("""
+                CREATE TABLE usage_records (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    organization_id TEXT,
+                    deployment_id TEXT,
+                    order_id TEXT,
+                    model_name TEXT,
+                    gpu_model TEXT,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    duration_seconds NUMERIC NOT NULL DEFAULT 0,
+                    amount NUMERIC NOT NULL DEFAULT 0,
+                    currency TEXT NOT NULL DEFAULT 'INR',
+                    recorded_at TIMESTAMP NOT NULL,
+                    metadata TEXT NOT NULL DEFAULT '{}'
+                )
+            """))
+            conn.execute(text("""
+                CREATE TABLE coupons (
+                    code TEXT PRIMARY KEY,
+                    discount_type TEXT NOT NULL,
+                    discount_value NUMERIC NOT NULL,
+                    min_subtotal_inr NUMERIC NOT NULL DEFAULT 0,
+                    max_discount_inr NUMERIC,
+                    max_uses INTEGER,
+                    per_user_limit INTEGER,
+                    valid_from TIMESTAMP NOT NULL,
+                    valid_until TIMESTAMP,
+                    is_active BOOLEAN NOT NULL DEFAULT 1,
+                    portal_scope TEXT NOT NULL DEFAULT 'gpu',
+                    description TEXT
+                )
+            """))
+            conn.execute(text("""
+                INSERT INTO coupons (code, discount_type, discount_value, valid_from, is_active, portal_scope, description)
+                VALUES ('INFERXE10', 'percent', 10.0, '2026-01-01T00:00:00+00:00', 1, 'gpu', '10% off')
+            """))
+            conn.execute(text("""
+                CREATE TABLE coupon_redemptions (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    coupon_code TEXT NOT NULL,
+                    deployment_id TEXT UNIQUE,
+                    order_id TEXT,
+                    discount_amount_inr NUMERIC NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'reserved',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """))
+            conn.execute(text("""
+                CREATE TABLE orders (
+                    id TEXT PRIMARY KEY,
+                    order_number TEXT UNIQUE,
+                    user_id TEXT NOT NULL,
+                    organization_id TEXT,
+                    deployment_id TEXT UNIQUE,
+                    item_name TEXT NOT NULL,
+                    provider_name TEXT,
+                    order_date TIMESTAMP NOT NULL,
+                    duration_minutes INTEGER,
+                    total_cost NUMERIC NOT NULL DEFAULT 0,
+                    currency TEXT NOT NULL DEFAULT 'INR',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    details TEXT,
+                    created_at TIMESTAMP NOT NULL,
+                    updated_at TIMESTAMP NOT NULL
+                )
+            """))
+
+        repo = PostgresDeploymentRepository(engine=pg_sim)
+        res_id = str(uuid.uuid4())
+        dep = repo.create({
+            "user_id": "alice", "name": "dep-037", "model_name": "m", "gpu_model": "L4",
+            "region": "in-south-1", "status": "running", "hourly_rate": 100, "currency": "INR",
+            "provider_id": "mock", "duration_hours": 12, "reserved_until": "2026-12-16T12:00:00+00:00",
+            "wallet_reservation_id": res_id, "coupon_code": "INFERXE10", "billing_mode": "prepaid_hold",
+        })
+        self.assertEqual(dep["duration_hours"], 12)
+        self.assertEqual(dep["wallet_reservation_id"], res_id)
+        self.assertEqual(dep["coupon_code"], "INFERXE10")
+        self.assertEqual(dep["billing_mode"], "prepaid_hold")
+
+        usage_id = str(uuid.uuid4())
+        usage_row = {
+            "id": usage_id, "user_id": "alice", "deployment_id": dep["id"], "gpu_model": "L4",
+            "duration_seconds": 3600.0, "amount": 100.0, "currency": "INR",
+            "recorded_at": "2026-12-15T12:00:00+00:00", "metadata": {"kind": "gpu_runtime"},
+        }
+        repo.record_usage(usage_row)
+        repo.record_usage(usage_row)  # idempotent duplicate
+        with pg_sim.connect() as conn:
+            cnt = conn.execute(text("SELECT count(*) FROM usage_records WHERE id = :id"), {"id": usage_id}).scalar()
+            self.assertEqual(cnt, 1)
+
+        coupon = repo.get_coupon(" inferxe10 ")
+        self.assertIsNotNone(coupon)
+        self.assertEqual(coupon["discount_type"], "percent")
+
+        order = repo.upsert_linked_order({
+            "user_id": "alice", "deployment_id": dep["id"], "order_number": "ORD-037A",
+            "item_name": "NVIDIA L4", "provider_name": "mock", "duration_minutes": 720,
+            "total_cost": 1274.40, "currency": "INR", "status": "running",
+            "details": {"payment_status": "Authorized (Wallet Hold)"},
+        })
+        self.assertEqual(order["order_number"], "ORD-037A")
+        self.assertEqual(repo.upsert_linked_order({
+            "user_id": "alice", "deployment_id": dep["id"], "order_number": "ORD-037B",
+            "item_name": "NVIDIA L4", "provider_name": "mock", "duration_minutes": 720,
+            "total_cost": 999.0, "currency": "INR", "status": "running",
+        })["order_number"], "ORD-037A")
+
+        red = repo.record_coupon_redemption({
+            "user_id": "alice", "coupon_code": "INFERXE10", "deployment_id": dep["id"],
+            "order_id": order["id"], "discount_amount_inr": 120.0, "status": "reserved",
+        })
+        self.assertIsNotNone(red)
+        self.assertEqual(repo.count_coupon_redemptions("INFERXE10", "alice"), {"total": 1, "user": 1})
+        self.assertEqual(repo.count_coupon_redemptions("INFERXE10", "bob"), {"total": 1, "user": 0})
+        repo.update_coupon_redemption_status(user_id="alice", deployment_id=dep["id"], status="released")
+        self.assertEqual(repo.count_coupon_redemptions("INFERXE10", "alice"), {"total": 0, "user": 0})
+
+        updated_order = repo.update_linked_order(
+            "alice", dep["id"], status="completed", total_cost=118.0,
+            details_patch={"payment_status": "Paid & Settled"},
+        )
+        self.assertEqual(updated_order["status"], "completed")
+        self.assertEqual(json.loads(updated_order["details"])["payment_status"], "Paid & Settled")
 
 
 if __name__ == "__main__":

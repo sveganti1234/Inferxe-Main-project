@@ -6,7 +6,7 @@ role-based authorization, and real-time polling support.
 
 import os
 import logging
-from typing import Optional
+from typing import Any, Dict, Literal, Optional
 from decimal import Decimal
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -19,7 +19,17 @@ from .auth import (
     require_internal_service,
     require_superadmin_user,
 )
-from .service import NotificationService, ProfileConflictError, convert_wallet_amount_to_inr, normalize_wallet_currency
+from .service import (
+    InsufficientAvailableBalanceError,
+    NotificationService,
+    ProfileConflictError,
+    ReservationConflictError,
+    ReservationFeatureDisabledError,
+    ReservationNotFoundError,
+    convert_wallet_amount_to_inr,
+    normalize_notification_portal,
+    normalize_wallet_currency,
+)
 from .db import PG_DB, PG_HOST, DBConnection, PoolTimeoutError, HEALTH_CHECK_POOL_WAIT_SECONDS
 
 logger = logging.getLogger("inferxe.notifications.router")
@@ -75,7 +85,7 @@ class WalletTransactionRequest(BaseModel):
     status: Optional[str] = "completed"
     type: Optional[str] = None
     description: Optional[str] = "Wallet Transaction"
-    idempotency_key: Optional[str] = None
+    idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=100)
     # Administrators only: the customer whose wallet is credited (defaults to the caller).
     target_user_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     # Required for administrator credits; recorded in the transaction and the audit history.
@@ -90,7 +100,9 @@ class WalletRefundRequest(BaseModel):
     original_transaction_id: str = Field(..., min_length=1, description="ID of the original debit transaction to refund")
     amount: Decimal = Field(..., gt=0, description="Refund amount (max 2 decimal places)")
     description: Optional[str] = "Wallet refund"
-    idempotency_key: Optional[str] = None
+    idempotency_key: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    # The customer whose debit is refunded (refunds are administrator-only).
+    target_user_id: str = Field(..., min_length=1, max_length=128)
 
 class DeploymentStatusRequest(BaseModel):
     deployment_id: str = Field(..., min_length=1)
@@ -128,6 +140,39 @@ class InternalNotificationCreateRequest(BaseModel):
     related_entity_id: Optional[str] = Field(default=None, max_length=128)
     metadata: Optional[dict] = None
     idempotency_key: Optional[str] = Field(default=None, max_length=255)
+
+
+class InternalLlmWalletDebitRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    amount: float = Field(..., gt=0)
+    model: str = Field(..., min_length=1, max_length=200)
+    provider: Optional[str] = Field(default=None, max_length=64)
+    request_id: str = Field(..., min_length=1, max_length=128)
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+
+
+class InternalWalletReserveRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    reference: str = Field(..., min_length=1, max_length=200)
+    amount: float = Field(..., gt=0)
+    kind: str = Field(default="llm_inference", min_length=1, max_length=32)
+    ttl_seconds: int = Field(default=900, ge=30, le=86400)
+    metadata: Optional[Dict[str, Any]] = None
+
+
+class InternalWalletSettleRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    reservation_id: str = Field(..., min_length=1, max_length=64)
+    request_key: str = Field(..., min_length=1, max_length=200)
+    actual_cost_inr: float = Field(..., ge=0)
+    description: Optional[str] = Field(default=None, max_length=500)
+
+
+class InternalWalletReleaseRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    reservation_id: str = Field(..., min_length=1, max_length=64)
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 # ── Profile Synchronization & Internal Notification Endpoints ──
 
@@ -256,25 +301,42 @@ def list_notifications(
     unread_only: bool = Query(False, description="Filter for unread notifications only"),
     limit: int = Query(50, ge=1, le=200, description="Page limit"),
     offset: int = Query(0, ge=0, description="Page offset"),
+    portal: Optional[Literal["all", "gpu", "llm"]] = Query(
+        None,
+        description="Optional portal scope ('llm', 'gpu', or 'all').",
+    ),
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
     Returns user-specific notifications for the authenticated user.
     Customer A can NEVER view Customer B's notifications.
     """
-    return NotificationService.get_notifications(
-        user_id=user.user_id,
-        unread_only=unread_only,
-        limit=limit,
-        offset=offset,
-    )
+    normalized_portal = normalize_notification_portal(portal)
+    kwargs: dict[str, Any] = {
+        "user_id": user.user_id,
+        "unread_only": unread_only,
+        "limit": limit,
+        "offset": offset,
+    }
+    if normalized_portal is not None:
+        kwargs["portal"] = normalized_portal
+    return NotificationService.get_notifications(**kwargs)
 
 @router.get("/notifications/unread-count")
 def get_unread_count(
+    portal: Optional[Literal["all", "gpu", "llm"]] = Query(
+        None,
+        description="Optional portal scope ('llm', 'gpu', or 'all').",
+    ),
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Returns real-time unread count badge value for the current user."""
-    count = NotificationService.get_unread_count(user.user_id)
+    normalized_portal = normalize_notification_portal(portal)
+    count = (
+        NotificationService.get_unread_count(user.user_id, portal=normalized_portal)
+        if normalized_portal is not None
+        else NotificationService.get_unread_count(user.user_id)
+    )
     return {"unread_count": count}
 
 @router.patch("/notifications/{notification_id}/read")
@@ -302,10 +364,19 @@ def mark_notification_as_read(
 
 @router.patch("/notifications/read-all")
 def mark_all_notifications_as_read(
+    portal: Optional[Literal["all", "gpu", "llm"]] = Query(
+        None,
+        description="Optional portal scope ('llm', 'gpu', or 'all').",
+    ),
     user: AuthenticatedUser = Depends(get_current_user),
 ):
-    """Marks all unread notifications for the authenticated user as read."""
-    count = NotificationService.mark_all_as_read(user.user_id)
+    """Marks unread notifications for the authenticated user as read (optionally scoped by portal)."""
+    normalized_portal = normalize_notification_portal(portal)
+    count = (
+        NotificationService.mark_all_as_read(user.user_id, portal=normalized_portal)
+        if normalized_portal is not None
+        else NotificationService.mark_all_as_read(user.user_id)
+    )
     return {"status": "success", "updated_count": count}
 
 @router.delete("/notifications/{notification_id}")
@@ -455,6 +526,12 @@ def schedule_maintenance(
 
 # ── Integrated Workflow Triggers (Wallet & Deployments) ──
 
+def _scoped_idempotency_key(user: AuthenticatedUser, operation: str, key: Optional[str]) -> Optional[str]:
+    """A client-chosen key, namespaced to the caller and the operation: one caller can no longer pre-claim or collide
+    with another caller's key, or with a server key such as "paytm:<order>". None keeps the service's own fallback."""
+    return f"user:{user.user_id}:{operation}:{key}" if key else None
+
+
 def _self_recharge_enabled() -> bool:
     """Demo "Add money": customers credit their own wallet with no payment taken (off unless set)."""
     return os.environ.get("WALLET_SELF_RECHARGE_ENABLED", "").strip().lower() in ("1", "true", "yes")
@@ -531,7 +608,7 @@ def process_wallet_transaction(
             recharge_kwargs = {
                 "user_id": req.target_user_id or user.user_id,
                 "amount": req.amount,
-                "idempotency_key": req.idempotency_key,
+                "idempotency_key": _scoped_idempotency_key(user, "credit", req.idempotency_key),
                 "admin_credit": admin_credit,
             }
             if req_currency != "INR":
@@ -543,7 +620,7 @@ def process_wallet_transaction(
                 user_id=user.user_id,
                 amount=debit_amount,
                 description=req.description or "GPU Compute Usage",
-                idempotency_key=req.idempotency_key,
+                idempotency_key=_scoped_idempotency_key(user, "debit", req.idempotency_key),
             )
         return result
     except ValueError as ve:
@@ -555,19 +632,21 @@ def process_wallet_refund_endpoint(
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
-    Customer-initiated wallet refund.
-    - Derives user_id strictly from Cognito JWT sub claim.
+    Administrator refund of a customer's usage charge (customers cannot refund their own charges).
+    - Requires an administrator session; the customer is target_user_id, and the original debit must be theirs.
     - Links refund to an existing eligible debit transaction.
     - Prevents over-refunding via refunded_amount tracking.
     - Idempotent via idempotency_key.
     - All operations atomic in a single database transaction.
     """
+    if not user.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Refunds are issued by Inferxe support. Please contact support.")
     try:
         result = NotificationService.process_wallet_refund(
-            user_id=user.user_id,
+            user_id=req.target_user_id,
             original_transaction_id=req.original_transaction_id,
             amount=req.amount,
-            idempotency_key=req.idempotency_key,
+            idempotency_key=_scoped_idempotency_key(user, "refund", req.idempotency_key),
             description=req.description,
         )
         return result
@@ -576,7 +655,7 @@ def process_wallet_refund_endpoint(
         if "not found" not in msg.lower():
             try:
                 NotificationService.record_wallet_transaction_failure(
-                    user_id=user.user_id,
+                    user_id=req.target_user_id,  # the customer whose refund failed, not the administrator
                     amount=float(req.amount),
                     reason=msg,
                     transaction_type="refund",
@@ -600,6 +679,104 @@ def admin_get_customer_wallet_and_payments(
 ):
     """Admin-only: Returns customer wallet balance, transactions (including failed/refunds/top-ups), and payment orders."""
     return NotificationService.get_customer_wallet_and_payments_admin(customer_id, limit=limit)
+
+@router.get("/wallet/internal/balance/{user_id}", dependencies=[Depends(require_internal_service)])
+def internal_get_wallet_balance(user_id: str):
+    """Internal loopback endpoint for the inference service to check a customer's INR credit balance."""
+    return NotificationService.get_wallet_balance(user_id=user_id)
+
+
+@router.post("/wallet/internal/llm-debit", dependencies=[Depends(require_internal_service)])
+def internal_llm_wallet_debit(req: InternalLlmWalletDebitRequest):
+    """
+    Internal loopback endpoint for the inference gateway (8001) to settle LLM token usage
+    charges against the customer's wallet atomically and idempotently.
+    """
+    label = f"LLM inference · {req.model}"
+    if req.input_tokens or req.output_tokens:
+        label = f"{label} ({req.input_tokens + req.output_tokens} tok)"
+    tx_ref = f"llm_debit:{req.request_id}"
+    try:
+        return NotificationService.process_wallet_debit(
+            user_id=req.user_id,
+            amount=req.amount,
+            description=label[:255],
+            idempotency_key=tx_ref,
+            transaction_type="usage_charge",
+            source="llm_inference",
+            transaction_reference=tx_ref,
+            allow_partial_clamp=True,
+            emit_debit_notification=False,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
+
+@router.post("/wallet/internal/reservations/reserve", dependencies=[Depends(require_internal_service)])
+def internal_wallet_reserve(req: InternalWalletReserveRequest):
+    """Internal HMAC-protected endpoint to atomically reserve wallet funds via `wallet_reserve()`."""
+    try:
+        return NotificationService.reserve_wallet_funds(
+            user_id=req.user_id,
+            reference=req.reference,
+            amount=req.amount,
+            kind=req.kind,
+            ttl_seconds=req.ttl_seconds,
+            metadata=req.metadata,
+        )
+    except InsufficientAvailableBalanceError as exc:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc))
+    except ReservationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ReservationNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ReservationFeatureDisabledError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
+
+@router.post("/wallet/internal/reservations/settle", dependencies=[Depends(require_internal_service)])
+def internal_wallet_settle(req: InternalWalletSettleRequest):
+    """Internal HMAC-protected endpoint to atomically settle a reservation via `wallet_settle_llm_usage()`."""
+    try:
+        return NotificationService.settle_llm_reservation(
+            user_id=req.user_id,
+            reservation_id=req.reservation_id,
+            request_key=req.request_key,
+            actual_cost_inr=req.actual_cost_inr,
+            description=req.description,
+        )
+    except InsufficientAvailableBalanceError as exc:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc))
+    except ReservationNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ReservationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ReservationFeatureDisabledError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
+
+@router.post("/wallet/internal/reservations/release", dependencies=[Depends(require_internal_service)])
+def internal_wallet_release(req: InternalWalletReleaseRequest):
+    """Internal HMAC-protected endpoint to idempotently release a held reservation via `wallet_release()`."""
+    try:
+        return NotificationService.release_wallet_reservation(
+            user_id=req.user_id,
+            reservation_id=req.reservation_id,
+            reason=req.reason,
+        )
+    except ReservationNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ReservationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ReservationFeatureDisabledError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
 
 @router.get("/wallet/balance")
 def get_wallet_balance(

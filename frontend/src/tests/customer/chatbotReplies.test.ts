@@ -14,6 +14,7 @@ import {
   INFERXE_SYSTEM_PROMPT,
   queryFineTunedModel,
 } from '../../lib/llmService'
+import { normalizeQueryTypos } from '../../lib/typoNormalizer'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -144,5 +145,30 @@ describe('domain gatekeeper and llmService client', () => {
     const netErrRes = await queryFineTunedModel('What are NVIDIA L4 specs?', [], { userRole: 'guest', currentPath: '/' })
     expect(netErrRes.isUnavailable).toBe(true)
     expect(netErrRes.text).toBe(AI_SERVICE_UNAVAILABLE_MESSAGE)
+  })
+
+  it('normalizes customer portal typos and allows customer operation queries through the frontend gatekeeper', () => {
+    expect(normalizeQueryTypos('show my gpu oder')).toBe('show my gpu order')
+    expect(normalizeQueryTypos('wat is my paymnt status')).toBe('what is my payment status')
+    expect(normalizeQueryTypos('show my rewads')).toBe('show my rewards')
+    expect(normalizeQueryTypos('help me check my cpn discnt')).toBe('help me check my coupon discount')
+
+    expect(checkDomainGatekeeper('show my gpu oder')).toBe('allowed')
+    expect(checkDomainGatekeeper('What is the purchase history?')).toBe('allowed')
+    expect(checkDomainGatekeeper('What is my purchase history?')).toBe('allowed')
+    expect(checkDomainGatekeeper('Show my GPU orders.')).toBe('allowed')
+    expect(checkDomainGatekeeper('How much GPU have I used?')).toBe('allowed')
+    expect(checkDomainGatekeeper('What is my payment status?')).toBe('allowed')
+    expect(checkDomainGatekeeper('Show my wallet balance.')).toBe('allowed')
+    expect(checkDomainGatekeeper('Show my rewards.')).toBe('allowed')
+    expect(checkDomainGatekeeper('Are there any available discounts?')).toBe('allowed')
+    expect(checkDomainGatekeeper('What is my order history, usage history, payment history, and reward history?')).toBe('allowed')
+    expect(checkDomainGatekeeper('wat is my paymnt status')).toBe('allowed')
+    expect(checkDomainGatekeeper('how much gpu i used')).toBe('allowed')
+    expect(checkDomainGatekeeper('show my rewads')).toBe('allowed')
+    expect(checkDomainGatekeeper('help me check my gpu order')).toBe('allowed')
+    expect(checkDomainGatekeeper('any refnd pendng on my txn')).toBe('allowed')
+    expect(checkDomainGatekeeper('tell me about world history')).toBe('out_of_scope')
+    expect(checkDomainGatekeeper('how to bake a chocolate cake')).toBe('out_of_scope')
   })
 })

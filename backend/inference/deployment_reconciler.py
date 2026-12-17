@@ -25,6 +25,10 @@ from inference.gpu_deployment_service import (
     GpuDeploymentService,
     _KeyLockPool,
     _status_fields,
+    get_mock_owner_id,
+    record_run_usage,
+    record_deployment_lifecycle_event,
+    release_prepaid_hold_for_deployment,
 )
 from inference.notebook_service import (
     NOTEBOOK_STARTUP_TIMEOUT_SECONDS,
@@ -32,7 +36,11 @@ from inference.notebook_service import (
     _sync_notebook_with_deployment,
     notebook_id_for_deployment,
 )
-from inference.supabase_deployments import DeploymentStoreError, SupabaseDeploymentRepository
+from inference.supabase_deployments import (
+    DeploymentStoreError,
+    SupabaseDeploymentRepository,
+    get_deployment_repository,
+)
 from inference.supabase_notifications import emit_deployment_lifecycle_notification
 from inference.supabase_notebooks import (
     SupabaseNotebookRecord,
@@ -112,14 +120,24 @@ def _conditional_update(
     deployment_id: str,
     expected_statuses: Iterable[str],
     fields: Dict[str, Any],
+    *,
+    verified: bool = False,
+    wallet_rpc: Optional[Any] = None,
+    cap_to_reserved: bool = False,
 ) -> Optional[Dict[str, Any]]:
+    expected = tuple(expected_statuses)
     updater = getattr(repo, "update_if_status", None)
     if callable(updater):
-        return updater(user_id, deployment_id, expected_statuses, fields)
-    current = repo.get(user_id, deployment_id)
-    if current is None or current.get("status") not in set(expected_statuses):
-        return None
-    return repo.update(user_id, deployment_id, fields)
+        saved = updater(user_id, deployment_id, expected, fields)
+    else:
+        current = repo.get(user_id, deployment_id)
+        if current is None or current.get("status") not in set(expected):
+            return None
+        saved = repo.update(user_id, deployment_id, fields)
+    if fields.get("stopped_at") and len(expected) == 1:
+        # Clean-up transitions (stuck, orphaned, released): unverified unless explicitly verified (e.g. reserved_until expiry).
+        record_run_usage(repo, expected[0], saved, verified=verified, wallet_rpc=wallet_rpc, cap_to_reserved=cap_to_reserved)
+    return saved
 
 
 class DeploymentReconciler:
@@ -234,12 +252,20 @@ class DeploymentReconciler:
         if status == "provisioning":
             return self._reconcile_provisioning(row, now, report)
 
-        # 3. Refresh active deployments & detect unattached notebook GPU deployments.
+        # 3. Refresh active deployments & enforce reserved_until expiry / unattached notebook cleanup.
         if status in ACTIVE_STATUSES and row.get("provider_instance_id"):
+            if row.get("provider_id") == "mock":
+                owner_id = (row.get("metadata") or {}).get("mock_owner_id")
+                if owner_id and owner_id != get_mock_owner_id():
+                    return row
             try:
                 row = self.deployments.get(row["user_id"], row["id"])
             except DeploymentNotFoundError:
                 return row
+
+        reserved_until = _parse_ts(row.get("reserved_until") or (row.get("metadata") or {}).get("reserved_until"))
+        if row.get("status") in ACTIVE_STATUSES and reserved_until is not None and now >= reserved_until:
+            return self._expire_reserved_deployment(row, now, report)
 
         if (
             row.get("status") in ACTIVE_STATUSES
@@ -420,12 +446,28 @@ class DeploymentReconciler:
                     fields["provider_instance_id"] = target_instance_id
                 saved = _conditional_update(self.deployments.repo, user_id, dep_id, (row["status"],), fields)
                 if saved is not None and saved.get("status") != row.get("status"):
+                    evt_name = "terminated" if saved.get("status") == "terminated" else "failed"
                     emit_deployment_lifecycle_notification(
-                        "terminated" if saved.get("status") == "terminated" else "failed",
+                        evt_name,
                         user_id=user_id,
                         deployment=saved,
                         previous_status=row.get("status"),
                         error_message=saved.get("error_message"),
+                    )
+                    record_deployment_lifecycle_event(
+                        self.deployments.repo,
+                        evt_name,
+                        user_id=user_id,
+                        deployment=saved,
+                        previous_status=row.get("status"),
+                        message=saved.get("error_message"),
+                    )
+                if saved is not None and not saved.get("started_at"):
+                    release_prepaid_hold_for_deployment(
+                        self.deployments.repo,
+                        self.deployments._active_wallet_rpc(),
+                        saved,
+                        reason="Orphaned instance released during reconciliation",
                     )
                 return saved or {**row, **fields}
 
@@ -470,12 +512,28 @@ class DeploymentReconciler:
             }
             saved = _conditional_update(self.deployments.repo, user_id, dep_id, (row["status"],), fields)
             if saved is not None and saved.get("status") != row.get("status"):
+                evt_name = "terminated" if saved.get("status") == "terminated" else "failed"
                 emit_deployment_lifecycle_notification(
-                    "terminated" if saved.get("status") == "terminated" else "failed",
+                    evt_name,
                     user_id=user_id,
                     deployment=saved,
                     previous_status=row.get("status"),
                     error_message=saved.get("error_message"),
+                )
+                record_deployment_lifecycle_event(
+                    self.deployments.repo,
+                    evt_name,
+                    user_id=user_id,
+                    deployment=saved,
+                    previous_status=row.get("status"),
+                    message=saved.get("error_message"),
+                )
+            if saved is not None and not saved.get("started_at"):
+                release_prepaid_hold_for_deployment(
+                    self.deployments.repo,
+                    self.deployments._active_wallet_rpc(),
+                    saved,
+                    reason="Timed-out provisioning instance released during reconciliation",
                 )
             return saved or {**row, **fields}
 
@@ -528,6 +586,14 @@ class DeploymentReconciler:
                     deployment=saved,
                     previous_status=row.get("status"),
                     error_message=saved.get("error_message"),
+                )
+                record_deployment_lifecycle_event(
+                    self.deployments.repo,
+                    "terminated",
+                    user_id=user_id,
+                    deployment=saved,
+                    previous_status=row.get("status"),
+                    message=saved.get("error_message"),
                 )
             return saved or {**row, **fields}
 
@@ -619,6 +685,83 @@ class DeploymentReconciler:
                         f"Startup timeout cleanup failed for deployment {dep_id}.",
                     )
 
+    def _expire_reserved_deployment(
+        self,
+        row: Dict[str, Any],
+        now: datetime,
+        report: ReconciliationReport,
+    ) -> Dict[str, Any]:
+        """Auto-terminate a fixed-duration prepaid deployment once reserved_until elapses and settle usage."""
+        user_id = row["user_id"]
+        dep_id = row["id"]
+        prev_status = str(row.get("status") or "")
+        meta = dict(row.get("metadata") or {})
+        provider = self._safe_provider(row.get("provider_id"))
+        instance_id = row.get("provider_instance_id")
+
+        released = (
+            self.deployments._release(provider, instance_id, dep_id)
+            if (provider is not None and instance_id)
+            else True
+        )
+        if not released:
+            report.cleanups_failed += 1
+            attempts = int(meta.get("cleanup_attempts") or 0) + 1
+            return self._record_cleanup_retry_failure(
+                row,
+                {**meta, "reservation_expired": True, "orphaned_instance": True},
+                attempts,
+                now,
+                f"Reserved duration ended but failed to release instance {instance_id}.",
+            )
+
+        report.cleanups_succeeded += 1
+        fields: Dict[str, Any] = {
+            **_status_fields("terminated", row),
+            "stopped_at": now.isoformat() if prev_status == "running" else row.get("stopped_at"),
+            "error_message": "Reserved GPU duration ended; deployment terminated and settled.",
+            "metadata": {
+                **meta,
+                "reservation_expired": True,
+                "reconciliation_required": False,
+                "cleanup_completed_at": now.isoformat(),
+            },
+        }
+        saved = _conditional_update(
+            self.deployments.repo,
+            user_id,
+            dep_id,
+            (prev_status,),
+            fields,
+            verified=(prev_status == "running"),
+            wallet_rpc=self.deployments._active_wallet_rpc(),
+            cap_to_reserved=True,
+        )
+        if saved is not None and saved.get("status") != prev_status:
+            if prev_status == "provisioning":
+                release_prepaid_hold_for_deployment(
+                    self.deployments.repo,
+                    self.deployments._active_wallet_rpc(),
+                    saved,
+                    reason="Reservation window expired before running",
+                )
+            emit_deployment_lifecycle_notification(
+                "terminated",
+                user_id=user_id,
+                deployment=saved,
+                previous_status=prev_status,
+                error_message=saved.get("error_message"),
+            )
+            record_deployment_lifecycle_event(
+                self.deployments.repo,
+                "terminated",
+                user_id=user_id,
+                deployment=saved,
+                previous_status=prev_status,
+                message=saved.get("error_message"),
+            )
+        return saved or {**row, **fields}
+
     def _finish_timeout_cleanup(
         self,
         row: Dict[str, Any],
@@ -653,6 +796,22 @@ class DeploymentReconciler:
                 previous_status=row.get("status"),
                 error_message=message,
             )
+            record_deployment_lifecycle_event(
+                self.deployments.repo,
+                event,
+                user_id=row["user_id"],
+                deployment=saved,
+                previous_status=row.get("status"),
+                message=message,
+                metadata={"timed_out": event == "timed_out"},
+            )
+            if row.get("status") == "provisioning" and not bool(metadata.get("reconciliation_required")):
+                release_prepaid_hold_for_deployment(
+                    self.deployments.repo,
+                    self.deployments._active_wallet_rpc(),
+                    saved,
+                    reason="Provisioning timed out cleanly",
+                )
         return saved or {**row, **fields}
 
     def _record_cleanup_retry_failure(
@@ -708,6 +867,15 @@ class DeploymentReconciler:
                 deployment=saved,
                 previous_status=row.get("status"),
                 error_message=message,
+            )
+            record_deployment_lifecycle_event(
+                self.deployments.repo,
+                event,
+                user_id=row["user_id"],
+                deployment=saved,
+                previous_status=row.get("status"),
+                message=message,
+                metadata={"timed_out": event == "timed_out"},
             )
         return saved or {**row, **fields}
 
@@ -767,9 +935,9 @@ def get_reconciler_interval_seconds() -> float:
 
 
 def build_default_reconciler() -> DeploymentReconciler:
-    """Construct the default background reconciler wired to Supabase repositories."""
+    """Construct the default background reconciler wired to authoritative deployment storage."""
     dep_service = GpuDeploymentService(
-        repo=SupabaseDeploymentRepository(),
+        repo=get_deployment_repository(),
         ssh_repo=SupabaseSSHKeyRepository(),
     )
     nb_repo = SupabaseNotebookRepository()

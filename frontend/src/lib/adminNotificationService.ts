@@ -324,6 +324,7 @@ export interface GpuListingItem {
   currency: string
   billing_unit: string
   status: string
+  architecture?: string | null
   updated_at: string
 }
 
@@ -376,11 +377,13 @@ export async function createAdminGpuListing(
     return { ok: false, error: 'Rate per hour must be a valid number greater than 0.' }
   }
 
-  const url = resolveNotificationUrl('/api/notifications/gpu-listing')
+  // Persist to gpu_listings via the Vite/admin API so the customer GPU portal can show the card.
+  // (The notifications service on :8002 writes gpu_inventory only and is often offline in local npm run dev.)
+  const url = '/api/admin/data/gpu-listings'
 
   const body: Record<string, unknown> = {
     name: cleanName,
-    gpu_model: payload.gpu_model || cleanName.replace('NVIDIA ', '').trim(),
+    gpu_model: payload.gpu_model || cleanName.replace(/^NVIDIA\s+/i, '').trim(),
     vram: (payload.vram || '24 GB').trim(),
     region: (payload.region || 'Mumbai, IN').trim(),
     price: numericPrice,
@@ -412,9 +415,22 @@ export async function createAdminGpuListing(
 
     const data: GpuListingCreateResponse = await res.json()
 
-    // Dispatch event so AdminShell notification bell and AdminNotificationsPage refresh
+    // Best-effort audit notification — never block listing creation if :8002 is down.
+    try {
+      const auditUrl = resolveNotificationUrl('/api/notifications/gpu-listing')
+      void fetch(auditUrl, {
+        method: 'POST',
+        headers: getAdminAuthHeaders(),
+        body: JSON.stringify({
+          ...body,
+          listing_id: data.listing?.id || data.listing_id || body.listing_id,
+        }),
+      }).catch(() => {})
+    } catch {}
+
     try {
       window.dispatchEvent(new CustomEvent('inferxe_notifications_change'))
+      window.dispatchEvent(new CustomEvent('inferxe_gpu_listings_change'))
     } catch {}
 
     return { ok: true, data }

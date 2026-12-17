@@ -32,7 +32,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 from inference.supabase_config import (
     SupabaseConfigurationError,
@@ -653,8 +653,10 @@ class SupabaseAPIKeyRepository:
         secret_hash: str,
         expires_at: Optional[datetime] = None,
         organization_id: Optional[str] = None,
+        scopes: Optional[Iterable[str]] = None,
     ) -> SupabaseAPIKeyRecord:
-        """Persist a new hashed API key bound strictly to `user_id` (verified Cognito `sub`)."""
+        """Persist a new hashed API key bound strictly to `user_id` (verified Cognito `sub`). `scopes` (migration 016)
+        is sent only when given, so keys can still be created where that column does not exist."""
         clean_user_id = (user_id or "").strip()
         if not clean_user_id:
             raise SupabaseAPIKeyValidationError("Authenticated user identity is required.")
@@ -675,7 +677,16 @@ class SupabaseAPIKeyRepository:
         }
         if expires_at is not None:
             exp_utc = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            if exp_utc <= now_utc:
+                raise SupabaseAPIKeyValidationError("expires_at must be in the future.")
             payload["expires_at"] = exp_utc.isoformat()
+        if scopes is not None:
+            clean_scopes = sorted({str(s).strip() for s in scopes})
+            if not clean_scopes or not set(clean_scopes) <= API_KEY_SCOPES:
+                raise SupabaseAPIKeyValidationError(f"scopes must be a non-empty subset of {sorted(API_KEY_SCOPES)}.")
+            if set(clean_scopes) & VOLUME_SCOPES and expires_at is None:
+                raise SupabaseAPIKeyValidationError("Volume scopes require an expiry date.")
+            payload["scopes"] = clean_scopes
         if organization_id is not None:
             try:
                 payload["organization_id"] = str(uuid.UUID(str(organization_id)))
@@ -880,6 +891,28 @@ class SupabaseAPIKeyRepository:
             payload={"last_used_at": timestamp.isoformat()},
             prefer="return=minimal",
         )
+
+
+def _mark_expired(self, *, key_id: uuid.UUID, user_id: str) -> None:
+    """Set status 'expired' on an active key whose expires_at has passed (no-op otherwise)."""
+    clean_user_id = (user_id or "").strip()
+    if not clean_user_id:
+        raise SupabaseAPIKeyValidationError("Authenticated user identity is required.")
+    self._request_json(
+        "PATCH",
+        "api_keys",
+        query_params={
+            "id": f"eq.{uuid.UUID(str(key_id))}",
+            "user_id": f"eq.{clean_user_id}",
+            "status": "eq.active",
+            "expires_at": f"lt.{datetime.now(timezone.utc).isoformat()}",
+        },
+        payload={"status": "expired"},
+        prefer="return=minimal",
+    )
+
+
+SupabaseAPIKeyRepository.mark_expired = _mark_expired
 
 
 def get_api_key_repository() -> SupabaseAPIKeyRepository:

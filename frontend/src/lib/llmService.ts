@@ -59,19 +59,20 @@ export function checkDomainGatekeeper(
 ): 'allowed' | 'out_of_scope' | 'greeting' {
   const q = normalizeQueryTypos(query).toLowerCase().trim()
 
-  // 1. Casual Chat & Greetings
+  // 1. Casual Chat & Greetings (anchored so requests like "help me check my gpu order" are not swallowed)
   if (
     /^(h+i+|h+e+y+|h+e+l+l+o+|greetings|howdy|sup|good\s+(morning|afternoon|evening)|namaste)(!|\.|\?|\s)*$/i.test(q) ||
-    /\b(how are you|how is it going|who are you|what can you do|what is your name|can you help|help me|need help|assist me)\b/i.test(q) ||
+    /^(how are you|how is it going|who are you|what can you do|what is your name|can you help|help me|need help|assist me)[\s?!.]*$/i.test(q) ||
     /^(help|hello|hi|hey|test)[\s?!.]*$/i.test(q)
   ) {
     return 'greeting'
   }
 
-  // 2. Explicit Out-of-Scope Triggers (strict non-platform topics & unrelated general coding tasks)
+  // 2. Explicit Out-of-Scope Triggers (strict non-tech/non-computing topics)
+  // Note: avoid blocking bare "history" because customer portal queries ask about purchase/order/usage/payment/reward history.
   const hasTechPlatformKeyword = /\b(inferxe|llm|ai|ml|api|gateway|gpu|vram|model|token|pricing|inference|playground|docs)\b/i.test(q)
   if (
-    /\b(bake|cake|recipe|cook|cooking|weather|forecast|chocolate|pasta|pizza|dinner|sports|cricket|football|movie|movies|song|poem|joke|politician|politics|president|prime\s+minister|minister|election|history|biology|chemistry|calculus|medical|doctor|sore\s+throat|fever|relationship|dating)\b/i.test(
+    /\b(bake|cake|recipe|cook|cooking|weather|forecast|chocolate|pasta|pizza|dinner|sports|cricket|football|movie|movies|song|poem|joke|politician|politics|president|prime\s+minister|minister|election|(?:world|ancient|medieval|indian|european|american)\s+history|biology|chemistry|calculus|medical|doctor|sore\s+throat|fever|relationship|dating)\b/i.test(
       q
     ) ||
     /\b(write\s+(a|an|me|some)?\s*(unrelated|python\s+script\s+about\s+cooking|poem|joke))\b/i.test(q) ||
@@ -80,13 +81,19 @@ export function checkDomainGatekeeper(
     return 'out_of_scope'
   }
 
-  // 3. Allowed Domain Whitelist
-  const isLegalOrWorkspaceFeature =
-    /\b(wallet|india|team|orders?|legal|terms|privacy|cookies?|rules?|polic(?:y|ies)|acceptable\s+use|disclaimer|sla|unlawful|abuse|trademarks?|rate\s*limits?|delete|guide|started|getting\s+started|properly|use\s+this|using\s+this|kanban|board|tasks?|todo|playground|chat|routing|route|routes|publisher|fine[- ]?tuning|secrets?|audit\s*logs?|usage|analytics|storage|volume|volumes|ssh|notebook|notebooks|docs|documentation|quick\s*start|notifications?|settings?|profile|wishlist|rewards?|sahith|project|work|done|answer|questions?|chatbot|assistant|overview|sizing|calculate|calculator|recommend|recommendation|spec|specs|specification|benchmark|benchmarks)\b/i.test(
-      q
-    )
+  // 3. Allowed Domain Whitelist (platform features + customer portal ops)
+  const isGpuOrPlatform =
+    /\b(gpu|gpus|nvidia|h100|h200|l40s|l40|l4|a100|a30|a6000|b200|rtx|blackwell|hopper|ada|ampere|vram|memory|bandwidth|tensor|cuda|tflops|tops|tdp|nvlink|pcie|sxm)\b/i.test(q) ||
+    /\b(llama|qwen|mistral|mixtral|gemma|deepseek|nemotron|gpt|claude|gemini|openai|model|models|weights|kv\s*cache|context|vllm|docker|token|tokens|prompt|completion|quantization|quantized|awq|gptq|fp8|fp16|bf16|throughput|latency|ttft)\b/i.test(q) ||
+    /\b(jarvislabs|jarvis|e2e|yotta|cyfuture|runpod|lambda|vast|aws|azure|gcp|price|pricing|rate|rates|cost|costs|hourly|spot|on-demand|inr|usd|rupee|₹|\$|wallet|bill|billing|budget|quota|payment|payments|pay|paid|topup|top-up|upi|card|cards|money|funds?|credits?|deposit|balance|burn|burn\s*rate)\b/i.test(q) ||
+    /\b(inferxe|platform|website|site|web\s*page|company|about|service|services|feature|features|marketplace|catalog|catalogue|dashboard|workspace|portal|kanban|board|tasks?|todo|deploy|deployment|deployments|instance|instances|reservation|reserve|reserved|rent|rental|order|orders|purchase|purchases|purchased|bought|checkout|cancel|cancelled|cancellation|invoice|invoices|sovereign|india|noida|mumbai|dpdp|compliance|residency|api|sdk|key|keys|auth|login|signup|register|sign-in|sign-up|account|contact|support|solutions?|roadmap|legal|terms|security|team)\b/i.test(q) ||
+    /\b(transactions?|txns?|refund|refunded|refunds|debit|debits|pending|failed|completed|archived|status|recent|active|history|hours?|uptime|runtime|spend|spent|spending|used|month|monthly)\b/i.test(q) ||
+    /\b(coupons?|discounts?|promo|promotions?|offers?|redeem|redeemed|redemption|referrals?|points?|creator|trial|rewards?)\b/i.test(q) ||
+    /\b(legal|terms|privacy|cookies?|rules?|polic(?:y|ies)|acceptable\s+use|disclaimer|sla|unlawful|abuse|trademarks?|rate\s*limits?|delete|guide|started|getting\s+started|properly|use\s+this|using\s+this)\b/i.test(q) ||
+    /\b(playground|chat|routing|route|routes|publisher|fine[- ]?tuning|secrets?|audit\s*logs?|usage|analytics|storage|volume|volumes|ssh|notebook|notebooks|docs|documentation|quick\s*start|notifications?|settings?|profile|wishlist)\b/i.test(q) ||
+    /\b(sizing|calculate|calculator|recommend|recommendation|spec|specs|specification|benchmark|benchmarks|how\s+to|how\s+it\s+works|what\s+does\s+this|tell\s+me\s+about|what\s+is|explain|overview|sahith|project|work|done|answer|questions?|chatbot|assistant)\b/i.test(q)
 
-  if (DOMAIN_PATTERN.test(q) || isLegalOrWorkspaceFeature) {
+  if (DOMAIN_PATTERN.test(q) || isGpuOrPlatform) {
     return 'allowed'
   }
 

@@ -25,6 +25,12 @@ function storeSession(role: 'customer' | 'admin' | 'superadmin') {
   }))
 }
 
+/** A signed-in customer who already confirmed the LLM portal account in this tab (see features/llm/portalConfirm). */
+function storeLlmSession() {
+  storeSession('customer')
+  sessionStorage.setItem('inferxe_llm_portal_confirmed_user', 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
+}
+
 let root: Root | null = null
 let host: HTMLDivElement
 
@@ -110,7 +116,7 @@ describe('lazy routes resolve inside their shells', () => {
   })
 
   it('the LLM portal opens in its own shell for a signed-in customer', async () => {
-    storeSession('customer')
+    storeLlmSession()
     const ok = await renderApp('/llm', () => Boolean(host.querySelector('.llm-app')) && text().includes('LLM Portal'))
     expect(ok, '/llm: portal shell not rendered').toBe(true)
     expect(host.querySelector('.llm-main h1')?.textContent).toBe('Overview')
@@ -122,22 +128,29 @@ describe('lazy routes resolve inside their shells', () => {
 
   it.each([
     ['/llm/models', 'LLM catalog'],
+    ['/llm/wishlist', 'Your wishlist'],
+    ['/llm/playground', 'Playground'],
     ['/llm/api-keys', 'API Keys'],
-    ['/llm/usage', 'Usage & Analytics'],
-    ['/llm/billing', 'Billing'],
+    ['/llm/billing', 'Billing & credits'],
     ['/llm/settings', 'User Profile & Organization'],
     ['/llm/support', 'Support'],
   ])('LLM portal page %s', async (path, heading) => {
-    storeSession('customer')
+    storeLlmSession()
     const ok = await renderApp(path, () => host.querySelector('.llm-main h1')?.textContent === heading)
     expect(ok, `${path}: "${heading}" not rendered`).toBe(true)
   })
 
-  it('LLM portal playground opens without a page title header', async () => {
+  it('asks a signed-in customer to confirm the account before entering the LLM portal, once per tab', async () => {
     storeSession('customer')
-    const ok = await renderApp('/llm/playground', () => Boolean(host.querySelector('.llm-playground')))
-    expect(ok, '/llm/playground: playground not rendered').toBe(true)
-    expect(host.querySelector('.llm-page-header')).toBeNull()
+    const ok = await renderApp('/llm/models', (el) => (el.textContent ?? '').includes('Continue to the LLM portal'))
+    expect(ok).toBe(true)
+    expect(host.querySelector('.llm-app')).toBeNull() // not let in yet
+    expect(text()).toContain('t@example.test')
+    expect(text()).toContain('Use another account')
+    await act(async () => { [...host.querySelectorAll('button')].find((b) => /Continue as/.test(b.textContent ?? ''))!.click() })
+    const entered = await renderApp('/llm/models', () => Boolean(host.querySelector('.llm-app')))
+    expect(entered).toBe(true)
+    expect(sessionStorage.getItem('inferxe_llm_portal_confirmed_user')).toBe('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
   })
 
   it('the LLM portal sends a visitor without a session to sign-in', async () => {

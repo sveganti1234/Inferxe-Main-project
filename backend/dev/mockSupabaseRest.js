@@ -15,150 +15,20 @@ import { isLocalMockSupabaseEnabled, isNonLocalEnvironment } from '../lib/supaba
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
-// Default mock providers and GPU listings for local exploration
+// Default sovereign provider so admin-created listings can attach and appear on the customer GPU portal.
 const DEFAULT_GPU_PROVIDERS = [
   {
-    id: 'prov_jarvislabs',
-    name: 'JarvisLabs.ai',
-    slug: 'jarvislabs',
-    region: 'India (Noida)',
+    id: 'provider-inferxe-local',
+    name: 'Inferxe Sovereign (Local)',
+    slug: 'inferxe-local',
+    region: 'Hyderabad, IN',
     status: 'active',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'prov_lambda',
-    name: 'Lambda Labs',
-    slug: 'lambda',
-    region: 'US East (Virginia)',
-    status: 'active',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'prov_runpod',
-    name: 'RunPod Cloud',
-    slug: 'runpod',
-    region: 'EU Central (Frankfurt)',
-    status: 'active',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'prov_azure',
-    name: 'Microsoft Azure HPC',
-    slug: 'azure',
-    region: 'Central India (Pune)',
-    status: 'active',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
   },
 ]
 
-const DEFAULT_GPU_LISTINGS = [
-  {
-    id: 'list_h100_sxm5',
-    provider_id: 'prov_jarvislabs',
-    name: 'NVIDIA H100 SXM5 80GB',
-    gpu_model: 'NVIDIA H100',
-    vram: 80,
-    architecture: 'Hopper',
-    bandwidth: 3350,
-    tflops: 1979,
-    region: 'India (Noida)',
-    quantity: 16,
-    hourly_price: 2.49,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_a100_sxm4_80',
-    provider_id: 'prov_jarvislabs',
-    name: 'NVIDIA A100 SXM4 80GB',
-    gpu_model: 'NVIDIA A100 80GB',
-    vram: 80,
-    architecture: 'Ampere',
-    bandwidth: 2039,
-    tflops: 624,
-    region: 'India (Noida)',
-    quantity: 24,
-    hourly_price: 1.89,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_a100_pcie_40',
-    provider_id: 'prov_lambda',
-    name: 'NVIDIA A100 PCIe 40GB',
-    gpu_model: 'NVIDIA A100 40GB',
-    vram: 40,
-    architecture: 'Ampere',
-    bandwidth: 1555,
-    tflops: 312,
-    region: 'US East (Virginia)',
-    quantity: 32,
-    hourly_price: 0.89,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_l4_24',
-    provider_id: 'prov_jarvislabs',
-    name: 'NVIDIA L4 Tensor Core 24GB',
-    gpu_model: 'NVIDIA L4',
-    vram: 24,
-    architecture: 'Ada Lovelace',
-    bandwidth: 300,
-    tflops: 242,
-    region: 'India (Noida)',
-    quantity: 48,
-    hourly_price: 0.39,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_rtx4090_24',
-    provider_id: 'prov_runpod',
-    name: 'RTX 4090',
-    gpu_model: 'NVIDIA GeForce RTX 4090 24GB',
-    vram: 24,
-    architecture: 'Ada Lovelace',
-    bandwidth: 1008,
-    tflops: 82,
-    region: 'EU Central (Frankfurt)',
-    quantity: 64,
-    hourly_price: 0.44,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-  {
-    id: 'list_a30_24',
-    provider_id: 'prov_azure',
-    name: 'NVIDIA A30',
-    gpu_model: 'NVIDIA A30 Tensor Core 24GB',
-    vram: 24,
-    architecture: 'Ampere',
-    bandwidth: 933,
-    tflops: 330,
-    region: 'India (Noida)',
-    quantity: 20,
-    hourly_price: 0.49,
-    currency: 'INR',
-    status: 'available',
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  },
-]
+const DEFAULT_GPU_LISTINGS = []
 
 const DEFAULT_ADMIN_PASSWORD_HASH =
   '$argon2id$v=19$m=65536,t=3,p=1$hWjNOeQDzbHJznKTz8aLtQ$IYQNmf+OSd2Pcu5D0VlKWMfXnSoxLF0FLyTaK3SSZ2I'
@@ -249,40 +119,9 @@ const store = {
   gpu_providers: [...DEFAULT_GPU_PROVIDERS],
   gpu_listings: [...DEFAULT_GPU_LISTINGS],
   saved_gpu_listings: [],
-  deployments: [
-    {
-      id: 'dep_llama3_70b',
-      user_id: '',
-      provider_id: 'mock',
-      listing_id: 'list_h100_sxm5',
-      name: 'Llama-3-70B-Instruct-v1',
-      model_name: 'Llama 3.1 70B Instruct',
-      gpu_model: 'NVIDIA H100 80GB',
-      region: 'India (Noida)',
-      status: 'running',
-      endpoint_url: 'https://llm.inferxe.dev/v1',
-      hourly_rate: 2.49,
-      currency: 'INR',
-      created_at: '2026-02-01T00:00:00Z',
-      updated_at: '2026-02-01T00:00:00Z',
-    },
-    {
-      id: 'dep_sdxl_turbo',
-      user_id: '',
-      provider_id: 'mock',
-      listing_id: 'list_rtx4090_24',
-      name: 'Stable-Diffusion-XL-Turbo',
-      model_name: 'SDXL Turbo',
-      gpu_model: 'NVIDIA GeForce RTX 4090 24GB',
-      region: 'India (Noida)',
-      status: 'running',
-      endpoint_url: 'https://sd.inferxe.dev/v1',
-      hourly_rate: 0.44,
-      currency: 'INR',
-      created_at: '2026-02-05T00:00:00Z',
-      updated_at: '2026-02-05T00:00:00Z',
-    },
-  ],
+  saved_llm_models: [],
+  deployments: [],
+  deployment_events: [],
   orders: [
     {
       id: 'd9a494cb-1e8d-4bca-8142-19687fa91301',
@@ -795,16 +634,112 @@ export function createMockSupabaseMiddleware() {
     }
 
     // GPU PROVIDERS
-    if (table === 'gpu_providers' && req.method === 'GET') {
-      return sendRows(res, filterByEq(store.gpu_providers, searchParams), isSingleObject)
+    if (table === 'gpu_providers') {
+      if (req.method === 'GET') {
+        const rows = filterByEq(store.gpu_providers, searchParams)
+        if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
+        return sendRows(res, rows, isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const body = await readJson(req)
+        const items = Array.isArray(body) ? body : [extractItemBody(body)]
+        const created = items.map((item) => {
+          const slug = item.slug || null
+          if (slug && store.gpu_providers.some((p) => p.slug === slug)) {
+            return { conflict: true }
+          }
+          const nowIso = new Date().toISOString()
+          return {
+            id: item.id || crypto.randomUUID(),
+            name: item.name || item.company_name || 'Provider',
+            slug,
+            region: item.region || null,
+            status: item.status || 'pending',
+            integration_metadata: item.integration_metadata || {},
+            company_name: item.company_name || item.name || '',
+            contact_name: item.contact_name || '',
+            business_email: item.business_email || '',
+            operating_regions: Array.isArray(item.operating_regions) ? item.operating_regions : [],
+            integration_mechanism: item.integration_mechanism || null,
+            onboarding_status: item.onboarding_status || 'draft',
+            submitted_at: item.submitted_at || null,
+            reviewed_at: item.reviewed_at || null,
+            reviewed_by: item.reviewed_by || null,
+            rejection_reason: item.rejection_reason || null,
+            archived_at: item.archived_at || null,
+            archived_by: item.archived_by || null,
+            created_at: item.created_at || nowIso,
+            updated_at: item.updated_at || nowIso,
+          }
+        })
+        if (created.some((c) => c.conflict)) {
+          return sendResponse(res, 409, { code: '23505', message: 'duplicate key value violates unique constraint "gpu_providers_slug_key"' })
+        }
+        store.gpu_providers.push(...created)
+        return sendRows(res, created, isSingleObject, 201)
+      }
+      if (req.method === 'PATCH') {
+        const patch = extractItemBody(await readJson(req))
+        const matches = filterByEq(store.gpu_providers, searchParams)
+        const nowIso = new Date().toISOString()
+        for (const row of matches) {
+          Object.assign(row, patch, { updated_at: patch.updated_at || nowIso })
+        }
+        if (isSingleObject && matches.length === 0) return sendResponse(res, 200, null)
+        return sendRows(res, matches, isSingleObject)
+      }
+      if (req.method === 'DELETE') {
+        const matches = filterByEq(store.gpu_providers, searchParams)
+        store.gpu_providers = store.gpu_providers.filter((row) => !matches.includes(row))
+        return sendRows(res, matches, isSingleObject)
+      }
     }
 
     // GPU LISTINGS
-    if (table === 'gpu_listings' && req.method === 'GET') {
-      // maybeSingle() lookups by id (saved-listings POST) need the filter and "no row" must be null, not 406.
-      const rows = filterByEq(store.gpu_listings, searchParams)
-      if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
-      return sendRows(res, rows, isSingleObject)
+    if (table === 'gpu_listings') {
+      if (req.method === 'GET') {
+        // maybeSingle() lookups by id (saved-listings POST) need the filter and "no row" must be null, not 406.
+        const rows = filterByEq(store.gpu_listings, searchParams)
+        if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
+        return sendRows(res, rows, isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const raw = await readJson(req)
+        const items = Array.isArray(raw) ? raw : [extractItemBody(raw)]
+        const now = new Date().toISOString()
+        const rows = items
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({
+            id: item.id || crypto.randomUUID(),
+            provider_id: item.provider_id || (store.gpu_providers[0]?.id ?? null),
+            name: item.name || item.gpu_model || 'GPU listing',
+            gpu_model: item.gpu_model || item.name || 'GPU',
+            vram: item.vram || null,
+            architecture: item.architecture || null,
+            bandwidth: item.bandwidth || null,
+            tflops: item.tflops || null,
+            region: item.region || null,
+            quantity: Number.isFinite(Number(item.quantity)) ? Math.max(0, Math.trunc(Number(item.quantity))) : 1,
+            hourly_price: Number.isFinite(Number(item.hourly_price)) ? Number(item.hourly_price) : null,
+            currency: item.currency || 'INR',
+            status: String(item.status || 'available').toLowerCase(),
+            created_at: item.created_at || now,
+            updated_at: item.updated_at || now,
+          }))
+        store.gpu_listings.unshift(...rows)
+        return sendRows(res, rows, isSingleObject, 201)
+      }
+      if (req.method === 'PATCH') {
+        const body = extractItemBody(await readJson(req))
+        const rows = filterByEq(store.gpu_listings, searchParams)
+        const target = rows[0]
+        if (!target) return sendResponse(res, 404, { message: 'GPU listing not found' })
+        Object.assign(target, body, {
+          status: body.status != null ? String(body.status).toLowerCase() : target.status,
+          updated_at: new Date().toISOString(),
+        })
+        return sendRows(res, [target], isSingleObject)
+      }
     }
 
     // WALLETS
@@ -841,7 +776,20 @@ export function createMockSupabaseMiddleware() {
       const eqId = searchParams.get('id')?.replace(/^eq\./, '')
       const eqUserId = searchParams.get('user_id')?.replace(/^eq\./, '')
       const eqIdempotency = searchParams.get('idempotency_key')?.replace(/^eq\./, '')
+      const statusFilterParam = searchParams.get('status')
       const hasProvider = searchParams.get('provider_id') === 'not.is.null'
+
+      const matchesStatusFilter = (rowStatus) => {
+        if (!statusFilterParam) return true
+        if (statusFilterParam.startsWith('in.(') && statusFilterParam.endsWith(')')) {
+          const allowed = statusFilterParam.slice(4, -1).split(',').map((s) => s.trim())
+          return allowed.includes(rowStatus)
+        }
+        if (statusFilterParam.startsWith('eq.')) {
+          return rowStatus === statusFilterParam.slice(3)
+        }
+        return true
+      }
 
       if (req.method === 'GET') {
         let results = store.deployments
@@ -849,13 +797,16 @@ export function createMockSupabaseMiddleware() {
           results = results.filter((d) => d.id === eqId)
         }
         if (eqUserId) {
-          results = results.filter((d) => !d.user_id || d.user_id === eqUserId)
+          results = results.filter((d) => d.user_id === eqUserId)
         }
         if (eqIdempotency) {
           results = results.filter((d) => d.idempotency_key === eqIdempotency)
         }
         if (hasProvider) {
           results = results.filter((d) => Boolean(d.provider_id))
+        }
+        if (statusFilterParam) {
+          results = results.filter((d) => matchesStatusFilter(d.status))
         }
         if (isSingleObject) {
           return sendResponse(res, 200, results[0] || null)
@@ -898,7 +849,12 @@ export function createMockSupabaseMiddleware() {
       if (req.method === 'PATCH') {
         const body = await readJson(req)
         const id = searchParams.get('id')?.replace(/^eq\./, '')
-        const item = store.deployments.find((d) => d.id === id)
+        const item = store.deployments.find(
+          (d) =>
+            d.id === id &&
+            (!eqUserId || d.user_id === eqUserId) &&
+            matchesStatusFilter(d.status),
+        )
         if (item) {
           Object.assign(item, body, { updated_at: new Date().toISOString() })
           return sendResponse(res, 200, isSingleObject ? item : [item])
@@ -910,8 +866,65 @@ export function createMockSupabaseMiddleware() {
         const id = searchParams.get('id')?.replace(/^eq\./, '')
         if (id) {
           store.deployments = store.deployments.filter((d) => d.id !== id)
+          store.deployment_events = store.deployment_events.filter((e) => e.deployment_id !== id)
         }
         return sendResponse(res, 200, [])
+      }
+    }
+
+    // DEPLOYMENT EVENTS
+    if (table === 'deployment_events') {
+      const eqDeploymentId = searchParams.get('deployment_id')?.replace(/^eq\./, '')
+      const eqUserId = searchParams.get('user_id')?.replace(/^eq\./, '')
+      const limit = parseInt(searchParams.get('limit') || '0', 10)
+      const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
+
+      if (req.method === 'GET') {
+        let results = [...store.deployment_events]
+        if (eqDeploymentId) {
+          results = results.filter((e) => e.deployment_id === eqDeploymentId)
+        }
+        if (eqUserId) {
+          results = results.filter((e) => e.user_id === eqUserId)
+        }
+        results.sort((a, b) => {
+          const cmp = String(b.created_at || '').localeCompare(String(a.created_at || ''))
+          if (cmp !== 0) return cmp
+          return (b._seq || 0) - (a._seq || 0)
+        })
+        if (offset > 0) results = results.slice(offset)
+        if (limit > 0) results = results.slice(0, limit)
+        return sendResponse(res, 200, isSingleObject ? (results[0] || null) : results)
+      }
+
+      if (req.method === 'POST') {
+        const body = extractItemBody(await readJson(req))
+        if (
+          body.idempotency_key &&
+          store.deployment_events.some(
+            (e) => e.deployment_id === body.deployment_id && e.idempotency_key === body.idempotency_key,
+          )
+        ) {
+          return sendResponse(res, 409, { code: '23505', message: 'duplicate deployment event' })
+        }
+        const seq = store.deployment_events.length + 1
+        const row = {
+          id: body.id || crypto.randomUUID(),
+          deployment_id: body.deployment_id,
+          user_id: body.user_id || '',
+          event_type: body.event_type,
+          previous_status: body.previous_status ?? null,
+          new_status: body.new_status,
+          provider_id: body.provider_id ?? null,
+          provider_instance_id: body.provider_instance_id ?? null,
+          message: body.message ?? null,
+          metadata: body.metadata || {},
+          idempotency_key: body.idempotency_key ?? null,
+          created_at: body.created_at || new Date().toISOString(),
+          _seq: seq,
+        }
+        store.deployment_events.push(row)
+        return sendResponse(res, 201, isSingleObject ? row : [row])
       }
     }
 
@@ -1012,6 +1025,36 @@ export function createMockSupabaseMiddleware() {
         // Refuse an unfiltered delete rather than wiping every customer's wishlist.
         if (!searchParams.get('user_id')) return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
         store.saved_gpu_listings = store.saved_gpu_listings.filter((r) => !doomed.has(r))
+        return sendResponse(res, 200, [])
+      }
+    }
+
+    // SAVED LLM MODELS
+    // Mirrors production: UNIQUE (user_id, model_id), with customer-scoped reads and deletes.
+    if (table === 'saved_llm_models') {
+      if (req.method === 'GET') {
+        return sendRows(res, filterByEq(store.saved_llm_models, searchParams), isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const body = extractItemBody(await readJson(req))
+        if (!body.user_id || !body.model_id || !body.model_name || !body.provider) {
+          return sendResponse(res, 400, { code: '23502', message: 'user_id, model_id, model_name, and provider are required' })
+        }
+        let row = store.saved_llm_models.find((item) => item.user_id === body.user_id && item.model_id === body.model_id)
+        if (!row) {
+          row = { ...body, created_at: new Date().toISOString() }
+          store.saved_llm_models.push(row)
+        } else {
+          Object.assign(row, body)
+        }
+        return sendRows(res, [row], isSingleObject, 201)
+      }
+      if (req.method === 'DELETE') {
+        const doomed = new Set(filterByEq(store.saved_llm_models, searchParams))
+        if (!searchParams.get('user_id')) {
+          return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
+        }
+        store.saved_llm_models = store.saved_llm_models.filter((item) => !doomed.has(item))
         return sendResponse(res, 200, [])
       }
     }

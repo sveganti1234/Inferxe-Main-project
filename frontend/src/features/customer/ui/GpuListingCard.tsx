@@ -3,16 +3,11 @@
  * GPU Marketplace (`GpusPage`) and Saved Hardware Wishlist (`WishlistPage`) so cards
  * share the exact same box shape, size, specs, health indicator, and actions.
  */
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
-  AlertTriangle,
-  CheckCircle2,
   Cpu,
   Heart,
-  Info,
-  RefreshCw,
   Share2,
-  ShieldCheck,
 } from 'lucide-react'
 import {
   convertCurrency,
@@ -20,15 +15,6 @@ import {
   normalizeCurrency,
   type CurrencyCode,
 } from '../../../lib/currency'
-import {
-  checkGpuReadiness,
-  fetchFleetHealth,
-  fetchGpuHealthReport,
-  matchHealthItemForListing,
-  type GpuSummaryItem,
-  type HealthReport,
-  type ReadinessResult,
-} from '../../../lib/gpuHealthApi'
 import type { ListingView } from '../data/marketplace'
 import { formatInteger } from '../data/selectors'
 import { Dialog } from './Dialog'
@@ -62,11 +48,11 @@ export function GpuListingCard({
   onToggleCompare,
   onDeploy,
   onShare,
-  onCheckHealth,
+  onCheckHealth: _onCheckHealth,
 }: {
   listing: ListingView
   displayCurrency: CurrencyCode
-  healthItem?: GpuSummaryItem
+  healthItem?: { health_status?: string; health_score?: number | null }
   saved: boolean
   busy: boolean
   isCompared: boolean
@@ -113,17 +99,25 @@ export function GpuListingCard({
       ? `Health Warning${scoreText}`
       : rawHealth === 'critical' || rawHealth === 'unavailable'
       ? `Health ${rawHealth}${scoreText}`
-      : `Health Verified${scoreText || ' (Check)'}`
+      : scoreText
+        ? `Health${scoreText}`
+        : 'Provider Status'
 
   const healthStatus = (healthItem?.health_status || '').toLowerCase()
   const blockedByStatus = listingStatus === 'paused' || listingStatus === 'maintenance'
   const blockedByHealth = healthStatus === 'critical' || healthStatus === 'unavailable'
-  const deployDisabled = blockedByStatus || blockedByHealth
+  const blockedBySample = Boolean(listing.isSample)
+  const blockedByOffer = Boolean(listing.deployDisabled)
+  const deployDisabled = blockedByStatus || blockedByHealth || blockedBySample || blockedByOffer
   const deployLabel =
-    listingStatus === 'maintenance'
+    blockedBySample
+      ? 'Demo Sample — Not Deployable'
+      : listingStatus === 'maintenance'
       ? 'Under Maintenance'
       : listingStatus === 'paused'
       ? 'Paused'
+      : blockedByOffer
+      ? 'No Active Provider Offer'
       : blockedByHealth
       ? 'Health Unavailable'
       : 'Select & Deploy →'
@@ -173,8 +167,14 @@ export function GpuListingCard({
         <div className="cx-listing__chips">
           {listing.providerName ? <StatusPill>{listing.providerName}</StatusPill> : null}
           {listing.architecture ? <StatusPill tone="info">{listing.architecture}</StatusPill> : null}
-          {listing.isSample ? <StatusPill tone="warning">Sample</StatusPill> : null}
+          {listing.dataSource === 'mock' ? <StatusPill tone="info">Dev Mock Provider</StatusPill> : null}
+          {listing.isSample ? <StatusPill tone="warning">Demo Sample</StatusPill> : null}
         </div>
+        {listing.unavailableReason && !listing.isSample ? (
+          <p className="cx-hint" role="note" style={{ marginTop: 4 }}>
+            {listing.unavailableReason}
+          </p>
+        ) : null}
 
         {specs.length > 0 ? (
           <dl className="cx-kv cx-listing__specs">
@@ -222,24 +222,8 @@ export function GpuListingCard({
               fontWeight: '600',
             }}
           >
-            <ShieldCheck size={14} /> {badgeText}
+            {badgeText}
           </span>
-          <button
-            type="button"
-            onClick={onCheckHealth}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: '#10B981',
-              fontSize: '12px',
-              fontWeight: '600',
-              textDecoration: 'underline',
-              cursor: 'pointer',
-              padding: 0,
-            }}
-          >
-            Verify Readiness →
-          </button>
         </div>
 
         <div className="cx-listing__actions-bar">
@@ -290,93 +274,19 @@ export async function shareGpuListingLink(listing: ListingView): Promise<{ tone:
 }
 
 export function useGpuHealthDiagnostics() {
-  const [fleetHealthItems, setFleetHealthItems] = useState<GpuSummaryItem[]>([])
-  const [selectedHealthGpu, setSelectedHealthGpu] = useState<ListingView | null>(null)
-  const [selectedHealthGpuId, setSelectedHealthGpuId] = useState<string>('sample-gpu-101')
   const [showHealthModal, setShowHealthModal] = useState(false)
-  const [healthReport, setHealthReport] = useState<HealthReport | null>(null)
-  const [healthLoading, setHealthLoading] = useState(false)
-  const [selectedModelPreset, setSelectedModelPreset] = useState<string>('llama3-8b')
-  const [readinessResult, setReadinessResult] = useState<ReadinessResult | null>(null)
-  const [readinessLoading, setReadinessLoading] = useState(false)
-
-  useEffect(() => {
-    let active = true
-    void fetchFleetHealth()
-      .then((summary) => {
-        if (active && Array.isArray(summary.gpus)) {
-          setFleetHealthItems(summary.gpus)
-        }
-      })
-      .catch(() => {
-        // Silent in background fetch
-      })
-    return () => {
-      active = false
-    }
-  }, [])
-
-  const resolveHealthItem = (listing: ListingView): GpuSummaryItem | undefined =>
-    matchHealthItemForListing(
-      {
-        id: listing.id,
-        provider_id: listing.providerId,
-        gpu_model: listing.gpuModel,
-        name: listing.name,
-      },
-      fleetHealthItems,
-    )
-
-  const handleOpenHealth = async (listing: ListingView) => {
-    const matched = resolveHealthItem(listing)
-    const targetGpuId = matched?.gpu_id || listing.id
-    setSelectedHealthGpu(listing)
-    setSelectedHealthGpuId(targetGpuId)
-    setShowHealthModal(true)
-    setHealthLoading(true)
-    setReadinessResult(null)
-    try {
-      const report = await fetchGpuHealthReport(targetGpuId)
-      setHealthReport(report)
-      const res = await checkGpuReadiness(targetGpuId, { min_vram_mb: 16 * 1024 })
-      setReadinessResult(res)
-    } catch {
-      // Handled gracefully via fallback
-    } finally {
-      setHealthLoading(false)
-    }
-  }
-
-  const handleModelPresetChange = async (preset: string) => {
-    setSelectedModelPreset(preset)
-    let vram = 16
-    if (preset === 'mistral-7b') vram = 14
-    if (preset === 'qwen-32b') vram = 64
-    if (preset === 'deepseek-70b') vram = 140
-
-    setReadinessLoading(true)
-    try {
-      const res = await checkGpuReadiness(selectedHealthGpuId, { min_vram_mb: vram * 1024 })
-      setReadinessResult(res)
-    } catch {
-      // Handled
-    } finally {
-      setReadinessLoading(false)
-    }
-  }
-
   return {
-    resolveHealthItem,
+    resolveHealthItem: (_listing: ListingView) => undefined,
     showHealthModal,
     setShowHealthModal,
-    selectedHealthGpu,
-    healthReport,
-    healthLoading,
-    selectedModelPreset,
-    readinessResult,
-    readinessLoading,
-    handleOpenHealth,
-    handleModelPresetChange,
+    selectedHealthGpu: null as ListingView | null,
+    healthReport: null,
+    healthLoading: false,
+    selectedModelPreset: 'llama3-8b',
+    readinessResult: null,
+    readinessLoading: false,
+    handleOpenHealth: async (_listing: ListingView) => {},
+    handleModelPresetChange: async (_preset: string) => {},
   }
 }
 
@@ -478,249 +388,17 @@ export function GpuCompareDialog({
   )
 }
 
-export function GpuHealthDialog({
-  open,
-  selectedHealthGpu,
-  healthReport,
-  healthLoading,
-  selectedModelPreset,
-  readinessResult,
-  readinessLoading,
-  onClose,
-  onSelectModelPreset,
-  onDeploy,
-}: {
+export function GpuHealthDialog(_props: {
   open: boolean
   selectedHealthGpu: ListingView | null
-  healthReport: HealthReport | null
+  healthReport: unknown
   healthLoading: boolean
   selectedModelPreset: string
-  readinessResult: ReadinessResult | null
+  readinessResult: unknown
   readinessLoading: boolean
   onClose: () => void
   onSelectModelPreset: (preset: string) => void
   onDeploy: (listing: ListingView) => void
 }) {
-  return (
-    <Dialog
-      open={open}
-      title={`Hardware Health & Model Readiness: ${selectedHealthGpu?.gpuModel || 'Sovereign GPU'}`}
-      description="Autonomous 7-point capability diagnostics and deployment readiness evaluation."
-      onClose={onClose}
-      footer={
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', width: '100%' }}>
-          <Button variant="secondary" onClick={onClose}>
-            Close
-          </Button>
-          {selectedHealthGpu ? (
-            <Button
-              variant="primary"
-              disabled={
-                ['paused', 'maintenance'].includes((selectedHealthGpu.status || '').toLowerCase()) ||
-                ['critical', 'unavailable'].includes((healthReport?.status || '').toLowerCase())
-              }
-              onClick={() => {
-                onClose()
-                onDeploy(selectedHealthGpu)
-              }}
-            >
-              {['paused', 'maintenance'].includes((selectedHealthGpu.status || '').toLowerCase())
-                ? `${selectedHealthGpu.gpuModel} Unavailable (${selectedHealthGpu.status})`
-                : `Proceed to Deploy ${selectedHealthGpu.gpuModel} →`}
-            </Button>
-          ) : null}
-        </div>
-      }
-    >
-      {healthLoading ? (
-        <div style={{ textAlign: 'center', padding: '36px 0', color: 'var(--cx-text-3)' }}>
-          <RefreshCw size={24} className="animate-spin" style={{ margin: '0 auto 12px', display: 'block' }} />
-          Running live 7-point hardware capability diagnostics...
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          {(() => {
-            const status = (healthReport?.status || 'healthy').toLowerCase()
-            const isHealthy = status === 'healthy'
-            const isCritical = status === 'critical' || status === 'unavailable'
-            const bannerColor = isCritical ? '#EF4444' : isHealthy ? '#10B981' : '#F59E0B'
-            const bannerBg = isCritical
-              ? 'rgba(239, 68, 68, 0.1)'
-              : isHealthy
-              ? 'rgba(16, 185, 129, 0.1)'
-              : 'rgba(245, 158, 11, 0.1)'
-            const bannerBorder = isCritical
-              ? 'rgba(239, 68, 68, 0.25)'
-              : isHealthy
-              ? 'rgba(16, 185, 129, 0.25)'
-              : 'rgba(245, 158, 11, 0.25)'
-            const scoreDisplay = healthReport?.score != null ? `${healthReport.score}%` : 'N/A'
-
-            return (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '16px 20px',
-                  backgroundColor: bannerBg,
-                  border: `1px solid ${bannerBorder}`,
-                  borderRadius: '10px',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  {isHealthy ? (
-                    <CheckCircle2 size={24} color={bannerColor} />
-                  ) : (
-                    <AlertTriangle size={24} color={bannerColor} />
-                  )}
-                  <div>
-                    <div style={{ fontSize: '15px', fontWeight: '700', color: bannerColor }}>
-                      Node Health: {status.toUpperCase()} ({scoreDisplay})
-                    </div>
-                    <div style={{ fontSize: '12px', color: 'var(--cx-text-3)' }}>
-                      Runtime: {healthReport?.device_info?.cuda_version || 'CUDA Compatible'} • Tenant Isolation Active
-                    </div>
-                  </div>
-                </div>
-
-                <StatusPill tone={isCritical ? 'danger' : isHealthy ? 'success' : 'warning'}>
-                  {isHealthy ? 'Operational' : status.toUpperCase()}
-                </StatusPill>
-              </div>
-            )
-          })()}
-
-          <div>
-            <h4
-              style={{
-                fontSize: '13px',
-                fontWeight: '600',
-                color: 'var(--cx-text-2)',
-                marginBottom: '8px',
-                textTransform: 'uppercase',
-              }}
-            >
-              7-Point Capability Verification
-            </h4>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
-              {(healthReport?.checks || []).map((chk) => {
-                const chkStatus = String(chk.status || '').toLowerCase()
-                const isOk = chkStatus === 'passed' || chkStatus === 'healthy'
-                const isWarn = chkStatus === 'warning'
-                const isFail = chkStatus === 'failed' || chkStatus === 'critical' || chkStatus === 'unavailable'
-                const chkColor = isFail ? '#EF4444' : isWarn ? '#F59E0B' : isOk ? '#10B981' : 'var(--cx-text-3)'
-
-                return (
-                  <div
-                    key={chk.name}
-                    style={{
-                      padding: '8px 12px',
-                      backgroundColor: 'var(--cx-card-bg-2, rgba(255, 255, 255, 0.03))',
-                      border: '1px solid rgba(255, 255, 255, 0.06)',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '6px',
-                        fontWeight: '600',
-                        color: chkColor,
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', textTransform: 'capitalize' }}>
-                        {isOk ? <CheckCircle2 size={13} /> : isFail || isWarn ? <AlertTriangle size={13} /> : <Info size={13} />}
-                        {chk.name}
-                      </span>
-                      <span style={{ fontSize: '10px', textTransform: 'uppercase' }}>{chkStatus}</span>
-                    </div>
-                    <div style={{ fontSize: '11px', color: 'var(--cx-text-3)', marginTop: '2px' }}>{chk.message}</div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-
-          <div
-            style={{
-              padding: '16px',
-              backgroundColor: 'var(--cx-card-bg-2, rgba(255, 255, 255, 0.03))',
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              borderRadius: '10px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-              <ShieldCheck size={18} color="#10B981" />
-              <h4 style={{ margin: 0, fontSize: '14px', fontWeight: '600', color: 'var(--cx-text-1)' }}>
-                Model Deployment Readiness Calculator
-              </h4>
-            </div>
-            <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: 'var(--cx-text-3)' }}>
-              Select an open-weights model to automatically verify memory constraints against this physical node.
-            </p>
-
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
-              {[
-                { id: 'llama3-8b', label: 'Llama 3.1 8B (16GB)' },
-                { id: 'mistral-7b', label: 'Mistral 7B (14GB)' },
-                { id: 'qwen-32b', label: 'Qwen 2.5 32B (64GB)' },
-                { id: 'deepseek-70b', label: 'DeepSeek R1 70B (140GB)' },
-              ].map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => onSelectModelPreset(preset.id)}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '6px',
-                    fontSize: '12px',
-                    fontWeight: '600',
-                    cursor: 'pointer',
-                    border: selectedModelPreset === preset.id ? '1px solid #10B981' : '1px solid rgba(255, 255, 255, 0.1)',
-                    backgroundColor: selectedModelPreset === preset.id ? 'rgba(16, 185, 129, 0.15)' : 'transparent',
-                    color: selectedModelPreset === preset.id ? '#10B981' : 'var(--cx-text-2)',
-                  }}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-
-            {readinessLoading ? (
-              <div style={{ fontSize: '12px', color: 'var(--cx-text-3)' }}>Verifying model requirements...</div>
-            ) : readinessResult ? (
-              <div
-                style={{
-                  padding: '10px 14px',
-                  borderRadius: '8px',
-                  backgroundColor: readinessResult.is_ready ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                  border: `1px solid ${readinessResult.is_ready ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px',
-                }}
-              >
-                {readinessResult.is_ready ? (
-                  <CheckCircle2 size={18} color="#10B981" />
-                ) : (
-                  <AlertTriangle size={18} color="#EF4444" />
-                )}
-                <div style={{ fontSize: '12px', color: readinessResult.is_ready ? '#10B981' : '#EF4444' }}>
-                  <strong>
-                    {readinessResult.is_ready ? 'READY FOR INFERENCE' : 'NOT READY FOR DEPLOYMENT'}
-                    {readinessResult.is_mock ? ' (SIMULATED MOCK)' : ''}
-                  </strong>{' '}
-                  — {readinessResult.reasons.join(', ')}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </div>
-      )}
-    </Dialog>
-  )
+  return null
 }

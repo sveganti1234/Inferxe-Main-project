@@ -2,8 +2,11 @@
 Pydantic data validation schemas for the Inferxe Inference API.
 """
 
+import base64
+import binascii
+import re
 import uuid
-from typing import Literal, Optional, List, Any, Dict
+from typing import Annotated, Literal, Optional, List, Any, Dict, Union
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
@@ -32,6 +35,11 @@ class InferenceRequest(BaseModel):
         le=2.0,
         description="Sampling temperature between 0.0 (deterministic) and 2.0 (creative)"
     )
+    client_request_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="Optional client idempotency key for safe request deduplication.",
+    )
 
     @field_validator("prompt")
     @classmethod
@@ -58,6 +66,8 @@ class InferenceResponse(BaseModel):
     latency_ms: Optional[int] = Field(default=None, ge=0, description="Provider round-trip time in milliseconds")
     cost: Optional[float] = Field(default=None, ge=0, description="Customer price for this request (INR), incl. Inferxe commission")
     currency: str = "INR"
+    reservation_id: Optional[str] = Field(default=None, description="Wallet reservation ID held for this request, if applicable")
+    wallet_transaction_id: Optional[str] = Field(default=None, description="Ledger debit transaction ID if settled immediately")
 
 
 class ErrorResponse(BaseModel):
@@ -82,6 +92,9 @@ class APIKeyCreateRequest(BaseModel):
     """Request payload to generate a new customer API key."""
     name: Optional[str] = Field(default="Default Key", max_length=100)
     environment: Optional[str] = Field(default="live", pattern="^(live|test)$")
+    # Optional: what the key may do (default: inference only) and when it stops working. Volume scopes need an expiry.
+    scopes: Optional[List[str]] = Field(default=None, min_length=1, max_length=3)
+    expires_in_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
 class APIKeyCreateResponse(BaseModel):
@@ -322,16 +335,74 @@ class PricingEstimateRequest(BaseModel):
 
 
 
+class GpuDeploymentQuoteRequest(BaseModel):
+    """Server-authoritative pricing, coupon, GST and wallet balance quote for a GPU deployment."""
+    gpu_id: str = Field(..., min_length=1, max_length=64, description="GPU id from GET /api/v1/gpu/offerings")
+    offer_id: Optional[str] = Field(default=None, max_length=160)
+    provider_id: Optional[str] = Field(default=None, max_length=64)
+    region: Optional[str] = Field(default=None, max_length=64)
+    pricing_type: Optional[Literal["on_demand", "spot"]] = None
+    duration_hours: int = Field(default=24, ge=1, le=168, description="Requested reservation duration in integer hours (1..168)")
+    coupon_code: Optional[str] = Field(default=None, max_length=40)
+
+    @field_validator("gpu_id")
+    @classmethod
+    def strip_quote_gpu_id(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("must not be blank")
+        return v.strip()
+
+
+class AppliedCouponSummary(BaseModel):
+    code: str
+    discount_type: str
+    discount_value: float
+    description: Optional[str] = None
+
+
+class GpuDeploymentQuoteResponse(BaseModel):
+    success: bool = True
+    offer_id: str
+    gpu_id: str
+    gpu_model: str
+    provider_id: str
+    provider_name: Optional[str] = None
+    region: str
+    pricing_type: str
+    hourly_rate_inr: float
+    currency: str = "INR"
+    duration_hours: int
+    base_cost_inr: float
+    discount_inr: float
+    coupon: Optional[AppliedCouponSummary] = None
+    taxable_inr: float
+    tax_rate: float = 0.18
+    tax_inr: float
+    total_inr: float
+    wallet_balance_inr: Optional[float] = None
+    available_balance_inr: Optional[float] = None
+    held_amount_inr: Optional[float] = None
+    sufficient_balance: Optional[bool] = None
+
+
 class GpuDeploymentCreateRequest(BaseModel):
     """Launch a GPU instance. Price and provider details are decided by the server, never the client."""
     name: str = Field(..., min_length=1, max_length=100)
     model_name: str = Field(..., min_length=1, max_length=255, description="Model to serve on the instance")
     gpu_id: str = Field(..., min_length=1, max_length=64, description="GPU id from GET /api/v1/gpu/offerings")
+    offer_id: Optional[str] = Field(default=None, max_length=160)
     provider_id: Optional[str] = Field(default=None, max_length=64, description="Omit to pick the cheapest enabled provider")
     region: Optional[str] = Field(default=None, max_length=64)
+    pricing_type: Optional[Literal["on_demand", "spot"]] = None
+    duration_hours: Optional[int] = Field(default=None, ge=1, le=168, description="Prepaid reservation duration in hours (1..168)")
+    coupon_code: Optional[str] = Field(default=None, max_length=40)
     ssh_key_ids: List[uuid.UUID] = Field(default_factory=list, max_length=10, description="IDs of the customer's registered SSH keys")
     idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=128,
                                            description="Retries with the same key return the same deployment")
+    source_portal: Optional[Literal["gpu", "llm"]] = Field(
+        default=None,
+        description="Optional origin portal ('llm' tags dedicated model deployments for LLM notifications).",
+    )
 
     @field_validator("name", "model_name", "gpu_id")
     @classmethod
@@ -369,6 +440,13 @@ class GpuDeploymentResponse(BaseModel):
     last_status_sync_at: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    duration_hours: Optional[int] = None
+    reserved_until: Optional[str] = None
+    wallet_reservation_id: Optional[str] = None
+    order_id: Optional[str] = None
+    coupon_code: Optional[str] = None
+    billing_mode: Optional[str] = None
+    quote_summary: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_row(cls, row: Dict[str, Any]) -> "GpuDeploymentResponse":
@@ -387,6 +465,9 @@ class GpuDeploymentResponse(BaseModel):
             ssh = GpuDeploymentSsh(host=row["ssh_host"], port=row["ssh_port"], username=user,
                                    command=f"ssh -p {row['ssh_port']} {target}")
         text = lambda k: str(row[k]) if row.get(k) is not None else None  # noqa: E731
+        raw_dur = row.get("duration_hours") if row.get("duration_hours") is not None else meta.get("duration_hours")
+        duration_hours = int(raw_dur) if raw_dur is not None else None
+        quote_meta = meta.get("quote") if isinstance(meta.get("quote"), dict) else None
         return cls(
             id=str(row["id"]), name=row["name"], model_name=row["model_name"], gpu_id=meta.get("gpu_id"),
             gpu_model=row["gpu_model"], provider_id=row.get("provider_id"),
@@ -396,7 +477,65 @@ class GpuDeploymentResponse(BaseModel):
             ssh_key_ids=[k["id"] for k in meta.get("ssh_keys", [])], error_message=row.get("error_message"),
             started_at=text("started_at"), stopped_at=text("stopped_at"),
             last_status_sync_at=text("last_status_sync_at"), created_at=text("created_at"), updated_at=text("updated_at"),
+            duration_hours=duration_hours,
+            reserved_until=text("reserved_until") or meta.get("reserved_until"),
+            wallet_reservation_id=text("wallet_reservation_id") or meta.get("wallet_reservation_id"),
+            order_id=text("order_id") or meta.get("order_id"),
+            coupon_code=row.get("coupon_code") or meta.get("coupon_code"),
+            billing_mode=row.get("billing_mode") or meta.get("billing_mode"),
+            quote_summary=quote_meta,
         )
+
+
+class GpuDeploymentEventResponse(BaseModel):
+    id: str
+    deployment_id: str
+    event_type: str
+    previous_status: Optional[str] = None
+    new_status: str
+    provider_id: Optional[str] = None
+    provider_instance_id: Optional[str] = None
+    message: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    created_at: Optional[str] = None
+
+    @classmethod
+    def from_row(cls, row: Dict[str, Any]) -> "GpuDeploymentEventResponse":
+        meta = row.get("metadata") or {}
+        if isinstance(meta, str):
+            try:
+                import json
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+        raw_created_at = row.get("created_at")
+        if hasattr(raw_created_at, "isoformat"):
+            created_at_str: Optional[str] = raw_created_at.isoformat()
+        elif raw_created_at is None or str(raw_created_at).strip() == "":
+            created_at_str = None
+        else:
+            created_at_str = str(raw_created_at)
+        return cls(
+            id=str(row["id"]),
+            deployment_id=str(row["deployment_id"]),
+            event_type=str(row["event_type"]),
+            previous_status=row.get("previous_status"),
+            new_status=str(row["new_status"]),
+            provider_id=row.get("provider_id"),
+            provider_instance_id=row.get("provider_instance_id"),
+            message=row.get("message"),
+            metadata=meta if isinstance(meta, dict) else {},
+            created_at=created_at_str,
+        )
+
+
+class GpuDeploymentEventsResponse(BaseModel):
+    success: bool = True
+    deployment_id: str
+    limit: int
+    offset: int
+    has_more: bool = False
+    events: List[GpuDeploymentEventResponse] = Field(default_factory=list)
 
 
 # ── Persistent Storage Volumes ───────────────────────────────────────────────────
@@ -599,26 +738,143 @@ class InternalChatCompletionRequest(BaseModel):
 
 
 CHAT_MAX_TOTAL_CHARS = 100_000
+CHAT_MAX_IMAGE_BYTES = 4 * 1024 * 1024
+CHAT_MAX_TOTAL_IMAGE_BYTES = 8 * 1024 * 1024
+CHAT_MAX_IMAGES = 8
+CHAT_MAX_TOTAL_IMAGE_URL_CHARS = 11_200_000
+
+
+class ChatImageURL(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    url: str = Field(..., max_length=5_600_000)
+    detail: Literal["auto", "low", "high"] = "auto"
+
+    @field_validator("url")
+    @classmethod
+    def validate_inline_image(cls, value: str) -> str:
+        match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]*={0,2})", value)
+        if not match:
+            raise ValueError("Images must be inline PNG, JPEG, or WebP data.")
+        mime, encoded = match.groups()
+        if not encoded or len(encoded) % 4:
+            raise ValueError("Image data is invalid.")
+        padding = len(encoded) - len(encoded.rstrip("="))
+        decoded_size = len(encoded) * 3 // 4 - padding
+        if decoded_size < 12:
+            raise ValueError("Image data is invalid.")
+        if decoded_size > CHAT_MAX_IMAGE_BYTES:
+            raise ValueError(f"Each image must be no larger than {CHAT_MAX_IMAGE_BYTES // (1024 * 1024)} MB.")
+        try:
+            header = base64.b64decode(encoded[:16], validate=True)
+            base64.b64decode(encoded[-4:], validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("Image data is invalid.") from exc
+        is_valid_image = (
+            mime == "png" and header.startswith(b"\x89PNG\r\n\x1a\n")
+            or mime == "jpeg" and header.startswith(b"\xff\xd8\xff")
+            or mime == "webp" and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+        )
+        if not is_valid_image:
+            raise ValueError("Image data does not match its declared format.")
+        return value
+
+
+class ChatTextContentPart(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    type: Literal["text"]
+    text: str = Field(..., max_length=CHAT_MAX_TOTAL_CHARS)
+
+
+class ChatImageContentPart(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    type: Literal["image_url"]
+    image_url: ChatImageURL
+
+
+ChatContentPart = Annotated[Union[ChatTextContentPart, ChatImageContentPart], Field(discriminator="type")]
+
+
+class ChatCompletionMessage(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: Union[str, List[ChatContentPart]] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def restrict_images_to_user_messages(self) -> "ChatCompletionMessage":
+        if isinstance(self.content, list):
+            if len(self.content) > 5:
+                raise ValueError("A message may contain at most 5 content parts.")
+            if self.role != "user":
+                raise ValueError("Only user messages may contain image content.")
+        return self
 
 
 class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request (POST /api/v1/chat/completions). Unknown OpenAI fields are ignored.
 
-    shortcut: text-only `content` strings; accept OpenAI content-part lists when vision models are offered.
+    Accept text-only content or OpenAI text/image_url parts. Image URLs are restricted to inline PNG, JPEG, or WebP data.
     """
     model: str = Field(..., min_length=1, max_length=160, description='"<provider>/<model>", "<model>" (routed) or "auto"')
-    messages: List[InternalChatMessage] = Field(..., min_length=1, max_length=50)
+    messages: List[ChatCompletionMessage] = Field(..., min_length=1, max_length=50)
     max_tokens: Optional[int] = Field(default=None, ge=1, le=4096)
     max_completion_tokens: Optional[int] = Field(default=None, ge=1, le=4096, description="Newer OpenAI name for max_tokens")
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     stream: bool = False
     route: Literal["cheapest", "fastest"] = Field(default="cheapest", description="Inferxe: how a routed model picks its provider")
+    client_request_id: Optional[str] = Field(
+        default=None,
+        max_length=128,
+        description="Optional client idempotency key for safe request deduplication.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def limit_inline_image_payload(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or not isinstance(value.get("messages"), list):
+            return value
+        image_count = 0
+        image_url_chars = 0
+        for message in value["messages"]:
+            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                continue
+            for part in message["content"]:
+                image_url = part.get("image_url") if isinstance(part, dict) and part.get("type") == "image_url" else None
+                url = image_url.get("url") if isinstance(image_url, dict) else None
+                if isinstance(url, str):
+                    image_count += 1
+                    image_url_chars += len(url)
+        if image_count > CHAT_MAX_IMAGES:
+            raise ValueError(f"messages may contain at most {CHAT_MAX_IMAGES} images in total.")
+        if image_url_chars > CHAT_MAX_TOTAL_IMAGE_URL_CHARS:
+            raise ValueError("messages contain too much image data.")
+        return value
 
     @field_validator("messages")
     @classmethod
-    def validate_size(cls, v: List[InternalChatMessage]) -> List[InternalChatMessage]:
-        if sum(len(m.content) for m in v) > CHAT_MAX_TOTAL_CHARS:
+    def validate_size(cls, v: List[ChatCompletionMessage]) -> List[ChatCompletionMessage]:
+        total_chars = 0
+        total_image_bytes = 0
+        image_count = 0
+        for message in v:
+            if isinstance(message.content, str):
+                total_chars += len(message.content)
+                continue
+            for part in message.content:
+                if isinstance(part, ChatTextContentPart):
+                    total_chars += len(part.text)
+                else:
+                    image_count += 1
+                    encoded = part.image_url.url.partition(",")[2]
+                    padding = len(encoded) - len(encoded.rstrip("="))
+                    total_image_bytes += len(encoded) * 3 // 4 - padding
+        if total_chars > CHAT_MAX_TOTAL_CHARS:
             raise ValueError(f"messages may hold at most {CHAT_MAX_TOTAL_CHARS} characters in total.")
+        if image_count > CHAT_MAX_IMAGES:
+            raise ValueError(f"messages may contain at most {CHAT_MAX_IMAGES} images in total.")
+        if total_image_bytes > CHAT_MAX_TOTAL_IMAGE_BYTES:
+            raise ValueError(f"messages may contain at most {CHAT_MAX_TOTAL_IMAGE_BYTES // (1024 * 1024)} MB of image data.")
         if not any(m.role == "user" for m in v):
             raise ValueError("At least one user message is required.")
         return v
