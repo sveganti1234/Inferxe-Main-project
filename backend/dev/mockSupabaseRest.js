@@ -426,6 +426,57 @@ export function createMockSupabaseMiddleware() {
       return res.end()
     }
 
+    if (pathname.startsWith('/storage/v1/')) {
+      const storagePath = pathname.replace('/storage/v1/', '')
+      if (storagePath === 'bucket' && req.method === 'POST') {
+        return sendResponse(res, 200, { name: 'workspace-files' })
+      }
+      if (storagePath.startsWith('object/upload/sign/') && req.method === 'POST') {
+        const objectKey = storagePath.replace(/^object\/upload\/sign\//, '')
+        const token = crypto.randomUUID()
+        return sendResponse(res, 200, {
+          url: `/object/upload/sign/${objectKey}?token=${token}`, // relative to /storage/v1: storage-js prepends that
+          token,
+        })
+      }
+      if (storagePath.startsWith('object/info/') && req.method === 'GET') {
+        // register-file reads the stored size from here; without it every signed upload ends in a 503
+        const key = storagePath.replace(/^object\/info\//, '')
+        const stored = globalThis.__inferxeMockStorage?.get(key)
+        if (!stored) return sendResponse(res, 404, { statusCode: '404', error: 'not_found', message: 'Object not found' })
+        return sendResponse(res, 200, { id: key, name: key, size: stored.length })
+      }
+      if (storagePath.startsWith('object/list/') && req.method === 'POST') {
+        return sendResponse(res, 200, [])
+      }
+      if (storagePath.startsWith('object/') && (req.method === 'POST' || req.method === 'PUT')) {
+        const chunks = []
+        for await (const chunk of req) chunks.push(chunk)
+        let content = Buffer.concat(chunks)
+        const contentType = req.headers['content-type'] || ''
+        if (contentType.startsWith('multipart/form-data')) {
+          // Signed uploads arrive as a form: keep only the file, so its size is the file's and not the form's
+          try {
+            const form = await new Response(content, { headers: { 'content-type': contentType } }).formData()
+            const file = [...form.values()].find((value) => typeof value !== 'string')
+            if (!file) throw new Error('no file part')
+            content = Buffer.from(await file.arrayBuffer())
+          } catch {
+            return sendResponse(res, 400, { statusCode: '400', error: 'invalid_request', message: 'Invalid multipart upload' })
+          }
+        }
+        // Signed and direct uploads share one key (<bucket>/<path>), which object/info looks up
+        const key = storagePath.replace(/^object\/(upload\/sign\/)?/, '')
+        if (!globalThis.__inferxeMockStorage) globalThis.__inferxeMockStorage = new Map()
+        globalThis.__inferxeMockStorage.set(key, content)
+        return sendResponse(res, 200, { Key: key, Id: key })
+      }
+      if (storagePath.startsWith('object/') && req.method === 'DELETE') {
+        return sendResponse(res, 200, [])
+      }
+      return sendResponse(res, 200, {})
+    }
+
     // Wallet, budget and notifications are served only by the real notifications service (8002):
     // a canned answer here would show every customer the same made-up balance.
     if (!pathname.startsWith('/rest/v1/')) {
@@ -1238,6 +1289,67 @@ export function createMockSupabaseMiddleware() {
         })
         return sendResponse(res, 200, isSingleObject ? (deleted[0] || null) : deleted)
       }
+    }
+
+    if (table === 'customer_workspace_files') {
+      if (!store.customer_workspace_files) store.customer_workspace_files = []
+      const eqVal = (k) => {
+        const v = searchParams.get(k)
+        return v && v.startsWith('eq.') ? v.slice(3) : null
+      }
+      const eqUserId = eqVal('user_id')
+      const eqFolder = eqVal('folder_path')
+      const eqName = eqVal('name')
+      const eqId = eqVal('id')
+      const eqIsFolder = eqVal('is_folder')
+
+      const matches = (row) => {
+        if (eqUserId && row.user_id !== eqUserId) return false
+        if (eqFolder !== null && row.folder_path !== eqFolder) return false
+        if (eqName !== null && row.name !== eqName) return false
+        if (eqId && row.id !== eqId) return false
+        if (eqIsFolder !== null && String(row.is_folder) !== String(eqIsFolder)) return false
+        return true
+      }
+
+      if (req.method === 'GET') {
+        const rows = store.customer_workspace_files.filter(matches)
+        return sendResponse(res, 200, isSingleObject ? (rows[0] || null) : rows)
+      }
+
+      if (req.method === 'POST') {
+        const body = await readJson(req)
+        const items = Array.isArray(body) ? body : [body]
+        const saved = []
+        for (const item of items) {
+          const existingIdx = store.customer_workspace_files.findIndex(
+            (r) => r.user_id === item.user_id && r.path === item.path,
+          )
+          const record = {
+            id: existingIdx >= 0 ? store.customer_workspace_files[existingIdx].id : crypto.randomUUID(),
+            created_at: existingIdx >= 0 ? store.customer_workspace_files[existingIdx].created_at : new Date().toISOString(),
+            ...item,
+          }
+          if (existingIdx >= 0) store.customer_workspace_files[existingIdx] = record
+          else store.customer_workspace_files.push(record)
+          saved.push(record)
+        }
+        return sendResponse(res, 201, isSingleObject ? saved[0] : saved)
+      }
+
+      if (req.method === 'DELETE') {
+        const deleted = store.customer_workspace_files.filter(matches)
+        store.customer_workspace_files = store.customer_workspace_files.filter((r) => !matches(r))
+        return sendResponse(res, 200, isSingleObject ? (deleted[0] || null) : deleted)
+      }
+    }
+
+    if (table === 'rpc/customer_storage_used_bytes') {
+      const body = await readJson(req).catch(() => ({}))
+      const uid = body?.p_user_id || body?.user_id
+      const files = (store.customer_workspace_files || []).filter((f) => !f.is_folder && (!uid || f.user_id === uid))
+      const total = files.reduce((sum, f) => sum + (Number(f.size_bytes) || 0), 0)
+      return sendResponse(res, 200, total)
     }
 
     // Default fallback for any other table
