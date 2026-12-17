@@ -30,6 +30,8 @@ import { updateAdminGpuPrice, createAdminGpuListing } from '../../lib/adminNotif
 import { NotebooksSection, ReviewsSection, RewardsSection, UsageDetail } from './ExtraSections'
 import { SovereignNodesMap } from '../../components/dashboard/SovereignNodesMap'
 import { InteractivePriceHistoryChart, type PriceHistoryRange, type GpuModel } from '../../components/dashboard/InteractivePriceHistoryChart'
+import ProviderOverviewSection from '../../components/dashboard/ProviderOverviewSection'
+import ProviderOnboardingForm from '../../components/dashboard/ProviderOnboardingForm'
 
 type Listing = {
   id: string
@@ -273,8 +275,8 @@ const pageInfo: Record<string, { title: string; description: string; group: 'cus
   reviews: { title: 'Reviews & Notes', description: 'Rate completed orders and keep private notes about GPUs and providers.', group: 'customer' },
   rewards: { title: 'Rewards & Discounts', description: 'Referral discounts, coupon codes and creator trial codes.', group: 'customer' },
   faq: { title: 'FAQ & Support Hub', description: 'Frequently asked questions, architecture guidelines, and support.', group: 'customer' },
-  provider: { title: 'Provider Overview', description: 'Manage sample GPU listings, capacity and provider activity.', group: 'admin' },
-  'provider/onboarding': { title: 'Provider Onboarding', description: 'Create a local demo provider profile and review integration requirements.', group: 'admin' },
+  provider: { title: 'Provider Overview', description: 'Review datacenter provider applications, onboarding status, and operational supply.', group: 'admin' },
+  'provider/onboarding': { title: 'Provider Onboarding', description: 'Create, edit, and submit datacenter provider profiles persisted in Supabase.', group: 'admin' },
   'provider/listings': { title: 'GPU Listings', description: 'Add, edit, pause or remove GPU listings in demo mode.', group: 'admin' },
   'provider/capacity': { title: 'Capacity & Health', description: 'Review sample capacity, availability and maintenance status.', group: 'admin' },
   'provider/workloads': { title: 'Workloads', description: 'Review example workloads allocated to your listed GPUs.', group: 'admin' },
@@ -289,8 +291,20 @@ export default function MarketplaceWorkspace() {
   const navigate = useNavigate()
   const rawRoute = location.pathname.replace('/dashboard/', '').replace(/^\/+|\/+$/g, '') || 'customer'
   const route = rawRoute === 'overview' ? 'customer' : rawRoute
+  const onboardingProviderId = useMemo(
+    () => new URLSearchParams(location.search).get('id'),
+    [location.search],
+  )
+  const onboardingBackHandlerRef = useRef<(() => void) | null>(null)
   const isRecognized = !!pageInfo[route]
-  const info = pageInfo[route] || { title: 'Page Not Found', description: 'The requested dashboard page does not exist.', group: 'customer' }
+  const info =
+    route === 'provider/onboarding' && onboardingProviderId
+      ? {
+          title: 'Edit Datacenter Provider',
+          description: 'Update provider information and infrastructure capabilities.',
+          group: 'admin' as const,
+        }
+      : (pageInfo[route] || { title: 'Page Not Found', description: 'The requested dashboard page does not exist.', group: 'customer' as const })
   const isProvider = route.startsWith('provider')
 
   useEffect(() => {
@@ -301,7 +315,8 @@ export default function MarketplaceWorkspace() {
 
   // User session & Cognito-scoped storage keys (declared before any state initializer uses them)
   const session = getSession()
-  const sessionUser = session?.user as ({ fullName: string; email: string; organization?: string }) | undefined
+  const sessionUser = session?.user as ({ fullName: string; email: string; organization?: string; role?: string }) | undefined
+  const isSuperAdmin = sessionUser?.role === 'superadmin'
   const cognitoSub = session?.user?.id || ''
   const transactionsStorageKey = cognitoSub ? `inferxe_demo_transactions_v2_${cognitoSub}` : STORE.transactions
 
@@ -675,8 +690,6 @@ type ToastNotice = {
   const [isSavingListing, setIsSavingListing] = useState(false)
   const editIdempotencyKeyRef = useRef<string>('')
   const createIdempotencyKeyRef = useRef<string>('')
-  const [providerForm, setProviderForm] = useState({ company: 'Yotta Sovereign Infrastructure Ltd', contact: 'Anil Mehta', email: 'anil.mehta@yotta.com', regions: 'Mumbai NM1, Noida D1', apiType: 'REST + Daemon' })
-  const [providerSaved, setProviderSaved] = useState(false)
   const [showPayoutModal, setShowPayoutModal] = useState(false)
   const [payoutHistory, setPayoutHistory] = useState<PayoutRecord[]>(() =>
     readStore(STORE.payouts, initialPayouts)
@@ -1455,6 +1468,17 @@ type ToastNotice = {
       breadcrumb={route === 'customer' ? undefined : breadcrumb}
       backButtonTo={isProvider ? '/dashboard/provider' : '/dashboard/customer'}
       backButtonLabel="Back to overview"
+      onBackClick={
+        route === 'provider/onboarding'
+          ? () => {
+              if (onboardingBackHandlerRef.current) {
+                onboardingBackHandlerRef.current()
+              } else {
+                navigate('/dashboard/provider')
+              }
+            }
+          : undefined
+      }
     >
       <div className="mw-page">
         {/* Action Toast Feedback - Viewport-fixed Portal */}
@@ -2529,188 +2553,26 @@ type ToastNotice = {
             10. PROVIDER OVERVIEW (route === 'provider')
             ─────────────────────────────────────────────────────────── */}
         {route === 'provider' && (
-          <>
-            <div className="mw-toolbar">
-              <div>
-                <h2>GPU Provider Workspace</h2>
-                <p>Manage hardware supply, monitor workload allocations, and review earnings across Indian clusters.</p>
-              </div>
-              <Link
-                className="dash-btn-primary mw-primary"
-                to="/dashboard/provider/onboarding"
-                style={{ padding: '10px 18px', fontSize: '0.86rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}
-              >
-                <Plus size={16} />
-                <span>Onboard Datacenter</span>
-              </Link>
-            </div>
-
-            <div className="mw-stat-grid">
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Listed Nodes</span><span className="mw-icon-box"><Cpu /></span></div>
-                <strong>{listings.length}</strong>
-                <small>{listings.reduce((sum, l) => sum + l.quantity, 0)} total GPUs</small>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Available GPUs</span><span className="mw-icon-box"><Server /></span></div>
-                <strong>{listings.filter((l) => l.status === 'Available').reduce((sum, l) => sum + l.quantity, 0)}</strong>
-                <small style={{ color: 'var(--brand-hi)' }}>Live for placement</small>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Monthly Gross (Est.)</span><span className="mw-icon-box"><CircleDollarSign /></span></div>
-                <strong>{money(listings.filter((l) => l.status === 'Available').reduce((sum, l) => sum + l.quantity * l.price * 8 * 30, 0))}</strong>
-                <small>8h/day utilization assumption</small>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Integration State</span><span className="mw-icon-box"><ShieldCheck /></span></div>
-                <strong>Demo Mode</strong>
-                <small>Adapter contract verified</small>
-              </div>
-            </div>
-
-            <div className="mw-two-col">
-              <div className="mw-panel">
-                <div className="mw-panel-head">
-                  <h3>GPU Inventory Summary</h3>
-                  <Link className="mw-link-btn" to="/dashboard/provider/listings">
-                    Manage listings →
-                  </Link>
-                </div>
-                {listings.slice(0, 3).map((l) => (
-                  <div className="mw-list-row" key={l.id}>
-                    <span className="mw-icon-box"><Cpu size={18} /></span>
-                    <div className="mw-list-main">
-                      <strong>{l.name}</strong>
-                      <small>{l.vram} · {l.region} ({l.quantity} units)</small>
-                    </div>
-                    <div className="mw-list-end">
-                      <strong>{money(l.price)}/hr</strong>
-                      <StatusBadge>{l.status}</StatusBadge>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="mw-panel">
-                <div className="mw-panel-head">
-                  <h3>Provider Operations</h3>
-                </div>
-                <div className="mw-shortcuts">
-                  <Link to="/dashboard/provider/listings" className="mw-shortcut">
-                    <span className="mw-icon-box"><Cpu /></span>
-                    <span><strong>GPU Inventory & Listings</strong><small>Add, edit and price hardware capacity</small></span>
-                    <span className="mw-arrow">→</span>
-                  </Link>
-                  <Link to="/dashboard/provider/capacity" className="mw-shortcut">
-                    <span className="mw-icon-box"><Activity /></span>
-                    <span><strong>Capacity & Maintenance</strong><small>Manage offline windows and health</small></span>
-                    <span className="mw-arrow">→</span>
-                  </Link>
-                  <Link to="/dashboard/provider/workloads" className="mw-shortcut">
-                    <span className="mw-icon-box"><Wrench /></span>
-                    <span><strong>Assigned Workloads</strong><small>Inspect tenant requests and streams</small></span>
-                    <span className="mw-arrow">→</span>
-                  </Link>
-                  <Link to="/dashboard/provider/earnings" className="mw-shortcut">
-                    <span className="mw-icon-box"><Wallet /></span>
-                    <span><strong>Earnings & Payouts</strong><small>Review revenue and request payouts</small></span>
-                    <span className="mw-arrow">→</span>
-                  </Link>
-                </div>
-              </div>
-            </div>
-          </>
+          <ProviderOverviewSection
+            listings={listings}
+            money={money}
+            flash={flash}
+            isSuperAdmin={isSuperAdmin}
+          />
         )}
 
         {/* ───────────────────────────────────────────────────────────
             11. PROVIDER ONBOARDING (route === 'provider/onboarding')
             ─────────────────────────────────────────────────────────── */}
         {route === 'provider/onboarding' && (
-          <div className="mw-panel mw-form-panel">
-            <div className="mw-panel-head">
-              <h3>Datacenter Provider Profile</h3>
-              <StatusBadge>{providerSaved ? 'Draft saved' : 'Not submitted'}</StatusBadge>
-            </div>
-            {providerSaved ? (
-              <div className="mw-success">
-                <Check size={24} />
-                <div>
-                  <strong>Provider profile saved in browser state</strong>
-                  <p>Your demo profile has been saved. Real hardware onboarding requires backend validation and SLA compliance verification.</p>
-                </div>
-                <button className="mw-secondary" onClick={() => setProviderSaved(false)}>
-                  Edit Profile
-                </button>
-              </div>
-            ) : (
-              <form
-                className="mw-form"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  setProviderSaved(true)
-                  flash('Provider profile saved locally.')
-                }}
-              >
-                <label>
-                  Company / Organization Name
-                  <input
-                    required
-                    value={providerForm.company}
-                    onChange={(e) => setProviderForm({ ...providerForm, company: e.target.value })}
-                    placeholder="e.g. Yotta Sovereign Infrastructure Ltd"
-                  />
-                </label>
-                <label>
-                  Primary Infrastructure Contact
-                  <input
-                    required
-                    value={providerForm.contact}
-                    onChange={(e) => setProviderForm({ ...providerForm, contact: e.target.value })}
-                    placeholder="Full Name"
-                  />
-                </label>
-                <label>
-                  Business Email
-                  <input
-                    required
-                    type="email"
-                    value={providerForm.email}
-                    onChange={(e) => setProviderForm({ ...providerForm, email: e.target.value })}
-                    placeholder="infra@datacenter.in"
-                  />
-                </label>
-                <label>
-                  Operating Regions
-                  <input
-                    value={providerForm.regions}
-                    onChange={(e) => setProviderForm({ ...providerForm, regions: e.target.value })}
-                    placeholder="Navi Mumbai, Delhi NCR"
-                  />
-                </label>
-                <label>
-                  Integration Mechanism
-                  <select
-                    value={providerForm.apiType}
-                    onChange={(e) => setProviderForm({ ...providerForm, apiType: e.target.value })}
-                  >
-                    <option>REST API Adapter</option>
-                    <option>vLLM Native Agent</option>
-                    <option>Kubernetes DaemonSet</option>
-                    <option>Manual Reservation</option>
-                  </select>
-                </label>
-                <div className="mw-info-box">
-                  <ShieldCheck size={18} />
-                  <span>
-                    No real secrets are exchanged in this demo. Production onboarding uses mTLS certificate authentication and hardware enclave verification.
-                  </span>
-                </div>
-                <button className="mw-primary" type="submit">
-                  Save Provider Profile
-                </button>
-              </form>
-            )}
-          </div>
+          <ProviderOnboardingForm
+            providerId={onboardingProviderId}
+            isSuperAdmin={isSuperAdmin}
+            flash={flash}
+            onRegisterBackHandler={(handler) => {
+              onboardingBackHandlerRef.current = handler
+            }}
+          />
         )}
 
         {/* ───────────────────────────────────────────────────────────

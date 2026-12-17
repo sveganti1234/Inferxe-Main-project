@@ -10,6 +10,7 @@ import { getSupabaseAdminClient, isLocalMockSupabaseEnabled } from '../lib/supab
 import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
+import { handleAdminProvidersApi } from './adminProvidersApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
 
 const WORKSPACE_SELECTS = {
@@ -617,7 +618,7 @@ async function getWorkspace(context, { req = null, useInjectedSupabase = false }
   }
 }
 
-async function verifyAdminRequest(req, requiredPermission) {
+async function verifyAdminRequest(req, requiredPermission, options = {}) {
   const token = extractAdminTokenFromRequest(req)
   if (!token) {
     const error = new Error('Administrator token is required.')
@@ -635,8 +636,9 @@ async function verifyAdminRequest(req, requiredPermission) {
   let verification
   try {
     verification = await verifyAdminSession(token, secret, {
-      allowedRoles: ['admin', 'superadmin'],
+      allowedRoles: options.allowedRoles || ['admin', 'superadmin'],
       requiredPermission,
+      supabaseClient: options.supabaseClient,
       ipAddress: req.inferxeClientIp || req.socket?.remoteAddress || 'unknown',
       userAgent: req.headers['user-agent'] || '',
       path: req.url || '',
@@ -2115,12 +2117,25 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
   }
 }
 
-async function handleAdminApi(req, res, path) {
+async function handleAdminApi(req, res, path, deps = {}) {
+  const isProviderRoute = path === '/api/admin/providers' || path.startsWith('/api/admin/providers/')
   let admin
   try {
-    const isManageRoute = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE'
-    const requiredPermission = isManageRoute ? 'users:manage' : 'users:view'
-    admin = await verifyAdminRequest(req, requiredPermission)
+    if (isProviderRoute) {
+      const isRead = (req.method || 'GET').toUpperCase() === 'GET'
+      admin = deps.admin || (await verifyAdminRequest(
+        req,
+        isRead ? 'infra:nodes:view' : undefined,
+        {
+          allowedRoles: isRead ? ['admin', 'superadmin'] : ['superadmin'],
+          supabaseClient: deps.supabase,
+        },
+      ))
+    } else {
+      const isManageRoute = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE'
+      const requiredPermission = isManageRoute ? 'users:manage' : 'users:view'
+      admin = deps.admin || (await verifyAdminRequest(req, requiredPermission, { supabaseClient: deps.supabase }))
+    }
   } catch (error) {
     return sendJson(res, error.statusCode || 401, {
       ok: false,
@@ -2130,7 +2145,10 @@ async function handleAdminApi(req, res, path) {
   }
 
   try {
-    const supabase = getSupabaseAdminClient()
+    const supabase = deps.supabase || getSupabaseAdminClient()
+    if (isProviderRoute) {
+      return await handleAdminProvidersApi(req, res, path, { supabase, admin })
+    }
     if (path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
       return await handleAdminCustomerApi(req, res, path, { supabase, admin })
     }
@@ -2583,8 +2601,14 @@ export function createSupabaseApiMiddleware(deps = {}) {
   return async function supabaseApiMiddleware(req, res, next) {
     const path = (req.url || '/').split('?')[0]
     if (path.startsWith('/api/customer/')) return handleCustomerApi(req, res, path, deps)
-    if (path.startsWith('/api/admin/data/') || path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
-      return handleAdminApi(req, res, path)
+    if (
+      path.startsWith('/api/admin/data/') ||
+      path === '/api/admin/customers' ||
+      path.startsWith('/api/admin/customers/') ||
+      path === '/api/admin/providers' ||
+      path.startsWith('/api/admin/providers/')
+    ) {
+      return handleAdminApi(req, res, path, deps)
     }
     return next()
   }
