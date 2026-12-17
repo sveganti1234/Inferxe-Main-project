@@ -1,0 +1,37 @@
+diff --git a/frontend/src/features/customer/data/marketplace.ts b/frontend/src/features/customer/data/marketplace.ts
+index fa3014e..5e105bf 100644
+--- a/frontend/src/features/customer/data/marketplace.ts
++++ b/frontend/src/features/customer/data/marketplace.ts
+@@ -855,3 +855,16 @@ export function getOrderCounts(orders: OrderView[]): {
+ 
+ /* GPU checkout is the Deployments page: the deployment service quotes, holds and settles; there is no separate order checkout. */
+ 
++
++/** Coupon codes the Rewards page offers. Display only: the deployment service and the database decide the discount. */
++export interface CheckoutCoupon {
++  code: string
++  percent?: number
++  flat?: number
++}
++
++export const VALID_COUPONS: Record<string, CheckoutCoupon> = {
++  INFERXE10: { code: 'INFERXE10', percent: 10 },
++  FRIEND15: { code: 'FRIEND15', percent: 15 },
++  LAUNCH50: { code: 'LAUNCH50', flat: 500 },
++}
+diff --git a/frontend/src/tests/customer/rewardsRestoration.test.tsx b/frontend/src/tests/customer/rewardsRestoration.test.tsx
+index 41734aa..8c6f2ee 100644
+--- a/frontend/src/tests/customer/rewardsRestoration.test.tsx
++++ b/frontend/src/tests/customer/rewardsRestoration.test.tsx
+@@ -308,7 +308,9 @@ describe('Customer Rewards & Discounts Restoration (image19.png)', () => {
+     await flush()
+ 
+     const checkoutText = container.textContent ?? ''
+-    expect(checkoutText).toContain('Payment & Checkout')
+-    expect(checkoutText).toContain('Coupon INFERXE10 applied (10% off)')
++    // Checkout now forwards to Deployments, which prices the coupon server-side; the coupon must carry over.
++    expect(checkoutText).toContain('GPU checkout has moved to Deployments')
++    const forward = Array.from(container.querySelectorAll('a')).find((a) => a.getAttribute('href')?.startsWith('/dashboard/app/deployments'))
++    expect(forward?.getAttribute('href')).toBe('/dashboard/app/deployments?action=new&coupon=INFERXE10')
+   })
+ })

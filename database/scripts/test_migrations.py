@@ -581,6 +581,10 @@ def migrate_tool(srv, r):
          (rc, err), (0, ""))
     r.ok("021 deployment events marker succeeds after dependency",
          one(dep_cur, migrate.PENDING["021_deployment_events.sql"][0]), True)
+    if one(dep_cur, "select exists (select 1 from pg_roles where rolname = 'service_role')"):
+        r.ok("021: service_role may only SELECT and INSERT deployment events (append-only history)",
+             [one(dep_cur, f"select has_table_privilege('service_role', 'public.deployment_events', '{p}')")
+              for p in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")], [True, True, False, False, False])
     dep_conn.close()
     for m in APPLIED:
         if m == "SEED":
@@ -655,6 +659,12 @@ def migrate_tool(srv, r):
     cur.execute("insert into wallets (user_id, balance, updated_at) values ('mig-022', 12.5, now()::text)")
     r.ok("after 022: NaN refused (23514), 12.5 accepted", (nan_state, one(cur, "select balance::text from wallets where user_id='mig-022'")),
          ("23514", "12.50"))
+    cur.execute("rollback")
+    # dev gained idx_gpu_providers_reviewed_by_fk / archived_by_fk outside 022; the marker must still read applied
+    cur.execute("begin")
+    cur.execute("create index idx_wallets_currency_fk on wallets (currency)")
+    r.ok("022 marker still reads applied with an extra unrelated idx_*_fk index",
+         one(cur, migrate.PENDING["022_fk_indexes_and_numeric_nan_guards.sql"][0]), True)
     cur.execute("rollback")
     rc, out = run("apply", "022_fk_indexes_and_numeric_nan_guards.sql", "--confirm", "022_fk_indexes_and_numeric_nan_guards.sql")
     r.ok("apply 022 again: already applied, nothing done", (rc, "already applied" in out), (0, True))

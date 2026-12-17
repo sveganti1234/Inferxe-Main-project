@@ -85,7 +85,17 @@ PENDING = {
     "022_fk_indexes_and_numeric_nan_guards.sql": (
         r"select (select count(*) from pg_constraint where connamespace = 'public'::regnamespace "
         r"and conname like '%\_not\_nan') = 19 and (select count(*) from pg_class where relkind = 'i' "
-        r"and relnamespace = 'public'::regnamespace and relname like 'idx\_%\_fk') = 23",
+        # 022's own 23 index names: later idx_*_fk indexes (e.g. gpu_providers review columns) must not hide it
+        r"and relnamespace = 'public'::regnamespace and relname = any (array["
+        r"'idx_api_keys_organization_id_fk', 'idx_audit_logs_organization_id_fk', 'idx_deployments_listing_id_fk', "
+        r"'idx_deployments_organization_id_fk', 'idx_gpu_listings_provider_id_fk', 'idx_inference_requests_api_key_id_fk', "
+        r"'idx_inference_requests_deployment_id_fk', 'idx_inference_requests_organization_id_fk', "
+        r"'idx_notebook_sessions_deployment_id_fk', 'idx_order_reviews_user_id_fk', 'idx_orders_deployment_id_fk', "
+        r"'idx_orders_organization_id_fk', 'idx_routing_decisions_api_key_id_fk', 'idx_routing_decisions_organization_id_fk', "
+        r"'idx_saved_gpu_listings_listing_id_fk', 'idx_usage_records_deployment_id_fk', 'idx_usage_records_order_id_fk', "
+        r"'idx_usage_records_organization_id_fk', 'idx_user_access_policies_organization_id_fk', "
+        r"'idx_wallet_accounts_organization_id_fk', 'idx_wallet_transactions_order_id_fk', "
+        r"'idx_wallet_transactions_parent_transaction_id_fk', 'idx_wallet_transactions_wallet_id_fk'])) = 23",
         ["008_routing_decisions.sql", "018_payment_orders.sql", "020_llm_model_endpoints.sql"], "Anjana"),
     # Added 2026-12-11. All three parts (columns, unique index, wallet foreign key) must exist.
     "023_inference_billing_detail_and_wallet_integrity.sql": (
