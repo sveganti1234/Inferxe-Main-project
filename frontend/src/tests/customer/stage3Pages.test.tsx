@@ -131,17 +131,15 @@ function populatedWorkspace(): CustomerWorkspace {
 
 /* ───────────────────────── Overview ───────────────────────── */
 describe('Overview', () => {
-  it('shows the real wallet, month spend and alerts', async () => {
+  it('shows the real wallet and month spend without overview tables', async () => {
     await render('/dashboard/app')
     expect(byText('.cx-card', /Wallet balance/)?.textContent).toContain('₹1,250.50')
     // only a credit is recorded, so this month's spend is a real ₹0.00
     expect(byText('.cx-card', /Spend this month/)?.querySelector('.cx-stat__value')?.textContent).toBe('₹0.00')
-    expect(byText('.cx-card', /Alerts/)?.textContent).toContain('Wallet recharged')
-  })
-
-  it('shows the free trial as unavailable (no trial backend) and no topbar trial chip', async () => {
-    await render('/dashboard/app')
-    expect(byText('.cx-card', /Free trial/)?.textContent).toContain('Not available')
+    expect(text()).not.toContain('Your GPUs & models')
+    expect(text()).not.toContain('Recent orders')
+    expect(byText('.cx-card', /^Alerts/)).toBeUndefined()
+    expect([...document.querySelectorAll('.cx-stat__label')].some((el) => el.textContent === 'Free trial')).toBe(false)
     expect(text()).not.toMatch(/Trial Expired|Start 1-Hr Trial|Top up to continue/)
   })
 
