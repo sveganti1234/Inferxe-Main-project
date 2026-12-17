@@ -50,6 +50,10 @@ export function resolveLegacyCustomerTarget(pathname: string, search: string): s
  */
 const LEGACY_WORKSPACE_PAGES: Record<string, string> = {
   gpus: 'gpus',
+  'dedicated-gpu': 'gpus',
+  'serverless-gpu': 'gpus/serverless',
+  'serverless-gpus': 'gpus/serverless',
+  serverless: 'gpus/serverless',
   deployments: 'deployments',
   wishlist: 'wishlist',
   orders: 'orders',

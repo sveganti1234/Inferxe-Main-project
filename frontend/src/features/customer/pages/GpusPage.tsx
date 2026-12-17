@@ -57,7 +57,7 @@ type SavedFilter = 'all' | 'saved'
 
 export default function GpusPage() {
   const section = getSection('gpus')
-  usePageMeta(section.label, section.description)
+  usePageMeta('Dedicated GPU · GPU Marketplace', section.description)
   const navigate = useNavigate()
   const { state, workspace, refresh } = useCustomerWorkspace()
   const offeringsRes = useAsyncResource(fetchGpuOfferings, { cacheKey: 'gpu-offerings' })
@@ -234,7 +234,7 @@ export default function GpusPage() {
 
   const header = (
     <PageHeader
-      title="GPU marketplace"
+      title="Dedicated GPU"
       description="Compare sovereign hardware listings across Indian Tier-IV datacenters and reserve compute."
       actions={
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>

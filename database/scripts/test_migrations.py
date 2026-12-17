@@ -91,7 +91,8 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             # 036: found by the live HTTP validation (failed refund records were refused by 033's trigger).
             "036_refund_link_counts_only_effective_credits.sql",
             # 037: Phase 2 Stage 1 LLM reservation source & persistent sub-paisa carry.
-            "037_llm_reservation_source_and_subpaisa_carry.sql", "038_saved_llm_models.sql"]
+            "037_llm_reservation_source_and_subpaisa_carry.sql", "038_saved_llm_models.sql",
+            "041_serverless_endpoints_and_jobs.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -296,10 +297,10 @@ def recovery(srv, r):
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("53 public tables (32 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+    r.ok("56 public tables (32 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
          " llm_model_endpoints, deployment_events, wallet_subpaisa_balances, wallet_subpaisa_entries"
-         " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables)",
-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 53)
+         " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables + 3 serverless tables)",
+         one(cur, "select count(*) from pg_tables where schemaname='public'"), 56)
     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "

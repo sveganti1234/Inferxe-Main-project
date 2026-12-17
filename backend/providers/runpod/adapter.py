@@ -17,7 +17,8 @@ Key behaviors:
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import httpx
 
@@ -25,6 +26,11 @@ from ..base import ProviderCapacityUnavailableError, ProviderError, ProviderInst
 from ..http_client import ProviderAuthConfig, ProviderHttpClient
 from ..normalization import canonical_gpu_id, normalize_gpu_offering
 from ..rest_adapter import RestGpuProvider
+from ..serverless import (
+    ServerlessEndpointCreateRequest,
+    ServerlessEndpointUpdateRequest,
+    ServerlessProfile,
+)
 from ..types import (
     GpuOffering,
     InstanceHandle,
@@ -34,6 +40,7 @@ from ..types import (
     ProvisionRequest,
 )
 from .config import RunPodConfig, load_runpod_config
+from .serverless import RunPodServerlessClient
 
 _QUERY_VIEWER = "query InferxeViewer { myself { id } }"
 
@@ -183,10 +190,27 @@ class RunPodGpuProvider(RestGpuProvider):
     supports_memory_telemetry = True
     requires_credentials_for_catalog = True
 
+    # Serverless GPU capability declarations (RunPod REST API v2)
+    supports_serverless_profiles = True
+    supports_serverless_endpoints = True
+    supports_serverless_create_endpoint = True
+    supports_serverless_update_endpoint = True
+    supports_serverless_delete_endpoint = True
+    supports_serverless_pause_resume_endpoint = True
+    supports_serverless_test_endpoint = True
+    supports_serverless_submit_job = True
+    supports_serverless_job_status = True
+    supports_serverless_cancel_job = True
+    # RunPod exposes transient per-worker SSE streams rather than per-job historical log queries
+    supports_serverless_logs = False
+    supports_serverless_usage = True
+
     def __init__(
         self,
         config: Optional[RunPodConfig] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        serverless_transport: Optional[httpx.AsyncBaseTransport] = None,
+        execution_transport: Optional[httpx.AsyncBaseTransport] = None,
     ):
         self.config = config or load_runpod_config()
         client = ProviderHttpClient(
@@ -198,6 +222,32 @@ class RunPodGpuProvider(RestGpuProvider):
             transport=transport,
         )
         super().__init__(client=client)
+        self._serverless_control_http = ProviderHttpClient(
+            provider_id=self.provider_id,
+            base_url=self.config.serverless_api_url,
+            auth=ProviderAuthConfig(auth_type="bearer", token=self.config.api_key),
+            connect_timeout=self.config.connect_timeout_seconds,
+            read_timeout=self.config.read_timeout_seconds,
+            transport=serverless_transport,
+        )
+        self._serverless_execution_http = ProviderHttpClient(
+            provider_id=self.provider_id,
+            base_url=self.config.serverless_execution_url,
+            auth=ProviderAuthConfig(auth_type="bearer", token=self.config.api_key),
+            connect_timeout=self.config.connect_timeout_seconds,
+            read_timeout=self.config.read_timeout_seconds,
+            transport=execution_transport,
+        )
+        self.serverless = RunPodServerlessClient(
+            provider_id=self.provider_id,
+            display_name=self.display_name,
+            control_http=self._serverless_control_http,
+            execution_http=self._serverless_execution_http,
+            execution_base_url=self.config.serverless_execution_url,
+        )
+        self.serverless_regions: List[str] = []
+        self._serverless_profiles_cache: Optional[List[ServerlessProfile]] = None
+        self._serverless_profiles_cached_at: float = 0.0
 
     @property
     def provider_id(self) -> str:
@@ -500,3 +550,113 @@ class RunPodGpuProvider(RestGpuProvider):
             is_mutation=True,
         )
         return True
+
+    # ── Serverless GPU (REST API v2) ─────────────────────────────────────────────────────────
+
+    def invalidate_offerings_cache(self) -> None:
+        super().invalidate_offerings_cache()
+        self._serverless_profiles_cache = None
+        self._serverless_profiles_cached_at = 0.0
+
+    async def list_serverless_profiles(self) -> List[ServerlessProfile]:
+        now = time.monotonic()
+        if (
+            self._serverless_profiles_cache is not None
+            and (now - self._serverless_profiles_cached_at) < self.offerings_cache_ttl_seconds
+        ):
+            return list(self._serverless_profiles_cache)
+        profiles, regions = await self.serverless.list_profiles(capabilities=self.capabilities())
+        self.serverless_regions = list(regions)
+        self._serverless_profiles_cache = list(profiles)
+        self._serverless_profiles_cached_at = now
+        return profiles
+
+    async def create_serverless_endpoint_remote(
+        self,
+        request: ServerlessEndpointCreateRequest,
+        *,
+        external_name: str,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return await self.serverless.create_endpoint(
+            request,
+            external_name=external_name,
+            idempotency_key=idempotency_key,
+        )
+
+    async def get_serverless_endpoint_remote(
+        self,
+        provider_endpoint_id: str,
+        *,
+        include_health: bool = True,
+    ) -> Dict[str, Any]:
+        return await self.serverless.get_endpoint(provider_endpoint_id, include_health=include_health)
+
+    async def list_serverless_endpoints_remote(self) -> List[Dict[str, Any]]:
+        return await self.serverless.list_endpoints()
+
+    async def update_serverless_endpoint_remote(
+        self,
+        provider_endpoint_id: str,
+        request: ServerlessEndpointUpdateRequest,
+    ) -> Dict[str, Any]:
+        return await self.serverless.update_endpoint(provider_endpoint_id, request)
+
+    async def set_serverless_worker_bounds_remote(
+        self,
+        provider_endpoint_id: str,
+        *,
+        min_workers: int,
+        max_workers: int,
+    ) -> Dict[str, Any]:
+        return await self.serverless.set_worker_bounds(
+            provider_endpoint_id,
+            min_workers=min_workers,
+            max_workers=max_workers,
+        )
+
+    async def delete_serverless_endpoint_remote(self, provider_endpoint_id: str) -> bool:
+        return await self.serverless.delete_endpoint(provider_endpoint_id)
+
+    async def test_serverless_endpoint_remote(self, provider_endpoint_id: str) -> Dict[str, Any]:
+        return await self.serverless.test_endpoint(provider_endpoint_id)
+
+    async def submit_serverless_job_remote(
+        self,
+        provider_endpoint_id: str,
+        payload: Dict[str, Any],
+        *,
+        sync: bool = False,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return await self.serverless.submit_job(
+            provider_endpoint_id,
+            payload,
+            sync=sync,
+            idempotency_key=idempotency_key,
+        )
+
+    async def get_serverless_job_status_remote(
+        self,
+        provider_endpoint_id: str,
+        provider_job_id: str,
+    ) -> Dict[str, Any]:
+        return await self.serverless.get_job_status(provider_endpoint_id, provider_job_id)
+
+    async def cancel_serverless_job_remote(
+        self,
+        provider_endpoint_id: str,
+        provider_job_id: str,
+    ) -> Dict[str, Any]:
+        return await self.serverless.cancel_job(provider_endpoint_id, provider_job_id)
+
+    async def get_serverless_billing_remote(
+        self,
+        *,
+        owned_endpoints: Mapping[str, Tuple[str, str]],
+        last_n: int = 30,
+    ) -> Dict[str, Any]:
+        return await self.serverless.get_billing_report(
+            owned_endpoints=owned_endpoints,
+            last_n=last_n,
+        )

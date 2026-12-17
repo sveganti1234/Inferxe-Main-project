@@ -23,6 +23,7 @@ const BillingPage = lazy(() => import('./pages/BillingPage'))
 const UsagePage = lazy(() => import('./pages/UsagePage'))
 const DeveloperPage = lazy(() => import('./pages/DeveloperPage'))
 const GpusPage = lazy(() => import('./pages/GpusPage'))
+const ServerlessGpusPage = lazy(() => import('./pages/ServerlessGpusPage'))
 const PlaygroundPage = lazy(() => import('./pages/PlaygroundPage'))
 const DeploymentsPage = lazy(() => import('./pages/DeploymentsPage'))
 const WishlistPage = lazy(() => import('./pages/WishlistPage'))
@@ -44,6 +45,11 @@ const IMPLEMENTED: Partial<Record<SectionId, () => ReactElement>> = {
   usage: () => <UsagePage />,
   developer: () => <DeveloperPage />,
   gpus: () => <GpusPage />,
+  'serverless-gpus': () => <ServerlessGpusPage activeTab="overview" />,
+  'serverless-endpoints': () => <ServerlessGpusPage activeTab="endpoints" />,
+  'serverless-profiles': () => <ServerlessGpusPage activeTab="profiles" />,
+  'serverless-jobs': () => <ServerlessGpusPage activeTab="jobs" />,
+  'serverless-usage': () => <ServerlessGpusPage activeTab="usage" />,
   playground: () => <PlaygroundPage />,
   deployments: () => <DeploymentsPage />,
   wishlist: () => <WishlistPage />,
@@ -83,6 +89,10 @@ export default function CustomerApp() {
             const Page = IMPLEMENTED[section.id]
             return <Route key={section.id} path={section.path} element={Page ? <Page /> : <SectionPreview id={section.id} />} />
           })}
+          <Route path="gpus/dedicated" element={<Navigate to={`${CONSOLE_BASE}/gpus`} replace />} />
+          <Route path="dedicated-gpu" element={<Navigate to={`${CONSOLE_BASE}/gpus`} replace />} />
+          <Route path="serverless-gpu" element={<Navigate to={`${CONSOLE_BASE}/gpus/serverless`} replace />} />
+          <Route path="gpus/serverless/overview" element={<Navigate to={`${CONSOLE_BASE}/gpus/serverless`} replace />} />
           <Route path="faq" element={<HelpPage />} />
           <Route path="chatbot" element={<HelpPage />} />
           <Route path="workspace" element={<Navigate to={`${CONSOLE_BASE}/settings?section=workspace`} replace />} />

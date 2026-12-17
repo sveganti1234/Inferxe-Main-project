@@ -36,6 +36,21 @@ class ProviderCapability(str, Enum):
     GET_GPU_UTILIZATION = "get_gpu_utilization"
     GET_GPU_MEMORY_USAGE = "get_gpu_memory_usage"
 
+    # Serverless GPU operations (strictly separate from dedicated instance provisioning;
+    # providers must explicitly verify and advertise each operation they support).
+    SERVERLESS_PROFILES = "serverless_profiles"
+    SERVERLESS_ENDPOINTS = "serverless_endpoints"
+    SERVERLESS_CREATE_ENDPOINT = "serverless_create_endpoint"
+    SERVERLESS_UPDATE_ENDPOINT = "serverless_update_endpoint"
+    SERVERLESS_DELETE_ENDPOINT = "serverless_delete_endpoint"
+    SERVERLESS_PAUSE_RESUME_ENDPOINT = "serverless_pause_resume_endpoint"
+    SERVERLESS_TEST_ENDPOINT = "serverless_test_endpoint"
+    SERVERLESS_SUBMIT_JOB = "serverless_submit_job"
+    SERVERLESS_JOB_STATUS = "serverless_job_status"
+    SERVERLESS_CANCEL_JOB = "serverless_cancel_job"
+    SERVERLESS_LOGS = "serverless_logs"
+    SERVERLESS_USAGE = "serverless_usage"
+
 
 class ProviderStatusEnum(str, Enum):
     """Operational and configuration status of a provider adapter in ProviderRegistry."""
