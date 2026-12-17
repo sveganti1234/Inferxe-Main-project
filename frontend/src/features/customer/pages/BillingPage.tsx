@@ -35,7 +35,7 @@ import {
   type PaymentOrderSummary,
   type PaytmPaymentConfigStatus,
 } from '../data/serviceClients'
-import { useAsyncResource } from '../data/useAsyncResource'
+import { useAsyncResource, useRefreshWhenVisible } from '../data/useAsyncResource'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import {
   formatCurrency,
@@ -105,6 +105,7 @@ export default function BillingPage() {
   usePageMeta(section.label, section.description)
   const { state, workspace, refresh } = useCustomerWorkspace()
   const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
+  useRefreshWhenVisible(wallet.refresh)
   const txHistory = useAsyncResource(fetchWalletTransactionHistory, { cacheKey: 'wallet-transactions' })
   const refreshWallet = wallet.refresh
   const refreshTxHistory = txHistory.refresh

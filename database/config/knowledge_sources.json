@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "kb_version": "2026-12-14.1",
   "last_verified": "2026-12-08",
   "description": "Allowlist for the verified RAG knowledge base. Only files listed under 'allowed' are read by database/scripts/verified_knowledge.py; paths are relative to database/datasets. A missing allowed file stops the build. 'exclude_rows' drops unverified rows from an allowed file (a rule that matches no row stops the build). 'excluded' documents why other knowledge files are not used.",
   "allowed": [

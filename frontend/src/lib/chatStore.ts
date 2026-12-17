@@ -291,3 +291,19 @@ export function clearScopeSession(scope: ChatScope): void {
     /* ignore */
   }
 }
+
+export function clearAllScopeSessions(): void {
+  for (const scope of ['guest', 'customer', 'admin'] as const) {
+    clearScopeSession(scope)
+  }
+}
+
+// Clear server session tokens when authStore removes the session record (e.g. sign-out),
+// avoiding coupling authStore to chatStore while keeping logout cleanup guaranteed.
+if (typeof window !== 'undefined') {
+  window.addEventListener('inferxe_auth_change', () => {
+    if (!getSession()) {
+      clearAllScopeSessions()
+    }
+  })
+}

@@ -58,6 +58,7 @@ providing have has allow allows allowed enable enables integrate integrates inte
 compatibility exist exists existing available affect affects affected impact impacts change changes changed help
 helps matter matters happen happens choose choosing pick select recommend recommended recommendation want looking
 build overview start begin make makes find see check go come take try learn
+define defined defines defining definition definitions meaning concept concepts basics fundamentals briefly roughly
 web site website websites webpage page pages here enough sufficient best better good great decide decides decided range ranges listed
 """.split())
 # Misspellings and chat shorthand normalised for retrieval, intent matching and answerability (preserves casing/numbers
@@ -114,7 +115,8 @@ _GREETING_ONLY_RE = re.compile(
     r"^\s*(h+i+|h+e+y+|hello+|hiya|greetings|good\s+(morning|afternoon|evening)|namaste)[\s!.,?]*$", re.IGNORECASE)
 # The whole message is a request to expand the previous answer.
 _DETAIL_ONLY_RE = re.compile(
-    r"^\s*(please\s+)?(tell me more|more( details?| info(rmation)?)?|details?|go on|continue|"
+    r"^\s*(please\s+)?((?:tell me more|more(?: details?| info(?:rmation)?)?|details?)(?:\s+(?:about|on)\s+(?:that|it|this))?"
+    r"|go on|continue|"
     r"(can you |could you )?(explain|elaborate|expand)( on)?( (that|it|this))?( more| further| in (more )?detail)?)"
     r"(\s+please)?\s*[?.!]*\s*$", re.IGNORECASE)
 # Explicit requests for the full answer ("Explain the KV cache in detail"); a bare "more" ("more bandwidth") is not.
@@ -130,6 +132,10 @@ META_REPLY = ("I answer only from Inferxe's verified documentation, so I don't m
 
 
 def normalize_self_reference(text: str) -> str:
+    # Only when "about <this website>" stands alone (from strip_detail_request("Tell me more about this website"))
+    # rewrite it to "Inferxe" so it avoids matching company's "About Inferxe" alias; full sentences keep "about".
+    if re.fullmatch(r"\s*about\s+(?:this|your|the)\s+(?:web\s*site|website|site|platform)[?.!\s]*", text or "", flags=re.IGNORECASE):
+        return "Inferxe"
     return _SELF_REFERENCE_RE.sub("Inferxe", text or "")
 
 
@@ -572,9 +578,9 @@ _TOKEN_PRICING_RE = re.compile(
 
 def customer_guidance_intent(user_query: str, gpus: Sequence[tuple], want_full: bool = False) -> Optional[str]:
     """Identify an open-ended customer guidance intent when no specific GPU or model family is already named."""
-    if want_full or gpus or model_mentions(user_query) or live_data_topic(user_query):
-        return None
     q = user_query or ""
+    if want_full or gpus or model_mentions(q) or live_data_topic(q) or _PORTAL_INTENT_RE.search(q):
+        return None
     if _GPU_GUIDE_RE.search(q):
         return "gpu_guidance"
     if is_sizing_question(q):
@@ -1163,29 +1169,80 @@ def related_topics(evidence: Sequence[str], limit: int = 3) -> List[str]:
     return topics[:limit]
 
 
+_PORTAL_INTENT_RE = re.compile(
+    r"/llm\b|\b(?:llm\s+(?:chat\s+)?portal|chat\s+portal|prompt\s+routing|(?:fast|code|reasoning)\s+routes?)\b",
+    re.IGNORECASE,
+)
+_PRODUCT_SCOPE_RE = re.compile(
+    r"/[a-z0-9_-]+|\b(?:inferxe|rent|rental|renting|deploy\w*|price|prices|pricing|cost|costs|rate|rates|hourly|"
+    r"catalog(?:ue)?|list|listed|offer\w*|provid\w*|availab\w*|playground|console|dashboard|endpoint|api|keys?|"
+    r"wallet|billing|specs?|specifications?|memory|vram|bandwidth|tdp|benchmarks?|compare|comparison|vs|versus|"
+    r"portal|routes?|routing)\b",
+    re.IGNORECASE,
+)
+_CONCEPT_FRAMING_RE = re.compile(
+    r"^\s*(?:(?:what(?:'s|\s+is|\s+are)|define|explain(?:\s+what)?|meaning\s+of|overview\s+of)\s+)?(?:an?\s+|the\s+)?"
+    r"(?:llms?|large\s+language\s+models?|gpus?|graphics\s+processing\s+units?|ai|artificial\s+intelligence|"
+    r"ml|machine\s+learning|kv[- ]?caches?|context\s+windows?|quantization|tokens?|vllm|inference|cpus?)\b",
+    re.IGNORECASE,
+)
+
+
+def _entry_question_line(chunk: str) -> str:
+    first = (chunk or "").split("\n", 1)[0]
+    return first[len("Question:"):].strip() if first.startswith("Question:") else first
+
+
+def _concept_product_bonus(question: str, chunk: str) -> int:
+    """Break concept-vs-product ties from question framing without affecting exact alias or multi-term overlap."""
+    q = question or ""
+    q_line = _entry_question_line(chunk)
+    is_portal_doc = "/llm" in q_line.lower() or "portal" in q_line.lower()
+    is_product_doc = bool(re.search(
+        r"/llm|\b(?:inferxe(?:'s)?|portal|rent|rental|deploy\w*|catalogue|pricing|cost|hourly|specifications?|hosted)\b",
+        q_line, re.I,
+    ))
+    is_concept_doc = not is_product_doc and bool(re.match(r"^\s*What is\b", q_line, re.I))
+
+    if _PORTAL_INTENT_RE.search(q):
+        return 2 if is_portal_doc else (-1 if is_concept_doc else 0)
+
+    has_product_or_cap = bool(_PRODUCT_SCOPE_RE.search(q)) or is_capability_question(q)
+    if has_product_or_cap:
+        return 1 if (is_product_doc or "/llm" in q_line.lower()) else (-1 if is_concept_doc else 0)
+
+    if _CONCEPT_FRAMING_RE.search(q):
+        return 2 if is_concept_doc else (-2 if (is_portal_doc or is_product_doc) else 0)
+    return 0
+
+
 def best_evidence(question: str, evidence: Sequence[str], context: str = "") -> str:
     """The retrieved entry covering most of the question's key terms (ties keep retrieval order). Terms of the
     question itself count double, terms of a follow-up's context once: after "What are the H100 specs?", "How much
     does it cost?" must pick the H100 price entry, not the spec entry that shares the context's terms."""
-    # A question that is literally one of an entry's verified question forms ("Question:" or "Also asked as:") is
-    # answered with that entry: aliases are reviewed routing decisions, so they win over term-overlap ties
-    # ("Which AI providers are integrated?" is an api-models alias; gpu-providers shares every term with it).
-    asked = _normalize_question(question)
-    exact = [doc for doc in evidence if asked and asked in entry_question_forms(doc)]
-    if exact:
-        return exact[0]
+    # Explicit /llm slash route preserves "/" so "what is /llm" does not collapse into "what is llm".
+    raw_q = question or ""
+    asked = _normalize_question(raw_q)
+    if not _PORTAL_INTENT_RE.search(raw_q):
+        exact = [doc for doc in evidence if asked and asked in entry_question_forms(doc)]
+        if exact:
+            return exact[0]
+    else:
+        portal_exact = [doc for doc in evidence if "/llm" in _entry_question_line(doc).lower()]
+        if portal_exact:
+            return portal_exact[0]
+
     own = {_stem(t) for t in key_terms(question)}
     ctx = {_stem(t) for t in key_terms(context)} - own
-    # Ties go to the entry whose verified question forms share most of the question's words, GPU names included
-    # (reviewed routing: "Which LLM provider does Inferxe use?" is near the api-models alias, not "What is
-    # Inferxe?"; "Tell me about the H100 SXM GPU" is the H100 SXM entry, not a sizing entry asking about "GPU
-    # memory"). A full tie still keeps retrieval order. Not for live-data questions: their deciding words ("up right
-    # now", "status") are GENERIC_WORDS, so routing words can't tell their entries apart.
+
     def topic_stems(texts):  # GENERIC_WORDS out on both sides: "inferxe" would otherwise match "inference" (stem "infer")
         return {_stem(t) for text in texts for t in _tokens(text) if len(t) > 1 and t not in GENERIC_WORDS}
     asked_words = set() if live_data_topic(question) else topic_stems([question])
-    return max(evidence, key=lambda doc: (2 * len(own & vocabulary([doc])) + len(ctx & vocabulary([doc])),
-                                          len(asked_words & topic_stems(entry_question_forms(doc)))), default="")
+    return max(evidence, key=lambda doc: (
+        2 * len(own & vocabulary([doc])) + len(ctx & vocabulary([doc])),
+        _concept_product_bonus(raw_q, doc),
+        len(asked_words & topic_stems(entry_question_forms(doc))),
+    ), default="")
 
 
 def _normalize_question(text: str) -> str:

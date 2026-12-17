@@ -46,6 +46,8 @@ describe('customer home and legacy workspace mapping', () => {
 
   it('maps old /dashboard/<page> workspace paths to console sections, defaulting to the console home', () => {
     expect(resolveLegacyWorkspaceTarget('/dashboard/gpus')).toBe('/dashboard/app/gpus')
+    expect(resolveLegacyWorkspaceTarget('/dashboard/dedicated-gpu')).toBe('/dashboard/app/gpus')
+    expect(resolveLegacyWorkspaceTarget('/dashboard/serverless-gpu')).toBe('/dashboard/app/gpus/serverless')
     expect(resolveLegacyWorkspaceTarget('/dashboard/wallet')).toBe('/dashboard/app/billing')
     expect(resolveLegacyWorkspaceTarget('/dashboard/analytics')).toBe('/dashboard/app/usage')
     expect(resolveLegacyWorkspaceTarget('/dashboard/api-keys/extra')).toBe('/dashboard/app/api-keys')

@@ -96,6 +96,29 @@ class InferenceBillLifecycle(unittest.TestCase):
         self.assertEqual(bill.charged, Decimal(0))
 
 
+class RecorderNeverChargesTwice(unittest.TestCase):
+    def debits(self, bill):
+        """Wallet debits the usage recorder makes itself for one answered paid request."""
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from inference import routes, service
+
+        caller = SimpleNamespace(user_id="u1", id=None, organization_id=None, deployment_id=None)
+        with patch.object(service, "accrue_and_settle_llm_cost") as debit:
+            record = routes._telemetry_recorder(caller, Mock(), bill=bill)
+            record("groq", "groq/openai/gpt-oss-120b", "success", 5000, 5000, 10, None)
+        return debit.call_count
+
+    def test_a_settled_bill_is_the_only_charge(self):
+        rpc = ScriptedRpc(wallet_reserve={"reservation_id": "00000000-0000-0000-0000-000000000001", "created": True},
+                          wallet_settle={"transaction_id": "00000000-0000-0000-0000-000000000002"})
+        bill = wb.InferenceBill(rpc, "u1", "llm:x")
+        bill.reserve(Decimal("5.00"))
+        self.assertEqual(self.debits(bill), 0)
+        self.assertGreater(bill.charged, 0)
+        self.assertEqual(self.debits(None), 1)  # without a bill the recorder still charges
+
+
 class RpcErrors(unittest.TestCase):
     def rpc(self, status, body):
         settings = SupabaseSettings(url="https://example.invalid", service_role_key="test-key")

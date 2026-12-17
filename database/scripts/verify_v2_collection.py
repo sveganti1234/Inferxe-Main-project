@@ -23,7 +23,7 @@ import os
 import sqlite3
 import sys
 import time
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPTS_DIR not in sys.path:
@@ -83,10 +83,11 @@ def _hit(entry_id: str, accepted: List[str]) -> bool:
     return any(entry_id.startswith(a[:-1]) if a.endswith("*") else entry_id == a for a in accepted)
 
 
-def evaluate_retrieval(collection, prefix: str) -> Dict[str, Any]:
+def evaluate_retrieval(collection, prefix: str, embed_fn: Optional[Callable[[str], List[float]]] = None) -> Dict[str, Any]:
+    embedder = embed_fn or v2.embed
     rows, hit1, hit3, rr = [], 0, 0, 0.0
     for query, accepted in EVAL_QUERIES:
-        res = collection.query(query_embeddings=[v2.embed(prefix + query)], n_results=5, where=GUEST_FILTER)
+        res = collection.query(query_embeddings=[embedder(prefix + query)], n_results=5, where=GUEST_FILTER)
         ranked = [m["entry_id"] for m in res["metadatas"][0]]
         rank = next((i + 1 for i, eid in enumerate(ranked) if _hit(eid, accepted)), None)
         hit1 += rank == 1
@@ -111,8 +112,52 @@ def v1_readonly_state() -> Dict[str, Any]:
         con.close()
 
 
-def verify() -> Dict[str, Any]:
+def _check_manifest(manifest_path: Optional[str], target_kb: str, target_chunks: str,
+                    col_name: str, expected_dim: int, col_count: int) -> tuple[bool, Dict[str, Any]]:
+    if not manifest_path:
+        return True, {"skipped": "no manifest path"}
+    if not os.path.isfile(manifest_path):
+        return False, {"error": f"missing manifest: {manifest_path}"}
+    manifest = v2._load(manifest_path)
+    kb_sha = v2._sha256(target_kb)
+    chunks_sha = v2._sha256(target_chunks)
+    ok = (
+        manifest.get("collection_name") == col_name
+        and manifest.get("embedding_model") == v2.EMBEDDING_MODEL
+        and manifest.get("embedding_dimension") == expected_dim
+        and manifest.get("kb_sha256") == kb_sha
+        and manifest.get("chunks_sha256") == chunks_sha
+        and manifest.get("indexed_chunks") == col_count
+    )
+    return ok, {
+        "collection_name": manifest.get("collection_name"),
+        "embedding_model": manifest.get("embedding_model"),
+        "embedding_dimension": manifest.get("embedding_dimension"),
+        "indexed_chunks": manifest.get("indexed_chunks"),
+        "kb_sha256_match": manifest.get("kb_sha256") == kb_sha,
+        "chunks_sha256_match": manifest.get("chunks_sha256") == chunks_sha,
+    }
+
+
+def verify(
+    kb_path: Optional[str] = None,
+    chunks_path: Optional[str] = None,
+    persist_dir: Optional[str] = None,
+    collection_name: Optional[str] = None,
+    manifest_path: Optional[str] = None,
+    embed_fn: Optional[Callable[[str], List[float]]] = None,
+    expected_dimension: int = EXPECTED_DIMENSION,
+    check_v1: Optional[bool] = None,
+    run_eval: bool = True,
+    verify_embeddings: bool = True,
+) -> Dict[str, Any]:
     import chromadb
+
+    target_kb = kb_path or v2.DEFAULT_KB_PATH
+    target_chunks = chunks_path or v2.CHUNKS_PATH
+    target_persist = persist_dir or v2.V2_PERSIST_DIR
+    target_collection = collection_name or v2.V2_COLLECTION
+    embedder = embed_fn or v2.embed
 
     checks: Dict[str, Any] = {}
     failures: List[str] = []
@@ -122,16 +167,52 @@ def verify() -> Dict[str, Any]:
         if not ok:
             failures.append(name)
 
-    kb = v2._load(v2.DEFAULT_KB_PATH)
-    chunks = {c["id"]: c for c in v2._load(v2.CHUNKS_PATH)}
-    client = chromadb.PersistentClient(path=v2.V2_PERSIST_DIR)
+    if not os.path.isdir(target_persist):
+        check("collection_exists_separately", False, {"persist_dir": target_persist, "error": "directory_missing"})
+        return {
+            "verified_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "passed": False,
+            "failures": failures,
+            "checks": checks,
+            "retrieval_with_query_prefix": None,
+            "retrieval_without_query_prefix": None,
+        }
+
+    kb = v2._load(target_kb)
+    chunks = {c["id"]: c for c in v2._load(target_chunks)}
+    kb_sha = v2._sha256(target_kb)
+    chunks_sha = v2._sha256(target_chunks)
+
+    client = chromadb.PersistentClient(path=target_persist)
     names = [c.name for c in client.list_collections()]
-    check("collection_exists_separately", names == [v2.V2_COLLECTION],
-          {"persist_dir": os.path.relpath(v2.V2_PERSIST_DIR, v2.REPO_ROOT), "collections": names})
-    col = client.get_collection(v2.V2_COLLECTION)
+    exists_ok = names == [target_collection]
+    check("collection_exists_separately", exists_ok,
+          {"persist_dir": v2._rel_or_abs(target_persist), "collections": names})
+    if not exists_ok:
+        return {
+            "verified_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "passed": False,
+            "failures": failures,
+            "checks": checks,
+            "retrieval_with_query_prefix": None,
+            "retrieval_without_query_prefix": None,
+        }
+
+    col = client.get_collection(target_collection)
     meta = col.metadata or {}
-    check("collection_metadata", meta.get("hnsw:space") == "cosine" and meta.get("document_prefix") == v2.DOCUMENT_PREFIX
-          and meta.get("embedding_model") == v2.EMBEDDING_MODEL, meta)
+    meta_ok = (
+        meta.get("hnsw:space") == "cosine"
+        and meta.get("document_prefix") == v2.DOCUMENT_PREFIX
+        and meta.get("embedding_model") == v2.EMBEDDING_MODEL
+        and ("kb_sha256" not in meta or meta.get("kb_sha256") == kb_sha)
+        and ("chunks_sha256" not in meta or meta.get("chunks_sha256") == chunks_sha)
+        and ("embedding_dimension" not in meta or meta.get("embedding_dimension") == expected_dimension)
+    )
+    check("collection_metadata", meta_ok, meta)
+    if manifest_path is not None:
+        m_ok, m_detail = _check_manifest(manifest_path, target_kb, target_chunks, target_collection, expected_dimension, col.count())
+        check("manifest_integrity", m_ok, m_detail)
+
     check("document_count", col.count() == len(kb) == len(chunks),
           {"collection": col.count(), "kb_entries": len(kb), "chunks": len(chunks)})
 
@@ -139,7 +220,7 @@ def verify() -> Dict[str, Any]:
     stored = {i: (d, m, list(e)) for i, d, m, e in zip(got["ids"], got["documents"], got["metadatas"], got["embeddings"])}
     dims = sorted({len(v[2]) for v in stored.values()})
     finite = all(math.isfinite(x) for v in stored.values() for x in v[2])
-    check("embedding_dimension", dims == [EXPECTED_DIMENSION] and finite, {"dimensions": dims, "all_finite": finite})
+    check("embedding_dimension", dims == [expected_dimension] and finite, {"dimensions": dims, "all_finite": finite})
 
     check("ids_match_kb", set(stored) == set(chunks),
           {"missing": sorted(set(chunks) - set(stored)), "unexpected": sorted(set(stored) - set(chunks))})
@@ -148,30 +229,37 @@ def verify() -> Dict[str, Any]:
     meta_mismatch = [i for i in chunks if i in stored and stored[i][1] != v2.vector_metadata(chunks[i])]
     check("metadata_match_kb", not meta_mismatch, {"mismatched": meta_mismatch, "keys": sorted(v2.vector_metadata(next(iter(chunks.values()))))})
 
-    started = time.time()
-    parity, prefix_effect = [], []
-    for cid, chunk in chunks.items():
-        fresh = v2.embed(v2.DOCUMENT_PREFIX + chunk["content"])
-        parity.append((cid, _cos(fresh, stored[cid][2])))
-        prefix_effect.append(_cos(v2.embed(chunk["content"]), stored[cid][2]))
-    low = [(cid, round(c, 6)) for cid, c in parity if c < 0.9999]
-    check("embeddings_are_prefixed_documents", not low,
-          {"min_cosine_to_fresh_prefixed_embedding": round(min(c for _, c in parity), 6), "below_0.9999": low})
-    check("prefix_changes_embedding", max(prefix_effect) < 0.999,
-          {"max_cosine_to_unprefixed_embedding": round(max(prefix_effect), 4),
-           "mean_cosine_to_unprefixed_embedding": round(sum(prefix_effect) / len(prefix_effect), 4)})
-    checks["embeddings_are_prefixed_documents"]["detail"]["seconds"] = round(time.time() - started, 1)
+    if verify_embeddings and (embed_fn is not None or not failures):
+        started = time.time()
+        parity, prefix_effect = [], []
+        for cid, chunk in chunks.items():
+            if cid not in stored or len(stored[cid][2]) != expected_dimension:
+                continue
+            fresh = embedder(v2.DOCUMENT_PREFIX + chunk["content"])
+            parity.append((cid, _cos(fresh, stored[cid][2])))
+            prefix_effect.append(_cos(embedder(chunk["content"]), stored[cid][2]))
+        low = [(cid, round(c, 6)) for cid, c in parity if c < 0.9999]
+        check("embeddings_are_prefixed_documents", bool(parity) and not low and len(parity) == len(chunks),
+              {"min_cosine_to_fresh_prefixed_embedding": round(min(c for _, c in parity), 6) if parity else None, "below_0.9999": low})
+        check("prefix_changes_embedding", bool(prefix_effect) and max(prefix_effect) < 0.999,
+              {"max_cosine_to_unprefixed_embedding": round(max(prefix_effect), 4) if prefix_effect else None,
+               "mean_cosine_to_unprefixed_embedding": round(sum(prefix_effect) / len(prefix_effect), 4) if prefix_effect else None})
+        checks["embeddings_are_prefixed_documents"]["detail"]["seconds"] = round(time.time() - started, 1)
 
     guest = col.get(where=GUEST_FILTER, include=[])
     check("server_guest_filter_sees_all_vectors", len(guest["ids"]) == len(chunks), {"visible_to_guests": len(guest["ids"])})
 
-    with_prefix = evaluate_retrieval(col, v2.QUERY_PREFIX)
-    without_prefix = evaluate_retrieval(col, "")
-    check("retrieval_quality", with_prefix["hit_at_3"] >= 0.9,
-          {k: with_prefix[k] for k in ("queries", "hit_at_1", "hit_at_3", "mrr")})
+    with_prefix = evaluate_retrieval(col, v2.QUERY_PREFIX, embed_fn=embedder) if run_eval else None
+    without_prefix = evaluate_retrieval(col, "", embed_fn=embedder) if run_eval else None
+    if run_eval and with_prefix is not None:
+        check("retrieval_quality", with_prefix["hit_at_3"] >= 0.9,
+              {k: with_prefix[k] for k in ("queries", "hit_at_1", "hit_at_3", "mrr")})
 
-    v1 = v1_readonly_state()
-    check("v1_untouched_count", v1["vectors"] == 5032 and v1["collections"] == [v2.V1_COLLECTION], v1)
+    v1_db = os.path.join(v2.V1_PERSIST_DIR, "chroma.sqlite3")
+    should_check_v1 = os.path.isfile(v1_db) if check_v1 is None else check_v1
+    if should_check_v1:
+        v1 = v1_readonly_state()
+        check("v1_untouched_count", v1["vectors"] == 5032 and v1["collections"] == [v2.V1_COLLECTION], v1)
 
     return {
         "verified_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -179,7 +267,7 @@ def verify() -> Dict[str, Any]:
         "failures": failures,
         "checks": checks,
         "retrieval_with_query_prefix": with_prefix,
-        "retrieval_without_query_prefix": {k: without_prefix[k] for k in ("query_prefix", "queries", "hit_at_1", "hit_at_3", "mrr")},
+        "retrieval_without_query_prefix": ({k: without_prefix[k] for k in ("query_prefix", "queries", "hit_at_1", "hit_at_3", "mrr")} if without_prefix else None),
     }
 
 
@@ -193,12 +281,14 @@ def main() -> int:
     for name, c in report["checks"].items():
         print(f"[{'OK' if c['ok'] else 'FAIL'}] {name}: {json.dumps(c['detail'], ensure_ascii=False)[:220]}")
     r = report["retrieval_with_query_prefix"]
-    print(f"retrieval (search_query: prefix): hit@1 {r['hit_at_1']}  hit@3 {r['hit_at_3']}  MRR {r['mrr']}")
+    if r:
+        print(f"retrieval (search_query: prefix): hit@1 {r['hit_at_1']}  hit@3 {r['hit_at_3']}  MRR {r['mrr']}")
+        for row in r["results"]:
+            if row["rank"] != 1:
+                print(f"  rank {row['rank']}: {row['query']!r} -> top3 {row['top3']}")
     n = report["retrieval_without_query_prefix"]
-    print(f"retrieval (no prefix, for comparison): hit@1 {n['hit_at_1']}  hit@3 {n['hit_at_3']}  MRR {n['mrr']}")
-    for row in r["results"]:
-        if row["rank"] != 1:
-            print(f"  rank {row['rank']}: {row['query']!r} -> top3 {row['top3']}")
+    if n:
+        print(f"retrieval (no prefix, for comparison): hit@1 {n['hit_at_1']}  hit@3 {n['hit_at_3']}  MRR {n['mrr']}")
     print("PASSED" if report["passed"] else f"FAILED: {report['failures']}")
     return 0 if report["passed"] else 1
 

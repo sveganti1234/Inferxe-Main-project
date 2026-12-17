@@ -7,6 +7,17 @@ from backend.rag import server
 
 
 def _offline_kb_only(monkeypatch):
+    v1 = server.knowledge_base_settings("v1")
+    for k, attr in (
+        ("name", "KNOWLEDGE_BASE"), ("persist_dir", "CHROMA_PERSIST_DIR"), ("collection", "COLLECTION_NAME"),
+        ("create_if_missing", "CREATE_COLLECTION_IF_MISSING"), ("answerability", "ANSWERABILITY_CHECK"),
+        ("legacy_fallbacks", "LEGACY_FALLBACKS"), ("answer_mode", "ANSWER_MODE"),
+        ("expected_dimension", "EXPECTED_KB_EMBEDDING_DIMENSION"),
+    ):
+        monkeypatch.setattr(server, attr, v1[k])
+    monkeypatch.setattr(server, "ACTIVE_RELEASE_ID", None)
+    monkeypatch.setattr(server, "ACTIVE_RELEASE_PERSIST_DIR", None)
+    monkeypatch.setattr(server, "EXPECTED_CHUNKS", None)
     monkeypatch.setattr(server, "_local_knowledge_loaded", False)
     monkeypatch.setattr(server, "_local_knowledge_items", [])
     monkeypatch.setattr(server, "get_chroma_collection", lambda: type("Col", (), {"count": lambda self: 0})())
@@ -27,8 +38,7 @@ def _ask(monkeypatch, message: str, history=None):
 def test_llm_first_fundamentals_and_gateway_knowledge(monkeypatch):
     r_hi = _ask(monkeypatch, "Hi")
     assert r_hi["status"] == "greeting_acknowledged"
-    # v1 greeting (remote 6c040ba); the v2 greeting "Welcome to Inferxe!..." is covered by the v2 tests
-    assert r_hi["response"].startswith("Hi! How can I help you with Inferxe today")
+    assert r_hi["response"] == server.CANONICAL_GREETING
 
     for q, expected in [
         ("What is AI?", "Artificial Intelligence"),

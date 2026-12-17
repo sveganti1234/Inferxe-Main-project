@@ -322,12 +322,14 @@ def _ollama_has_nomic():
 
 @pytest.fixture(scope="module")
 def v2_copy(tmp_path_factory):
-    if not os.path.isdir(REAL_V2_DIR):
-        pytest.skip("database/chroma_db_v2 has not been built")
+    from backend.rag.evaluation.run_gpu_quality_eval import resolve_v2_store_dir
+    store_dir = resolve_v2_store_dir(REAL_V2_DIR)
+    if not os.path.isdir(store_dir):
+        pytest.skip("no validated v2 release or database/chroma_db_v2 found")
     if not _ollama_has_nomic():
         pytest.skip("Ollama with nomic-embed-text is not running")
     copy = tmp_path_factory.mktemp("v2copy") / "chroma_db_v2"
-    shutil.copytree(REAL_V2_DIR, copy)
+    shutil.copytree(store_dir, copy)
     server.get_query_embedding("search_query: warm up", timeout=60)  # the chat path allows only 2 s per embedding
     return copy
 

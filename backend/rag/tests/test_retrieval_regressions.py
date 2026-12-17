@@ -71,13 +71,16 @@ def _ollama_ready():
 def v2_copy(tmp_path_factory):
     if not _ollama_ready():
         pytest.skip("Ollama with nomic-embed-text is not running")
-    from backend.rag.evaluation.run_gpu_quality_eval import use_v2_copy
+    from backend.rag.evaluation.run_gpu_quality_eval import resolve_v2_store_dir, use_v2_copy
+    store_dir = resolve_v2_store_dir(os.path.join(server.PROJECT_ROOT, "database", "chroma_db_v2"))
+    if not os.path.isdir(store_dir):
+        pytest.skip("no validated v2 release or database/chroma_db_v2 found")
     saved = {attr: getattr(server, attr) for attr in ("KNOWLEDGE_BASE", "CHROMA_PERSIST_DIR", "COLLECTION_NAME", "QUERY_PREFIX",
              "DOCUMENT_PREFIX", "CREATE_COLLECTION_IF_MISSING", "MAX_DISTANCE_SPECIFIC", "MAX_DISTANCE_BROAD",
              "ANSWERABILITY_CHECK", "EMBEDDING_TIMEOUTS", "EMBEDDING_KEEP_ALIVE", "LEGACY_FALLBACKS", "ANSWER_MODE",
              "save_chat_history")}
     copy = tmp_path_factory.mktemp("v2") / "chroma_db_v2"
-    shutil.copytree(os.path.join(server.PROJECT_ROOT, "database", "chroma_db_v2"), copy)
+    shutil.copytree(store_dir, copy)
     use_v2_copy(server, str(copy))
     with open(os.path.join(server.PROJECT_ROOT, "database", "datasets", "knowledge", "verified", "inferxe_verified_kb.json"), encoding="utf-8") as f:
         kb = json.load(f)
@@ -98,10 +101,10 @@ def answered_entry(kb, question):
     ("Tell me about Inferxe.", {"inferxe-overview"}),
     ("Which GPU providers are supported?", {"gpu-providers"}),
     ("What GPU providers are available?", {"gpu-providers"}),
-    # Phase 8.2: LLM-provider questions reach api-models, the entry backed by the provider code
-    # (backend/providers/nvidia/nvidia_provider.py); GPU-provider questions keep reaching gpu-providers.
-    ("Which LLM providers does Inferxe support?", {"api-models"}),
-    ("Which AI providers are integrated?", {"api-models"}),
+    # Phase 8.2+: LLM-provider questions reach api-models (or providers-overview in the 95-entry KB);
+    # GPU-provider questions keep reaching gpu-providers.
+    ("Which LLM providers does Inferxe support?", {"api-models", "providers-overview"}),
+    ("Which AI providers are integrated?", {"api-models", "providers-overview"}),
     ("Does Inferxe support NVIDIA models?", {"api-models"}),
 ])
 def test_platform_and_provider_questions_reach_the_right_entry(v2_copy, question, expected):

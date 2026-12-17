@@ -111,6 +111,20 @@ class BaseGpuProvider(ABC):
     requires_credentials_for_catalog: bool = False
     is_mock: bool = False
 
+    # Serverless GPU capability flags (strictly opt-in; Dedicated adapters default to False)
+    supports_serverless_profiles: bool = False
+    supports_serverless_endpoints: bool = False
+    supports_serverless_create_endpoint: bool = False
+    supports_serverless_update_endpoint: bool = False
+    supports_serverless_delete_endpoint: bool = False
+    supports_serverless_pause_resume_endpoint: bool = False
+    supports_serverless_test_endpoint: bool = False
+    supports_serverless_submit_job: bool = False
+    supports_serverless_job_status: bool = False
+    supports_serverless_cancel_job: bool = False
+    supports_serverless_logs: bool = False
+    supports_serverless_usage: bool = False
+
     def is_configured(self) -> bool:
         """Whether required credentials/configuration are available for authenticated calls."""
         return True
@@ -149,6 +163,23 @@ class BaseGpuProvider(ABC):
             caps.add(ProviderCapability.GET_GPU_UTILIZATION.value)
         if self.supports_health_telemetry or self.supports_memory_telemetry:
             caps.add(ProviderCapability.GET_GPU_MEMORY_USAGE.value)
+        serverless_flags = (
+            (self.supports_serverless_profiles, ProviderCapability.SERVERLESS_PROFILES),
+            (self.supports_serverless_endpoints, ProviderCapability.SERVERLESS_ENDPOINTS),
+            (self.supports_serverless_create_endpoint, ProviderCapability.SERVERLESS_CREATE_ENDPOINT),
+            (self.supports_serverless_update_endpoint, ProviderCapability.SERVERLESS_UPDATE_ENDPOINT),
+            (self.supports_serverless_delete_endpoint, ProviderCapability.SERVERLESS_DELETE_ENDPOINT),
+            (self.supports_serverless_pause_resume_endpoint, ProviderCapability.SERVERLESS_PAUSE_RESUME_ENDPOINT),
+            (self.supports_serverless_test_endpoint, ProviderCapability.SERVERLESS_TEST_ENDPOINT),
+            (self.supports_serverless_submit_job, ProviderCapability.SERVERLESS_SUBMIT_JOB),
+            (self.supports_serverless_job_status, ProviderCapability.SERVERLESS_JOB_STATUS),
+            (self.supports_serverless_cancel_job, ProviderCapability.SERVERLESS_CANCEL_JOB),
+            (self.supports_serverless_logs, ProviderCapability.SERVERLESS_LOGS),
+            (self.supports_serverless_usage, ProviderCapability.SERVERLESS_USAGE),
+        )
+        for enabled_flag, cap in serverless_flags:
+            if enabled_flag:
+                caps.add(cap.value)
         return sorted(caps)
 
     @staticmethod

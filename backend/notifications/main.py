@@ -4,7 +4,6 @@ Runs standalone on port 8002 or can be imported into existing services.
 """
 
 import asyncio
-import inspect
 import sys
 import threading
 import os
@@ -271,7 +270,6 @@ try:
             )
 
         retrieval_org = None  # guests (and users without a verified organization) retrieve public documents only
-        verified_user_id: Optional[str] = None
         if auth_user:
             logger.info("[DIAGNOSTIC] 2. Identity verified (admin=%s).", auth_user.is_admin)
 
@@ -330,7 +328,6 @@ try:
                     detail="Finish signing in to the Inferxe console before using the signed-in assistant.",
                 )
             payload.user_id = raw_profile_uid
-            verified_user_id = raw_profile_uid
             logger.info("[DIAGNOSTIC] 3. Profile resolved (role=%s).", profile.get("role"))
 
             # Organization from server-side data only (profile, then membership); never from Cognito claims.
@@ -368,16 +365,7 @@ try:
                 headers={"Retry-After": "5"},
             )
         try:
-            call_kwargs: dict[str, object] = {"retrieval_organization_id": retrieval_org}
-            try:
-                sig_params = inspect.signature(chat_endpoint).parameters
-                if "verified_user_id" in sig_params:
-                    call_kwargs["verified_user_id"] = verified_user_id
-                if "verified_user_role" in sig_params:
-                    call_kwargs["verified_user_role"] = payload.user_role
-            except (TypeError, ValueError):
-                pass
-            return _call_rag(chat_endpoint, payload, **call_kwargs)
+            return _call_rag(chat_endpoint, payload, retrieval_organization_id=retrieval_org)
         finally:
             _chat_slots.release()
 

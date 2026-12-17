@@ -101,6 +101,19 @@ class FakeSupabase:
 def env(monkeypatch, tmp_path):
     """Isolated RAG environment; returns helpers. Chroma-backed only when chromadb is installed."""
     prompts, llm_requests, saved = [], [], []
+    # Pin synthetic prompt-generation security tests to generative settings even when active_kb_release.json enables v2 extractive mode.
+    v1_settings = server.knowledge_base_settings("v1")
+    for src, dst in {
+        "name": "KNOWLEDGE_BASE",
+        "query_prefix": "QUERY_PREFIX",
+        "document_prefix": "DOCUMENT_PREFIX",
+        "max_distance_specific": "MAX_DISTANCE_SPECIFIC",
+        "max_distance_broad": "MAX_DISTANCE_BROAD",
+        "answerability": "ANSWERABILITY_CHECK",
+        "legacy_fallbacks": "LEGACY_FALLBACKS",
+        "answer_mode": "ANSWER_MODE",
+    }.items():
+        monkeypatch.setattr(server, dst, v1_settings[src])
     monkeypatch.setattr(supabase_client, "CACHE_DB_PATH", tmp_path / "rag_cache.db")
     monkeypatch.setattr(supabase_client, "_local_cache_ready", False)
     monkeypatch.setattr(supabase_client, "get_supabase_client", lambda: None)

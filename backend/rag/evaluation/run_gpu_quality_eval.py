@@ -23,8 +23,44 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 QUESTIONS = os.path.join(HERE, "gpu_quality_questions.jsonl")
 KB = os.path.join(ROOT, "database", "datasets", "knowledge", "verified", "inferxe_verified_kb.json")
-# The store whose COPY is evaluated; RAG_EVAL_V2_DIR selects another one (e.g. database/chroma_db_v2_next).
-STORE = os.environ.get("RAG_EVAL_V2_DIR") or os.path.join(ROOT, "database", "chroma_db_v2")
+
+
+def resolve_v2_store_dir(fallback_dir: str = "") -> str:
+    """Resolve the v2 store directory across env overrides, active release, latest validated release, or legacy dir."""
+    for var in ("RAG_EVAL_V2_DIR", "CHROMA_V2_PERSIST_DIR"):
+        raw = (os.environ.get(var) or "").strip()
+        if raw and os.path.isdir(raw):
+            return raw
+    active_cfg = os.path.join(ROOT, "database", "config", "active_kb_release.json")
+    if os.path.isfile(active_cfg):
+        try:
+            with open(active_cfg, encoding="utf-8") as f:
+                cfg = json.load(f)
+            if cfg.get("active_release_id") and cfg.get("active_persist_dir"):
+                cand = cfg["active_persist_dir"]
+                p = cand if os.path.isabs(cand) else os.path.join(ROOT, cand)
+                if os.path.isdir(p):
+                    return p
+        except Exception:
+            pass
+    releases_root = os.path.join(ROOT, "database", "chroma_db_releases")
+    if os.path.isdir(releases_root):
+        for name in sorted(os.listdir(releases_root), reverse=True):
+            rel_dir = os.path.join(releases_root, name)
+            manifest_path = os.path.join(rel_dir, "release_manifest.json")
+            if os.path.isfile(manifest_path):
+                try:
+                    with open(manifest_path, encoding="utf-8") as f:
+                        m = json.load(f)
+                    if (m.get("validation") or {}).get("passed") is True:
+                        return rel_dir
+                except Exception:
+                    pass
+    return fallback_dir or os.path.join(ROOT, "database", "chroma_db_v2")
+
+
+# The store whose COPY is evaluated; resolves validated immutable releases before legacy chroma_db_v2.
+STORE = resolve_v2_store_dir()
 
 
 def load_answers(path=KB):

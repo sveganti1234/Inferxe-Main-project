@@ -202,25 +202,32 @@ describe('Shell controls', () => {
     expect(crumbs()).toEqual(['General', 'Overview'])
     act(() => root!.unmount()); root = null; document.body.replaceChildren()
     await render('/dashboard/app/gpus')
-    expect(crumbs()).toEqual(['Compute & AI', 'GPU Marketplace'])
+    expect(crumbs()).toEqual(['Compute & AI', 'GPU Marketplace', 'Dedicated GPU'])
+    act(() => root!.unmount()); root = null; document.body.replaceChildren()
+    await render('/dashboard/app/gpus/serverless')
+    expect(crumbs()).toEqual(['Compute & AI', 'GPU Marketplace', 'Serverless GPU'])
+    act(() => root!.unmount()); root = null; document.body.replaceChildren()
+    await render('/dashboard/app/gpus/serverless/endpoints')
+    expect(crumbs()).toEqual(['Compute & AI', 'GPU Marketplace', 'Serverless GPU', 'My Endpoints'])
     act(() => root!.unmount()); root = null; document.body.replaceChildren()
     await render('/dashboard/app/billing')
     expect(crumbs()).toEqual(['Orders & Billing', 'Billing & Wallet'])
   })
 
-  it('sidebar is organised into the five navigation groups', async () => {
+  it('sidebar is organised into the five navigation groups with expandable GPU Marketplace submenu', async () => {
     await render()
     const groups = [...document.querySelectorAll('.cx-nav__group')].map((g) => ({
       label: g.querySelector('.cx-nav__label')?.textContent,
-      items: [...g.querySelectorAll('.cx-nav__text')].map((n) => n.textContent),
+      items: [...g.querySelectorAll('.cx-nav__item .cx-nav__text')].map((n) => n.textContent),
     }))
     expect(groups).toEqual([
       { label: 'General', items: ['Overview'] },
-      { label: 'Compute & AI', items: ['GPU Marketplace', 'Deployments', 'Wishlist', 'Workspace storage'] },
+      { label: 'Compute & AI', items: ['Dedicated GPU', 'Serverless GPU', 'Deployments', 'Wishlist', 'Workspace storage'] },
       { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet'] },
       { label: 'Development', items: ['API Keys', 'SSH Keys & Notebooks'] },
       { label: 'Settings & Support', items: ['Settings'] },
     ])
+    expect(document.querySelector('.cx-nav__subtoggle .cx-nav__text')?.textContent).toBe('GPU Marketplace')
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/profile"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/notifications"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/help"]')).toBeNull()
@@ -278,6 +285,18 @@ describe('Shell controls', () => {
     await click(compute)
     expect(compute.getAttribute('aria-expanded')).toBe('true')
     expect(document.querySelector('a[href="/dashboard/app/gpus"]')).not.toBeNull()
+
+    // Expandable GPU Marketplace submenu toggles Dedicated GPU and Serverless GPU
+    const gpuToggle = document.querySelector<HTMLButtonElement>('.cx-nav__subtoggle')!
+    expect(gpuToggle.getAttribute('aria-expanded')).toBe('true')
+    await click(gpuToggle)
+    expect(gpuToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('a[href="/dashboard/app/gpus"]')).toBeNull()
+    expect(document.querySelector('a[href="/dashboard/app/gpus/serverless"]')).toBeNull()
+    await click(gpuToggle)
+    expect(gpuToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('a[href="/dashboard/app/gpus"]')).not.toBeNull()
+    expect(document.querySelector('a[href="/dashboard/app/gpus/serverless"]')).not.toBeNull()
 
     // The active link stays highlighted.
     expect(document.querySelector('a[href="/dashboard/app/billing"]')?.getAttribute('aria-current')).toBe('page')

@@ -215,13 +215,16 @@ def _ollama_ready():
 def v2_copy(tmp_path_factory):
     if not _ollama_ready():
         pytest.skip("Ollama with nomic-embed-text is not running")
-    from backend.rag.evaluation.run_gpu_quality_eval import use_v2_copy
+    from backend.rag.evaluation.run_gpu_quality_eval import resolve_v2_store_dir, use_v2_copy
+    store_dir = resolve_v2_store_dir(os.path.join(server.PROJECT_ROOT, "database", "chroma_db_v2"))
+    if not os.path.isdir(store_dir):
+        pytest.skip("no validated v2 release or database/chroma_db_v2 found")
     saved = {attr: getattr(server, attr) for attr in ("KNOWLEDGE_BASE", "CHROMA_PERSIST_DIR", "COLLECTION_NAME", "QUERY_PREFIX",
              "DOCUMENT_PREFIX", "CREATE_COLLECTION_IF_MISSING", "MAX_DISTANCE_SPECIFIC", "MAX_DISTANCE_BROAD",
              "ANSWERABILITY_CHECK", "EMBEDDING_TIMEOUTS", "EMBEDDING_KEEP_ALIVE", "LEGACY_FALLBACKS", "ANSWER_MODE",
              "save_chat_history")}
     copy = tmp_path_factory.mktemp("v2") / "chroma_db_v2"
-    shutil.copytree(os.path.join(server.PROJECT_ROOT, "database", "chroma_db_v2"), copy)
+    shutil.copytree(store_dir, copy)
     use_v2_copy(server, str(copy))
     yield
     for attr, value in saved.items():
@@ -234,16 +237,16 @@ def chat(question):
     return res.status, res.response
 
 
-@pytest.mark.parametrize("question, status, needle", [
-    ("How does the /llm portal decide which model to use?", "grounded_extract", "/llm is a chat portal"),        # C1
-    ("What temperature range does the inference API accept?", "grounded_extract", "temperature (number 0-2"),    # C1
-    ("Can I rent a GPU on Inferxe today?", "grounded_extract", "Not yet. Self-service GPU deployment"),          # C2
-    ("What is available on Inferxe today?", "grounded_extract", "Here is the honest picture"),                   # C2
-    ("Does Inferxe have SOC 2 certification?", "grounded_extract", "No third-party security certification"),     # C4
+@pytest.mark.parametrize("question, status, needles", [
+    ("How does the /llm portal decide which model to use?", "grounded_extract", ("/llm is a chat portal",)),        # C1
+    ("What temperature range does the inference API accept?", "grounded_extract", ("temperature (number 0-2", "/api/v1/inference")),  # C1
+    ("Can I rent a GPU on Inferxe today?", "grounded_extract", ("Not yet. Self-service GPU deployment", "Self-service GPU rental and deployment are not available yet.")),  # C2
+    ("What is available on Inferxe today?", "grounded_extract", ("Here is the honest picture", "Today you can sign up, create API keys")),  # C2
+    ("Does Inferxe have SOC 2 certification?", "grounded_extract", ("No third-party security certification",)),     # C4
 ])
-def test_e2e_phase13d_answers(v2_copy, question, status, needle):
+def test_e2e_phase13d_answers(v2_copy, question, status, needles):
     got_status, response = chat(question)
-    assert got_status == status and needle in response, (got_status, response[:200])
+    assert got_status == status and any(n in response for n in needles), (got_status, response[:200])
     assert "doesn't mention" not in response and "can't see live data" not in response
 
 
@@ -257,7 +260,10 @@ def test_e2e_c3_service_notice(v2_copy):
 def test_e2e_c5_per_token_cost(v2_copy):
     status, response = chat("How much does LLM inference cost per token on Inferxe?")
     assert status == "grounded_extract", (status, response[:200])
-    assert response.startswith("Inference pricing isn't configured yet") and "doesn't mention" not in response
+    assert (
+        response.startswith("Inference pricing isn't configured yet")
+        or response.startswith("Inference isn't charged yet")
+    ) and "doesn't mention" not in response
 
 
 def test_e2e_live_questions_unchanged(v2_copy):

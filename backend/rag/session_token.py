@@ -33,17 +33,103 @@ PREVIOUS_SECRET_ENV = "CHAT_SESSION_SECRET_PREVIOUS"
 TOKEN_VERSION = 1
 SESSION_TTL_SECONDS = 24 * 60 * 60
 MIN_SECRET_CHARS = 32
+MIN_UNIQUE_CHARS = 8
 MAX_TOKEN_CHARS = 1024
 CLOCK_SKEW_SECONDS = 60
 GUEST = "guest"
 SESSION_ID_RE = re.compile(r"^sess_[0-9a-f]{32}$")
+_PROD_STAGE_VALUES = frozenset({"prod", "production", "stage", "staging"})
+_WEAK_PLACEHOLDER_MARKERS = (
+    "changeme",
+    "change-me",
+    "your-secret",
+    "your_secret",
+    "replace-me",
+    "replace_me",
+    "placeholder",
+    "default-secret",
+    "default_secret",
+    "inferxe-secret",
+    "secret-key",
+    "secret_key",
+    "password",
+    "example",
+)
 
 logger = logging.getLogger("inferxe.rag.sessions")
 
 
+def is_production_or_staging() -> bool:
+    """True when environment markers indicate staging or production deployment."""
+    for var in ("INFERXE_ENV", "APP_ENV", "NODE_ENV"):
+        val = (os.environ.get(var) or "").strip().lower()
+        if val in _PROD_STAGE_VALUES:
+            return True
+    for hosting_var in ("RENDER", "VERCEL"):
+        raw = (os.environ.get(hosting_var) or "").strip().lower()
+        if raw and raw not in ("0", "false", "no", "off"):
+            return True
+    return False
+
+
+def validate_secret_value(value: Optional[str], *, env_name: str = SECRET_ENV) -> Optional[str]:
+    """Return a non-secret failure reason if value is weak, or None when it meets policy."""
+    cleaned = (value or "").strip()
+    if len(cleaned) < MIN_SECRET_CHARS:
+        return f"{env_name} must be at least {MIN_SECRET_CHARS} characters."
+    lowered = cleaned.lower()
+    if any(marker in lowered for marker in _WEAK_PLACEHOLDER_MARKERS):
+        return f"{env_name} uses a weak placeholder value."
+    if len(set(cleaned)) < MIN_UNIQUE_CHARS:
+        return f"{env_name} has insufficient character diversity."
+    return None
+
+
 def _secret(name: str) -> Optional[bytes]:
     value = os.environ.get(name, "").strip()
-    return value.encode("utf-8") if len(value) >= MIN_SECRET_CHARS else None
+    if not value or validate_secret_value(value, env_name=name) is not None:
+        return None
+    return value.encode("utf-8")
+
+
+def validate_secret_config() -> dict:
+    """Inspect signing secret readiness without exposing secret material."""
+    prod_or_stage = is_production_or_staging()
+    raw_current = (os.environ.get(SECRET_ENV) or "").strip()
+    raw_previous = (os.environ.get(PREVIOUS_SECRET_ENV) or "").strip()
+
+    error_code: Optional[str] = None
+    error: Optional[str] = None
+
+    if raw_current:
+        cur_err = validate_secret_value(raw_current, env_name=SECRET_ENV)
+        if cur_err:
+            error_code, error = "SessionSecretWeak", cur_err
+    elif prod_or_stage:
+        error_code = "SessionSecretMissing"
+        error = f"{SECRET_ENV} is required in production and staging environments."
+
+    if error is None and raw_previous:
+        prev_err = validate_secret_value(raw_previous, env_name=PREVIOUS_SECRET_ENV)
+        if prev_err:
+            error_code, error = "SessionSecretWeak", prev_err
+
+    return {
+        "enabled": _secret(SECRET_ENV) is not None,
+        "configured": bool(raw_current),
+        "rotation_configured": _secret(PREVIOUS_SECRET_ENV) is not None,
+        "production_or_staging": prod_or_stage,
+        "policy_valid": error is None,
+        "error_code": error_code,
+        "error": error,
+    }
+
+
+def enforce_session_secret_policy() -> None:
+    """Fail startup cleanly when production/staging runs with a missing or weak signing secret."""
+    status = validate_secret_config()
+    if status["production_or_staging"] and not status["policy_valid"]:
+        raise RuntimeError(status["error"] or f"Invalid {SECRET_ENV} configuration for production/staging.")
 
 
 def enabled() -> bool:

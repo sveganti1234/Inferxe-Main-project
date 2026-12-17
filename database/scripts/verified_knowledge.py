@@ -515,20 +515,37 @@ def build_verified_knowledge(
 
     annotated = annotate_unverified_gpus(entries, unverified_gpu_names(manifest))
     entries, removed = dedupe(entries)
+    entries = sorted(entries, key=lambda e: e["id"])
     reference = load_reference(dataset_dir, manifest_path=manifest_path)
     validation = validate_entries(entries, reference)
     validation["errors"].extend(attach_short_answers(entries, dataset_dir, manifest))
 
+    kb_payload = json.dumps(entries, indent=2, ensure_ascii=False) + "\n"
+    chunks_payload = json.dumps([to_chunk(e) for e in entries], indent=2, ensure_ascii=False) + "\n"
+    kb_sha256 = hashlib.sha256(kb_payload.encode("utf-8")).hexdigest()
+    chunks_sha256 = hashlib.sha256(chunks_payload.encode("utf-8")).hexdigest()
+    short_rel = manifest.get("short_answers")
+    short_path = os.path.join(dataset_dir, short_rel) if short_rel else ""
+    short_sha256 = None
+    if short_path and os.path.isfile(short_path):
+        with open(short_path, "rb") as f:
+            short_sha256 = hashlib.sha256(f.read()).hexdigest()
+
+    kb_version = str(manifest.get("kb_version") or manifest.get("version") or "1")
     report = {
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "manifest": _rel(manifest_path) if os.path.abspath(manifest_path).startswith(REPO_ROOT) else manifest_path,
         "manifest_version": manifest.get("version"),
+        "kb_version": kb_version,
         "last_verified": last_verified,
         "sources": sources_report,
+        "short_answers_sha256": short_sha256,
         "excluded_sources": manifest.get("excluded", []),
         "excluded_rows": excluded_rows,
         "provisional_gpu_notes": annotated,
         "total_entries": len(entries),
+        "kb_sha256": kb_sha256,
+        "chunks_sha256": chunks_sha256,
         "entries_by_status": dict(Counter(e["status"] for e in entries)),
         "entries_by_category": dict(sorted(Counter(e["category"] for e in entries).items())),
         "entries_by_source": dict(Counter(e["source_id"] for e in entries)),
@@ -540,16 +557,14 @@ def build_verified_knowledge(
     ok = not validation["errors"]
     if write and ok:
         os.makedirs(output_dir, exist_ok=True)
-        with open(os.path.join(output_dir, KB_FILENAME), "w", encoding="utf-8") as f:
-            json.dump(entries, f, indent=2, ensure_ascii=False)
-            f.write("\n")
-        with open(os.path.join(output_dir, CHUNKS_FILENAME), "w", encoding="utf-8") as f:
-            json.dump([to_chunk(e) for e in entries], f, indent=2, ensure_ascii=False)
-            f.write("\n")
+        with open(os.path.join(output_dir, KB_FILENAME), "w", encoding="utf-8", newline="\n") as f:
+            f.write(kb_payload)
+        with open(os.path.join(output_dir, CHUNKS_FILENAME), "w", encoding="utf-8", newline="\n") as f:
+            f.write(chunks_payload)
         report["written"] = True
     if write:
         os.makedirs(os.path.dirname(report_path), exist_ok=True)
-        with open(report_path, "w", encoding="utf-8") as f:
+        with open(report_path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(report, f, indent=2, ensure_ascii=False)
             f.write("\n")
     if not ok:

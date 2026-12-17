@@ -78,3 +78,17 @@ export function useAsyncResource<T>(
 export function useResourceRefreshing(): boolean {
   return useSyncExternalStore(subscribeRefreshing, isRefreshing, () => false)
 }
+
+/**
+ * Re-run `refresh` when the user comes back to this tab. A balance changed on another device
+ * is picked up from the backend instead of staying on whatever this tab loaded earlier.
+ */
+export function useRefreshWhenVisible(refresh: () => void): void {
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [refresh])
+}

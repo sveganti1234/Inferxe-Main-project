@@ -462,6 +462,7 @@ def _telemetry_recorder(api_key: Any, telemetry_repo: SupabaseTelemetryRepositor
             status=status_, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, latency_ms=latency_ms,
             error_message=error, requested_model=requested_model, request_group_id=group_id,
             attempt_no=next(attempts), route=route, **links,
+            managed_billing=bill is not None,  # the bill settles the cost; never debit the wallet a second time
         )
     return record
 

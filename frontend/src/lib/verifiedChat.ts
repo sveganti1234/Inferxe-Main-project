@@ -17,8 +17,8 @@ const PLAIN_GREETING =
   /^(h+i+|h+e+y+|h+e+l+l+o+|hiya|greetings|good\s+(morning|afternoon|evening)|namaste|thanks|thank\s+you|who\s+are\s+you|what\s+can\s+you\s+do|help)[\s!.?,]*$/i
 
 export const VERIFIED_GREETING =
-  "Hi! I'm the Inferxe AI Assistant. I can help you explore LLM models and GPU memory sizing, the Inference API " +
-  "and Playground, GPU specs and reference pricing, or general AI and GPU concepts. What would you like to explore?"
+  "Welcome to Inferxe! I'm your AI assistant. I can help you explore LLM models, AI providers, " +
+  "inference APIs, model capabilities, pricing concepts, Playground, developer integration and GPU infrastructure."
 
 export const ASSISTANT_UNAVAILABLE =
   "I can't reach the Inferxe assistant right now, so I won't guess. Please try again in a moment, or browse the docs (/docs)."

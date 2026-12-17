@@ -50,6 +50,17 @@ def v2_synthetic(env, collection, monkeypatch):
     for attr, value in {"ANSWERABILITY_CHECK": True, "LEGACY_FALLBACKS": False, "ANSWER_MODE": "generative",
                         "MAX_DISTANCE_SPECIFIC": 0.99, "MAX_DISTANCE_BROAD": 0.99}.items():
         monkeypatch.setattr(server, attr, value)
+    # Part 1 uses an ephemeral 4-chunk/64-dim collection rather than a full KB release store.
+    monkeypatch.setattr(
+        server,
+        "validate_runtime_state",
+        lambda probe_ollama=False, check_collection=True, strict_dimension=None: {
+            "ok": True,
+            "ready": True,
+            "errors": [],
+            "store_error": None,
+        },
+    )
     monkeypatch.setattr(server, "find_best_knowledge_match", lambda q: None)
     monkeypatch.setattr(server, "_kb_vocabulary_cache", {})
     monkeypatch.setattr(server, "_category_cache", {})
@@ -229,9 +240,12 @@ def _ollama_ready():
 def v2_real(env, monkeypatch, tmp_path):
     if not _ollama_ready():
         pytest.skip("Ollama with nomic-embed-text is not running")
-    from backend.rag.evaluation.run_gpu_quality_eval import ATTRS
+    from backend.rag.evaluation.run_gpu_quality_eval import ATTRS, resolve_v2_store_dir
+    src_store = resolve_v2_store_dir()
+    if not os.path.isdir(src_store):
+        pytest.skip("Verified v2 store is not available locally")
     copy = tmp_path / "chroma_db_v2"
-    shutil.copytree(os.path.join(server.PROJECT_ROOT, "database", "chroma_db_v2"), copy)
+    shutil.copytree(src_store, copy)
     settings = server.knowledge_base_settings("v2")
     settings.update(persist_dir=str(copy), answer_mode="extractive")
     for key, attr in ATTRS.items():

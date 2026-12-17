@@ -353,13 +353,16 @@ def _ollama_ready():
 def v2_copy(tmp_path_factory):
     if not _ollama_ready():
         pytest.skip("Ollama with nomic-embed-text is not running")
-    from backend.rag.evaluation.run_gpu_quality_eval import use_v2_copy
+    from backend.rag.evaluation.run_gpu_quality_eval import resolve_v2_store_dir, use_v2_copy
+    store_dir = resolve_v2_store_dir(os.path.join(server.PROJECT_ROOT, "database", "chroma_db_v2"))
+    if not os.path.isdir(store_dir):
+        pytest.skip("no validated v2 release or database/chroma_db_v2 found")
     saved = {attr: getattr(server, attr) for attr in ("KNOWLEDGE_BASE", "CHROMA_PERSIST_DIR", "COLLECTION_NAME", "QUERY_PREFIX",
              "DOCUMENT_PREFIX", "CREATE_COLLECTION_IF_MISSING", "MAX_DISTANCE_SPECIFIC", "MAX_DISTANCE_BROAD",
              "ANSWERABILITY_CHECK", "EMBEDDING_TIMEOUTS", "EMBEDDING_KEEP_ALIVE", "LEGACY_FALLBACKS", "ANSWER_MODE",
              "save_chat_history")}
     copy = tmp_path_factory.mktemp("v2") / "chroma_db_v2"
-    shutil.copytree(os.path.join(server.PROJECT_ROOT, "database", "chroma_db_v2"), copy)
+    shutil.copytree(store_dir, copy)
     use_v2_copy(server, str(copy))
     yield
     for attr, value in saved.items():

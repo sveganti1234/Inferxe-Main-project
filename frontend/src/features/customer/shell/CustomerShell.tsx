@@ -6,7 +6,7 @@ import { RefreshCw, ShieldAlert } from 'lucide-react'
 import * as authStore from '../../../lib/authStore'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { selectProfileSummary } from '../data/selectors'
-import { sectionForPath } from '../navigation'
+import { CONSOLE_BASE, sectionForPath } from '../navigation'
 import { EmptyState, ErrorState, LoadingBlock } from '../ui/states'
 import { Button, Notice } from '../ui/primitives'
 import { CustomerToastViewport } from '../ui/CustomerToast'
@@ -150,7 +150,11 @@ export function CustomerShell() {
       // leaving copy keeps showing its own route.
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.div
-          key={location.pathname}
+          key={
+            location.pathname.startsWith(`${CONSOLE_BASE}/gpus/serverless`)
+              ? `${CONSOLE_BASE}/gpus/serverless`
+              : location.pathname
+          }
           className="cx-page"
           initial={reduceMotion ? false : { opacity: 0, y: 10, filter: 'blur(6px)' }}
           animate={{ opacity: 1, y: 0, filter: 'blur(0px)', transitionEnd: { filter: 'none' } }}

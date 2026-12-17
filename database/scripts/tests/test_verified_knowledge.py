@@ -337,7 +337,8 @@ def test_v2_indexer_builds_a_separate_collection(tmp_path):
     import chromadb
     import index_verified_knowledge as iv
 
-    v1_before = _sha(os.path.join(iv.V1_PERSIST_DIR, "chroma.sqlite3"))
+    v1_db = os.path.join(iv.V1_PERSIST_DIR, "chroma.sqlite3")
+    v1_before = _sha(v1_db) if os.path.exists(v1_db) else None
     _build(DATASETS, tmp_path)
     kb, chunks = tmp_path / "out" / vk.KB_FILENAME, tmp_path / "out" / vk.CHUNKS_FILENAME
     persist = tmp_path / "chroma_v2"
@@ -362,7 +363,10 @@ def test_v2_indexer_builds_a_separate_collection(tmp_path):
         iv.build_v2(chunks_path=str(chunks), kb_path=str(kb), persist_dir=str(persist), embed_fn=_fake_embedding, manifest_path=None)
     assert iv.build_v2(chunks_path=str(chunks), kb_path=str(kb), persist_dir=str(persist), replace=True,
                        embed_fn=_fake_embedding, manifest_path=None)["indexed_chunks"] == n
-    assert _sha(os.path.join(iv.V1_PERSIST_DIR, "chroma.sqlite3")) == v1_before
+    if v1_before is not None:
+        assert _sha(v1_db) == v1_before
+    else:
+        assert not os.path.exists(v1_db)
 
 
 def test_v2_embedding_failure_creates_nothing(tmp_path):

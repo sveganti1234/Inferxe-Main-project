@@ -109,8 +109,12 @@ def chat(message, organization_id=None):
 
 def test_v1_is_the_default_and_keeps_its_settings():
     if not os.environ.get("RAG_KNOWLEDGE_BASE"):
-        assert server.KNOWLEDGE_BASE == "v1"
-        assert server.COLLECTION_NAME == "inferxe_knowledge_base" and server.QUERY_PREFIX == ""
+        if server.ACTIVE_RELEASE_ID:
+            assert server.KNOWLEDGE_BASE == "v2"
+            assert server.COLLECTION_NAME == "inferxe_knowledge_base_v2" and server.QUERY_PREFIX == "search_query: "
+        else:
+            assert server.KNOWLEDGE_BASE == "v1"
+            assert server.COLLECTION_NAME == "inferxe_knowledge_base" and server.QUERY_PREFIX == ""
     v1 = server.knowledge_base_settings("v1")
     assert v1["collection"] == "inferxe_knowledge_base"
     assert (v1["query_prefix"], v1["document_prefix"]) == ("", "")
@@ -121,7 +125,10 @@ def test_v1_is_the_default_and_keeps_its_settings():
 def test_v2_has_its_own_directory_collection_and_prefixes():
     v1, v2 = server.knowledge_base_settings("v1"), server.knowledge_base_settings("v2")
     assert v2["persist_dir"] != v1["persist_dir"]
-    assert os.path.normpath(v2["persist_dir"]).endswith(os.path.join("database", "chroma_db_v2"))
+    if v2.get("release_id"):
+        assert os.path.normpath(v2["persist_dir"]).endswith(os.path.join("database", "chroma_db_releases", v2["release_id"]))
+    else:
+        assert os.path.normpath(v2["persist_dir"]).endswith(os.path.join("database", "chroma_db_v2"))
     assert v2["collection"] == "inferxe_knowledge_base_v2" != v1["collection"]
     assert (v2["query_prefix"], v2["document_prefix"]) == ("search_query: ", "search_document: ")
     assert v2["create_if_missing"] is False
@@ -308,12 +315,14 @@ REAL_V2_CASES = [
 
 @pytest.fixture(scope="module")
 def real_v2_copy(tmp_path_factory):
-    if not os.path.isdir(REAL_V2_DIR):
-        pytest.skip("database/chroma_db_v2 has not been built")
+    from backend.rag.evaluation.run_gpu_quality_eval import resolve_v2_store_dir
+    store_dir = resolve_v2_store_dir(REAL_V2_DIR)
+    if not os.path.isdir(store_dir):
+        pytest.skip("no validated v2 release or database/chroma_db_v2 found")
     if not _ollama_has_nomic():
         pytest.skip("Ollama with nomic-embed-text is not running")
     copy = tmp_path_factory.mktemp("v2copy") / "chroma_db_v2"
-    shutil.copytree(REAL_V2_DIR, copy)
+    shutil.copytree(store_dir, copy)
     return copy
 
 

@@ -178,7 +178,7 @@ def create_app_engine(db_url: str = DATABASE_URL):
         # Hold at most one idle connection to share Supavisor slots,
         # while allowing brief overflow when concurrent requests overlap.
         engine_kwargs["pool_size"] = 1
-        engine_kwargs["max_overflow"] = 0
+        engine_kwargs["max_overflow"] = 2
         engine_kwargs["pool_timeout"] = 5
         engine_kwargs["pool_recycle"] = 180
         engine_url = db_url_parsed
