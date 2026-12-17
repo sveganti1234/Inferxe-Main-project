@@ -211,6 +211,8 @@ def sync_customer_profile_endpoint(
             phone_number=phone_number,
             auth_time=auth_time,
         )
+        if claims.get("email_verified") in (True, "true"):
+            NotificationService.grant_welcome_credit_safe(user.user_id)
         return {"ok": True, "profile": profile}
     except ProfileConflictError as pce:
         raise HTTPException(
