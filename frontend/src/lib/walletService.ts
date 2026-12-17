@@ -16,6 +16,30 @@ const NOTIFICATIONS_API_BASE =
   (import.meta.env.VITE_NOTIFICATIONS_API_ENDPOINT as string | undefined)?.replace(/\/$/, '') ||
   ''
 
+/** Old per-browser balance cache. The wallet balance lives in the database, never in localStorage. */
+const LEGACY_WALLET_BALANCE_KEY = 'inferxe_demo_wallet_balance_v1'
+
+/**
+ * Drop leftover browser copies of the wallet balance (including per-user keys).
+ * A balance stored on one device cannot be the balance shown on another.
+ */
+export function clearLegacyLocalWalletBalance(): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    const stale: string[] = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (!key) continue
+      if (key === LEGACY_WALLET_BALANCE_KEY || key.startsWith(`${LEGACY_WALLET_BALANCE_KEY}_`)) {
+        stale.push(key)
+      }
+    }
+    for (const key of stale) localStorage.removeItem(key)
+  } catch {
+    /* private mode or blocked storage */
+  }
+}
+
 export interface WalletBalance {
   user_id: string
   balance: number
@@ -126,9 +150,12 @@ export async function fetchWalletBalance(): Promise<{
       return demoTokenError()
     }
 
+    clearLegacyLocalWalletBalance()
+
     const res = await fetch(`${NOTIFICATIONS_API_BASE}/api/wallet/balance`, {
       method: 'GET',
       headers: getAuthHeaders(session.token),
+      cache: 'no-store',
     })
 
     if (res.status === 401) {
@@ -260,6 +287,7 @@ export async function fetchWalletTransactionHistory(
       {
         method: 'GET',
         headers: getAuthHeaders(session.token),
+        cache: 'no-store',
       },
     )
 

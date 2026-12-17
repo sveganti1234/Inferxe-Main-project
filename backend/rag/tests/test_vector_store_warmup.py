@@ -31,6 +31,12 @@ class FakeClient:
 @pytest.fixture(autouse=True)
 def fake_chromadb(monkeypatch):
     FakeClient.instances, FakeClient.delay, FakeClient.fail = [], 0.0, False
+    monkeypatch.setattr(server, "KNOWLEDGE_BASE", "v1")
+    monkeypatch.setattr(server, "CREATE_COLLECTION_IF_MISSING", True)
+    monkeypatch.setattr(server, "EXPECTED_KB_EMBEDDING_DIMENSION", None)
+    monkeypatch.setattr(server, "ACTIVE_RELEASE_ID", None)
+    monkeypatch.setattr(server, "ACTIVE_RELEASE_PERSIST_DIR", None)
+    monkeypatch.setattr(server, "EXPECTED_CHUNKS", None)
     monkeypatch.setitem(sys.modules, "chromadb", types.SimpleNamespace(PersistentClient=FakeClient))
     monkeypatch.setattr(server, "_collection", None)
     monkeypatch.setattr(server, "_chroma_client", None)

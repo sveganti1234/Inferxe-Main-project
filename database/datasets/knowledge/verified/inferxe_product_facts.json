@@ -1,0 +1,1143 @@
+[
+  {
+    "id": "inferxe-overview",
+    "category": "platform_overview",
+    "status": "available",
+    "question": "What is Inferxe?",
+    "aliases": [
+      "Tell me about Inferxe",
+      "What does Inferxe do?",
+      "Explain this platform",
+      "What services does Inferxe provide?",
+      "Tell me about this website",
+      "What is this website?",
+      "What is this site about?",
+      "What does this website do?"
+    ],
+    "answer": "Inferxe is an AI infrastructure platform from Automatrix, an LLM marketplace built around the vision of \"one API, many GPU providers\". It brings model discovery, inference tools, and GPU planning together in one place.\n\nToday you can create an account, generate API keys, explore open-weight models in the LLM catalog with the GPU memory estimator, and compare NVIDIA GPU specifications and reference pricing on /gpus and /pricing. The Inference API (POST /api/v1/inference) and console Playground are implemented for running prompts against configured NVIDIA-hosted models, though their availability on the live site is not verified yet. Self-service GPU rental, custom model deployment, real payments, and streaming are not available yet. You can start with the Quick Start guide (/docs/quick-start) or tell me whether you want to explore models, API access, or GPU pricing comparisons.",
+    "links": [
+      "/docs/quick-start",
+      "/platform"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/site.ts",
+      "frontend/src/data/docs.ts",
+      "backend/inference/routes.py",
+      "backend/llm_portal/router.py"
+    ]
+  },
+  {
+    "id": "whats-available",
+    "category": "platform_overview",
+    "status": "available",
+    "question": "What is available on Inferxe today and what is still coming?",
+    "aliases": [
+      "Which features are live?",
+      "What is not available yet?",
+      "What is the current status of Inferxe?"
+    ],
+    "answer": "Here is the current availability across Inferxe features:\n\nAvailable now: account sign-up and sign-in, API key creation and revocation, platform documentation, the GPU specifications and pricing catalogue (reference rates), and the open-weight LLM catalog with its GPU memory estimator.\n\nImplemented (live-site availability not verified): the Inference API (POST /api/v1/inference), the console Inference playground, workspace file storage, and the /llm chat portal.\n\nDemo or simulated only: notebook sessions (simulated without provisioning a GPU), wallet top-ups (not self-service), and demo checkout, coupons, rewards, and orders (no real charges).\n\nPlanned / not available yet: self-service GPU deployment provisioning for customers, multi-provider GPU routing, real payments, response streaming, embeddings, fine-tuning, an OpenAI-compatible API, and a Python SDK.",
+    "links": [
+      "/docs/console-overview"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts",
+      "frontend/src/features/customer/navigation.ts",
+      "backend/inference/service.py",
+      "backend/inference/gpu_deployment_service.py",
+      "backend/notifications/payments.py",
+      "backend/notifications/router.py",
+      "backend/scripts/render-gateway.mjs"
+    ]
+  },
+  {
+    "id": "company",
+    "category": "company",
+    "status": "reference",
+    "question": "Who builds Inferxe?",
+    "aliases": [
+      "Which company is behind Inferxe?",
+      "About Inferxe"
+    ],
+    "answer": "Inferxe is a product of Automatrix. The website describes its current stage as \"MVP in build\". For partnerships, early access or anything else about the company, please use the Contact page.",
+    "links": [
+      "/company",
+      "/contact"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/site.ts",
+      "frontend/src/pages/Contact.tsx"
+    ]
+  },
+  {
+    "id": "account-sign-up",
+    "category": "account",
+    "status": "available",
+    "question": "How do I create an Inferxe account?",
+    "aliases": [
+      "How do I sign up?",
+      "How do I register on Inferxe?"
+    ],
+    "answer": "Click Sign up in the top navigation of the Inferxe website. Enter your full name, work email and a password; your phone number and organization are optional. Passwords need at least 8 characters, with an uppercase letter, a lowercase letter and a number, and you need to accept the Terms of Service and Privacy Policy. Inferxe then emails you a 6-digit verification code. Enter it to confirm your account. If it does not arrive, check your spam folder or use Resend once the timer finishes. After that you can sign in and you land on the console overview.",
+    "links": [
+      "/signup",
+      "/docs/quick-start"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#quick-start",
+      "frontend/src/pages/Login.tsx"
+    ]
+  },
+  {
+    "id": "account-sign-in",
+    "category": "account",
+    "status": "available",
+    "question": "How do I sign in to Inferxe?",
+    "aliases": [
+      "How can I log in?",
+      "Login help"
+    ],
+    "answer": "Open the sign-in form from the top navigation and enter your email and password. The form also offers Continue with GitHub and Continue with Google; if one of those fails, sign in with your email and password instead. If you closed the window before verifying your email, signing in with that address takes you back to the verification step. After signing in you land on the console overview.",
+    "links": [
+      "/login",
+      "/dashboard/app"
+    ],
+    "source_of_truth": [
+      "frontend/src/pages/Login.tsx",
+      "frontend/src/data/docs.ts#quick-start"
+    ]
+  },
+  {
+    "id": "account-forgot-password",
+    "category": "account",
+    "status": "available",
+    "question": "I forgot my password. How do I reset it?",
+    "aliases": [
+      "Reset my password",
+      "I can't access my account"
+    ],
+    "answer": "On the sign-in form choose Forgot password and enter your account email. If an account exists for that email, Inferxe sends you a password reset code. Enter the code together with your new password, then sign in with the new password. If you still cannot get in, reach the team through the Contact page.",
+    "links": [
+      "/forgot-password",
+      "/contact"
+    ],
+    "source_of_truth": [
+      "frontend/src/pages/Login.tsx"
+    ]
+  },
+  {
+    "id": "account-settings",
+    "category": "account",
+    "status": "available",
+    "question": "How do I change my name or password?",
+    "aliases": [
+      "Can I change my email?",
+      "Update my profile"
+    ],
+    "answer": "Open Settings in the console. You can edit your display name and change your password there. Your sign-in email is tied to your Inferxe account and cannot be changed from the console.",
+    "links": [
+      "/dashboard/app/settings",
+      "/docs/faq"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#faq"
+    ]
+  },
+  {
+    "id": "api-inference-endpoint",
+    "category": "inference_api",
+    "status": "implemented_unverified",
+    "question": "How do I call the Inferxe Inference API?",
+    "aliases": [
+      "What is the Inferxe inference endpoint?",
+      "How do I send a prompt with the API?",
+      "How do I integrate with the Inferxe API?"
+    ],
+    "answer": "Send an authenticated POST request to /api/v1/inference with your Inferxe API key as a bearer token (Authorization: Bearer <INFERXE_API_KEY>) and a JSON body. Use a key from the API keys page, not your console sign-in.\n\nRequest fields:\n- prompt (string, required): the text to send to the model.\n- max_tokens (integer 1-4096, optional, default 300).\n- temperature (number 0-2, optional, default 0.2).\n- model (string, optional): only models the operator has enabled are accepted; anything else returns HTTP 422 with the list of supported models. Leave it out to use the server's default model.\n\nThe response contains success, provider, model, response (the generated text) and usage with prompt_tokens, completion_tokens and total_tokens.\n\nStatus: the endpoint is implemented and calls NVIDIA-hosted models when the server's provider is configured. Whether it is enabled on the live site has not been verified; if the provider is not configured, requests return HTTP 503.",
+    "links": [
+      "/docs/inference-api",
+      "/dashboard/app/api-keys"
+    ],
+    "source_of_truth": [
+      "backend/inference/routes.py",
+      "backend/inference/schemas.py",
+      "backend/inference/service.py",
+      "backend/providers/nvidia/nvidia_provider.py"
+    ]
+  },
+  {
+    "id": "api-inference-example",
+    "category": "inference_api",
+    "status": "implemented_unverified",
+    "question": "Can you show an example request to the Inferxe Inference API?",
+    "aliases": [
+      "curl example for Inferxe",
+      "Python example for the Inferxe API"
+    ],
+    "answer": "Here is a minimal request. Replace <your-inferxe-host> with the endpoint URL shown on your API keys page.\n\ncURL:\ncurl -X POST https://<your-inferxe-host>/api/v1/inference \\\n  -H \"Authorization: Bearer $INFERXE_API_KEY\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"prompt\": \"Explain tensor parallelism in two sentences.\", \"max_tokens\": 300, \"temperature\": 0.2}'\n\nPython:\nimport os, requests\nr = requests.post(\n    \"https://<your-inferxe-host>/api/v1/inference\",\n    headers={\"Authorization\": f\"Bearer {os.environ['INFERXE_API_KEY']}\"},\n    json={\"prompt\": \"Explain tensor parallelism in two sentences.\", \"max_tokens\": 300},\n    timeout=60,\n)\nr.raise_for_status()\nprint(r.json()[\"response\"], r.json()[\"usage\"])\n\nYou can also try it without code in the Inference playground. The endpoint's availability on the live site has not been verified.",
+    "links": [
+      "/docs/inference-api",
+      "/dashboard/app/playground"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#inference-api",
+      "backend/inference/schemas.py"
+    ]
+  },
+  {
+    "id": "api-errors",
+    "category": "inference_api",
+    "status": "implemented_unverified",
+    "question": "What do the Inferxe Inference API error codes mean?",
+    "aliases": [
+      "Why am I getting a 401 error?",
+      "What does HTTP 503 mean on Inferxe?",
+      "Inferxe API returned 429"
+    ],
+    "answer": "- 401: the API key was rejected. It may be invalid, revoked or expired.\n- 403: this account is not allowed to run inference.\n- 422: the request body is invalid, or you asked for a model that is not enabled (the error lists the supported models).\n- 429: rate limited, including when the upstream model provider's limit is reached. Wait a moment and try again.\n- 502 / 503: the inference service or its model provider is unavailable, the provider is not configured on the server, or the service is at capacity. Retry after the Retry-After header.\n- 504: the model provider timed out. Try again.\n- 500: an unexpected server error.\n\nThe Inference API's availability on the live site has not been verified, so a 503 can also mean the service is not enabled there.",
+    "links": [
+      "/docs/inference-api"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#inference-api",
+      "backend/inference/service.py",
+      "backend/inference/auth.py",
+      "backend/inference/routes.py"
+    ]
+  },
+  {
+    "id": "api-limits",
+    "category": "inference_api",
+    "status": "implemented_unverified",
+    "question": "Are there rate limits or usage limits on the Inferxe API?",
+    "aliases": [
+      "Is the Inferxe API free and unlimited?",
+      "Concurrency limits for inference",
+      "What is the maximum number of output tokens per request?",
+      "How many requests per minute can I send?"
+    ],
+    "answer": "Yes, there are limits and no unlimited free access: every request needs a valid API key. Inferxe's gateway allows each API key up to 120 requests per minute across the Inference API and the other API-key endpoints; above that you get HTTP 429 with a Retry-After header. By default the inference service runs at most 8 requests at a time, and a request that waits more than 2 seconds for a free slot gets HTTP 503 with a Retry-After header. The upstream model provider can also rate-limit, which returns HTTP 429. Each request can ask for 1-4096 output tokens (default 300). Operators can tune these limits, so the values on the live site may differ. Availability of the Inference API on the live site has not been verified.",
+    "links": [
+      "/docs/inference-api"
+    ],
+    "source_of_truth": [
+      "backend/inference/routes.py",
+      "backend/inference/supabase_config.py",
+      "backend/inference/service.py",
+      "backend/inference/schemas.py",
+      "backend/scripts/rateLimit.mjs"
+    ]
+  },
+  {
+    "id": "api-models",
+    "category": "inference_api",
+    "status": "implemented_unverified",
+    "question": "Which model answers my Inferxe API requests?",
+    "aliases": [
+      "Can I choose the model in the API?",
+      "What LLM does Inferxe use?",
+      "Does Inferxe support NVIDIA models?",
+      "What is the context length of the default model?",
+      "Is there an endpoint that lists the available models?",
+      "Does Inferxe fall back to another LLM provider if NVIDIA is down?",
+      "Is there failover between model providers?"
+    ],
+    "answer": "The server uses a default model chosen by the operator; out of the box that is NVIDIA's nvidia/nemotron-3.5-bolt-e4b. Operators can enable additional models, and you can then select one with the optional model field. Models that are not enabled are rejected with HTTP 422, and that error lists the supported models; there is no separate endpoint that lists them. Every response reports the model that actually ran. NVIDIA is the only model provider today: there is no automatic fallback or failover to another provider, so if NVIDIA is unavailable or times out the API returns an error (HTTP 502, 503 or 504) and you can retry. Inferxe's documentation does not state the default model's context length. Some docs pages still say the model field is ignored; the current API honours it for enabled models. Availability of the Inference API on the live site has not been verified.",
+    "links": [
+      "/docs/inference-api"
+    ],
+    "source_of_truth": [
+      "backend/inference/schemas.py",
+      "backend/inference/service.py",
+      "backend/providers/nvidia/nvidia_provider.py",
+      "backend/llm_portal/provider.py"
+    ]
+  },
+  {
+    "id": "api-keys",
+    "category": "api_keys",
+    "status": "available",
+    "question": "How do I create and manage Inferxe API keys?",
+    "aliases": [
+      "Where do I find my API key?",
+      "How do I revoke an API key?",
+      "Generate an API key"
+    ],
+    "answer": "Open API keys in the console and click Create Demo Key. Copy the key straight away: the full key is shown only once, and afterwards the console shows only a masked version. Store it in an environment variable (for example INFERXE_API_KEY) or a secrets manager, never in source code or client-side apps. Use separate keys for separate apps so you can revoke one without affecting the others. Revoke a key from the same page; requests that use a revoked key are rejected with HTTP 401.",
+    "links": [
+      "/dashboard/app/api-keys",
+      "/docs/api-keys"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#api-keys",
+      "backend/inference/routes.py"
+    ]
+  },
+  {
+    "id": "api-openai-compatibility",
+    "category": "inference_api",
+    "status": "unavailable",
+    "question": "Is the Inferxe API compatible with the OpenAI or Anthropic APIs?",
+    "aliases": [
+      "Can I use the OpenAI SDK with Inferxe?",
+      "Does Inferxe support GPT or Claude models?"
+    ],
+    "answer": "Not today. Inferxe's public API is POST /api/v1/inference with its own simple request body (prompt, max_tokens, temperature and an optional model). There is no OpenAI-compatible or Anthropic-compatible endpoint, so the OpenAI and Anthropic SDKs cannot be pointed at Inferxe directly. On the server side Inferxe talks to NVIDIA's OpenAI-compatible service to run models, but that connection is internal and not exposed to customers. Inferxe does not host GPT or Claude models.",
+    "links": [
+      "/docs/inference-api"
+    ],
+    "source_of_truth": [
+      "backend/inference/routes.py",
+      "backend/providers/nvidia/nvidia_provider.py",
+      "backend/llm_portal/provider.py"
+    ]
+  },
+  {
+    "id": "api-sdk",
+    "category": "inference_api",
+    "status": "unavailable",
+    "question": "Is there an Inferxe Python SDK or CLI?",
+    "aliases": [
+      "Inferxe SDK",
+      "Inferxe command line tool"
+    ],
+    "answer": "Not yet. The Python SDK is listed as coming soon in the docs, and there is no Inferxe command-line tool. You can call the API today with any HTTP client, such as curl, Python requests or httpx.",
+    "links": [
+      "/docs/inference-api"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts"
+    ]
+  },
+  {
+    "id": "llm-portal",
+    "category": "llm_portal",
+    "status": "implemented_unverified",
+    "question": "What is the Inferxe /llm chat portal?",
+    "aliases": [
+      "How does Inferxe prompt routing work?",
+      "What are the fast, code and reasoning routes?",
+      "Does Inferxe automatically route my request to the best model?",
+      "Is there intelligent model routing?"
+    ],
+    "answer": "/llm is a chat portal for signed-in users that routes each prompt to a code, reasoning, or fast route based on message intent and length. Each route runs the operator-configured NVIDIA-hosted model (defaulting to nvidia/nemotron-3.5-bolt-e4b), with no fallback to another provider and a shared 30 requests-per-minute budget without saving conversations. The portal UI is built, though its availability on the live site has not been verified.",
+    "links": [
+      "/llm"
+    ],
+    "source_of_truth": [
+      "backend/llm_portal/router.py",
+      "backend/llm_portal/model_router.py",
+      "backend/llm_portal/config.py",
+      "backend/llm_portal/provider.py",
+      "backend/scripts/render-gateway.mjs"
+    ]
+  },
+  {
+    "id": "playground",
+    "category": "console",
+    "status": "implemented_unverified",
+    "question": "How does the Inference playground work?",
+    "aliases": [
+      "Why is the playground disabled?",
+      "Try the API in the browser"
+    ],
+    "answer": "The Inference playground lets you try the Inference API from your browser: paste an API key, write a prompt, adjust max_tokens and temperature, and run it. It runs only when the inference service reports that its model provider is configured, and it checks this again before every run. If the provider is missing or the service cannot be reached, running is disabled and the console tells you why. Availability on the live site has not been verified.",
+    "links": [
+      "/dashboard/app/playground",
+      "/docs/faq"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#faq",
+      "frontend/src/features/customer/data/help.ts"
+    ]
+  },
+  {
+    "id": "pricing-overview",
+    "category": "pricing",
+    "status": "planning_rate",
+    "pricing_type": "inferxe_planning_list_rate",
+    "question": "How much does Inferxe cost?",
+    "aliases": [
+      "What are Inferxe's prices?",
+      "GPU pricing on Inferxe",
+      "Is Inferxe free?"
+    ],
+    "answer": "Inferxe isn't billing for GPU time or inference yet. The Pricing page shows indicative planning list rates for three GPUs: NVIDIA L4 at ₹60/hr, NVIDIA L40S at ₹100/hr and NVIDIA H100 SXM at ₹275/hr. Each is an indicative planning list rate, not a billed price, and you cannot buy capacity at these rates today. Next to them the page shows provider reference rates for comparison, each labelled with its source; only some of those sources state a date. Inference API requests are recorded without a cost and are not charged to your wallet.",
+    "links": [
+      "/pricing",
+      "/docs/billing"
+    ],
+    "source_of_truth": [
+      "database/datasets/pricing/dataset_2_gpu_cloud_pricing.json",
+      "backend/inference/catalog.py",
+      "frontend/src/lib/pricingCatalog.ts",
+      "frontend/src/data/docs.ts#billing"
+    ]
+  },
+  {
+    "id": "pricing-inference-cost",
+    "category": "pricing",
+    "status": "unavailable",
+    "question": "What does inference cost on Inferxe?",
+    "aliases": [
+      "How is token usage billed?",
+      "Am I charged per token?",
+      "How much does inference cost per token?",
+      "What is the price per million tokens?"
+    ],
+    "answer": "Inference pricing isn't configured yet. Requests to the Inference API are recorded with their token usage but without a cost, and nothing is charged to your wallet, so the console shows \"Pricing not configured\" instead of a number.",
+    "links": [
+      "/docs/billing",
+      "/dashboard/app/usage"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#billing",
+      "frontend/src/features/customer/data/help.ts"
+    ]
+  },
+  {
+    "id": "gpu-providers",
+    "category": "providers",
+    "status": "reference",
+    "question": "Which GPU cloud providers does Inferxe work with?",
+    "aliases": [
+      "Is Inferxe integrated with JarvisLabs or RunPod?",
+      "Who supplies the GPUs?",
+      "Does Inferxe have its own data centres?"
+    ],
+    "answer": "Inferxe's GPU catalogue includes reference rate cards from four providers: JarvisLabs.ai, E2E Networks, Yotta Data Services (Shakti Cloud) and Tata Communications Vayu. These are catalogue references only: no provider reports live capacity through Inferxe, and you cannot launch GPU instances from Inferxe today. Inferxe operates as a software layer where compute would come from partner GPU providers rather than Inferxe-owned facilities.",
+    "links": [
+      "/pricing"
+    ],
+    "source_of_truth": [
+      "database/datasets/pricing/dataset_2_gpu_cloud_pricing.json",
+      "backend/inference/catalog.py",
+      "backend/providers/registry.py",
+      "backend/providers/jarvislabs/config.py",
+      "backend/providers/runpod/config.py",
+      "frontend/src/data/content.ts"
+    ]
+  },
+  {
+    "id": "gpu-deployments",
+    "category": "deployments",
+    "status": "unavailable",
+    "question": "Can I rent a GPU or deploy a model on Inferxe?",
+    "aliases": [
+      "How do I launch a GPU instance?",
+      "Can I reserve or book a GPU?",
+      "How do I deploy my model?"
+    ],
+    "answer": "Not yet. Self-service GPU deployment is not available to customers. The Deployments page shows any records on your account read-only, and a recorded status does not mean a GPU is running. The backend has a deployment lifecycle (create, stop, resume, terminate), but it only runs once an operator enables a real GPU provider, and that has not been verified on the live site. In the meantime you can size your model with the LLM catalog's memory estimator, compare reference rates on the Pricing page and save listings to your wishlist. If you need dedicated capacity, contact the team.",
+    "links": [
+      "/dashboard/app/deployments",
+      "/llm/models",
+      "/pricing",
+      "/contact"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#faq",
+      "backend/inference/gpu_deployment_service.py",
+      "backend/providers/registry.py"
+    ]
+  },
+  {
+    "id": "gpu-marketplace",
+    "category": "gpus",
+    "status": "reference",
+    "question": "What is the GPU marketplace in the Inferxe console?",
+    "aliases": [
+      "Why are there no GPUs in the marketplace?",
+      "GPU listings"
+    ],
+    "answer": "The GPU marketplace lists GPU capacity with its VRAM, architecture, location and status. You can filter by hardware family, provider or region, sort by price, and save listings to your wishlist. Until providers publish live capacity, it shows a clearly labelled sample dataset so you can see how listings look. Ordering from a listing is not available yet.",
+    "links": [
+      "/dashboard/app/gpus",
+      "/docs/choosing-a-gpu"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#choosing-a-gpu",
+      "frontend/src/features/customer/data/marketplace.ts"
+    ]
+  },
+  {
+    "id": "gpu-memory-estimator",
+    "category": "model_sizing",
+    "status": "available",
+    "question": "How do I know whether a model fits on a GPU?",
+    "aliases": [
+      "How much VRAM do I need for my model?",
+      "Which GPU should I choose for my model?",
+      "GPU memory estimator"
+    ],
+    "answer": "Use Estimate fit in the LLM catalog. It sizes a model as weights plus KV cache plus runtime overhead and compares the total with 90% of each GPU's memory. As a rule of thumb, weights take about 2 bytes per parameter in FP16/BF16, about 1 byte in FP8/INT8 and about half a byte in 4-bit formats, and the KV cache grows with context length and the number of concurrent requests. Treat the result as a planning figure, not a guarantee; the decode speed it shows is a theoretical upper bound from memory bandwidth, not a benchmark. Tell me the model and context length you have in mind and I can point you to the matching sizing reference.",
+    "links": [
+      "/llm/models",
+      "/docs/choosing-a-gpu"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#choosing-a-gpu",
+      "backend/inference/routing.py",
+      "frontend/src/lib/calc.ts"
+    ]
+  },
+  {
+    "id": "console-overview",
+    "category": "console",
+    "status": "available",
+    "question": "What is in the Inferxe console?",
+    "aliases": [
+      "What can I do in the dashboard?",
+      "Customer console guide"
+    ],
+    "answer": "The console at /dashboard/app has these sections:\n- Overview: a summary of your workspace.\n- LLM catalog: open-weight model specifications and the GPU memory estimator (reference).\n- GPU marketplace: GPU capacity listed by providers; a labelled sample until providers publish.\n- Inference playground: try the Inference API from the browser.\n- Deployments: read-only records; provisioning is not available yet.\n- Wishlist: GPU listings you saved.\n- Workspace storage: your files, datasets and model weights.\n- API keys and SSH keys (with notebook sessions, which are simulated).\n- Usage & analytics, Notifications, and Billing & wallet (demo top-ups).\n- Payment & checkout, Orders and Rewards: demos, no real money.\n- Profile & settings, and Help.",
+    "links": [
+      "/dashboard/app",
+      "/docs/console-overview"
+    ],
+    "source_of_truth": [
+      "frontend/src/features/customer/navigation.ts",
+      "frontend/src/data/docs.ts#console-overview"
+    ]
+  },
+  {
+    "id": "console-status-labels",
+    "category": "console",
+    "status": "available",
+    "question": "What do the Live, Reference, Simulated and Unavailable labels mean?",
+    "aliases": [
+      "Status labels in the console"
+    ],
+    "answer": "Some console sections show a label so you always know what the data is. Live means it comes from your real account or Inferxe services. Reference means static information, such as model specifications and estimates, not live availability or pricing. Simulated means the records are real but the runtime behind them is simulated, so nothing is provisioned. Unavailable means the capability does not exist yet.",
+    "links": [
+      "/docs/console-overview"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#console-overview"
+    ]
+  },
+  {
+    "id": "usage-analytics",
+    "category": "console",
+    "status": "implemented_unverified",
+    "question": "Where can I see my API usage?",
+    "aliases": [
+      "Usage and analytics",
+      "How many tokens have I used?"
+    ],
+    "answer": "Open Usage & analytics in the console. It shows request counts, tokens, latency and success rate for the inference requests recorded against your API keys. Days are UTC calendar days, and latency percentiles such as p95 appear only after enough requests (20) to be meaningful. Inference is not charged today, so there is no cost figure. Availability on the live site has not been verified.",
+    "links": [
+      "/dashboard/app/usage"
+    ],
+    "source_of_truth": [
+      "frontend/src/features/customer/data/usage.ts",
+      "backend/inference/routes.py",
+      "frontend/src/features/customer/data/help.ts"
+    ]
+  },
+  {
+    "id": "billing-wallet",
+    "category": "billing",
+    "status": "unavailable",
+    "question": "How do I add money to my Inferxe wallet?",
+    "aliases": [
+      "How do payments work on Inferxe?",
+      "How do I pay?",
+      "Wallet top-up",
+      "Billing on Inferxe",
+      "Can I top up my wallet?",
+      "Are wallet top-ups real?"
+    ],
+    "answer": "Open Billing & wallet in the console to see your balance and transaction history. Adding money yourself is not available on the live site yet: Inferxe's hosting configuration keeps self-service top-ups switched off, so Add money is refused with \"Wallet top-ups are not self-service yet\" and asks you to contact Inferxe support. Administrators can credit a wallet, and every credit is recorded with a reason. No real payment method is connected: a payment-gateway integration exists in the code but is switched off. Inference is not charged to your wallet today.",
+    "links": [
+      "/dashboard/app/billing",
+      "/docs/billing"
+    ],
+    "source_of_truth": [
+      "backend/notifications/router.py",
+      "render.yaml",
+      "frontend/src/features/customer/pages/BillingPage.tsx",
+      "backend/notifications/payments.py"
+    ]
+  },
+  {
+    "id": "checkout-orders-rewards",
+    "category": "billing",
+    "status": "demo",
+    "question": "Are checkout, coupons, orders and rewards real?",
+    "aliases": [
+      "Do coupon codes work?",
+      "Is the checkout real?",
+      "Referral discounts"
+    ],
+    "answer": "No, these are demos. Payment & checkout simulates a reservation and no real currency is transferred. The coupon codes and referral discounts on the Rewards page are demo values, and orders are recorded in a demo Orders ledger. Nothing you check out there provisions a GPU or charges you.",
+    "links": [
+      "/dashboard/app/checkout",
+      "/dashboard/app/orders",
+      "/dashboard/app/rewards"
+    ],
+    "source_of_truth": [
+      "frontend/src/features/customer/pages/CheckoutPage.tsx",
+      "frontend/src/features/customer/navigation.ts"
+    ]
+  },
+  {
+    "id": "ssh-keys",
+    "category": "console",
+    "status": "available",
+    "question": "How do I add an SSH key to Inferxe?",
+    "aliases": [
+      "Register an SSH public key",
+      "SSH access to a GPU"
+    ],
+    "answer": "Open SSH keys in the console, click Add Public SSH Key and paste the contents of your public key file (the .pub file). Never share your private key. To create a key pair run ssh-keygen -t ed25519 -C \"you@company.com\" and then print the public key with cat ~/.ssh/id_ed25519.pub. Nothing uses the keys yet: GPU deployments are not available and notebook sessions are simulated, so there is no server to connect to.",
+    "links": [
+      "/dashboard/app/ssh-keys",
+      "/docs/ssh-keys"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#ssh-keys",
+      "backend/inference/routes.py",
+      "frontend/src/features/customer/pages/SshKeysPage.tsx"
+    ]
+  },
+  {
+    "id": "notebooks",
+    "category": "console",
+    "status": "simulated",
+    "question": "Can I connect to a notebook or Jupyter session on Inferxe?",
+    "aliases": [
+      "Jupyter notebook on a GPU",
+      "Notebook sessions"
+    ],
+    "answer": "Not yet. Notebook sessions are records on your account, but their runtime is simulated: no GPU, Jupyter server or SSH server is created, so there is nothing to connect to.",
+    "links": [
+      "/dashboard/app/developer",
+      "/docs/ssh-keys"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#ssh-keys",
+      "frontend/src/features/customer/data/help.ts"
+    ]
+  },
+  {
+    "id": "workspace-storage",
+    "category": "console",
+    "status": "implemented_unverified",
+    "question": "Can I store files, datasets or model weights on Inferxe?",
+    "aliases": [
+      "Workspace storage",
+      "Upload a dataset"
+    ],
+    "answer": "Yes, in Workspace storage in the console. You can upload datasets, model weights, scripts and other files (up to 500 MB per file), organise them in folders and download them again. Because GPU deployments are not available yet, nothing mounts these files on a GPU today. Availability on the live site has not been verified.",
+    "links": [
+      "/dashboard/app/storage"
+    ],
+    "source_of_truth": [
+      "frontend/src/features/customer/pages/StoragePage.tsx",
+      "backend/inference/volume_sync_routes.py"
+    ]
+  },
+  {
+    "id": "security",
+    "category": "security",
+    "status": "reference",
+    "question": "How does Inferxe handle security?",
+    "aliases": [
+      "Is Inferxe secure?",
+      "Security certifications"
+    ],
+    "answer": "Inferxe's Security page explains both implemented protections and current scope clearly. Customer accounts use dedicated authentication controls with email verification and password reset, API requests run over HTTPS with scoped API keys, requests are validated and rate-limited, and provisioning/security events are logged for auditing. No third-party security certification is claimed at this stage.",
+    "links": [
+      "/security"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/content.ts",
+      "frontend/src/pages/Security.tsx"
+    ]
+  },
+  {
+    "id": "data-residency",
+    "category": "security",
+    "status": "reference",
+    "question": "Is my data kept in India? Does Inferxe meet the DPDP Act?",
+    "aliases": [
+      "Data residency on Inferxe",
+      "Sovereign GPU in India",
+      "DPDP"
+    ],
+    "answer": "Inferxe's architecture is India-first, and region-aware data-residency controls and a compliance assessment are on the roadmap. Today Inferxe claims no data-residency guarantee, compliance attestation or certification, including for India's DPDP Act. GPU compute comes from third-party providers rather than Inferxe-owned facilities. If residency is a hard requirement for you, please contact the team before planning anything.",
+    "links": [
+      "/security",
+      "/contact"
+    ],
+    "source_of_truth": [
+      "frontend/src/pages/Security.tsx",
+      "frontend/src/data/content.ts"
+    ]
+  },
+  {
+    "id": "prompt-data",
+    "category": "security",
+    "status": "implemented_unverified",
+    "question": "What happens to my prompts when I use the Inference API?",
+    "aliases": [
+      "Does Inferxe store my prompts?",
+      "Privacy of API requests"
+    ],
+    "answer": "Your prompt is sent to the model provider configured on the server (NVIDIA-hosted models by default) to generate the reply. For your usage records Inferxe stores request metadata: the model, provider, token counts, latency, status and the API key used. The prompt text itself is not part of those records. Inferxe's privacy principles also call for storing only the minimum necessary query data, with defined retention and deletion rules. Availability of the Inference API on the live site has not been verified.",
+    "links": [
+      "/security"
+    ],
+    "source_of_truth": [
+      "backend/inference/supabase_telemetry.py",
+      "backend/inference/service.py",
+      "frontend/src/data/content.ts"
+    ]
+  },
+  {
+    "id": "support-contact",
+    "category": "support",
+    "status": "implemented_unverified",
+    "question": "How do I contact Inferxe or get support?",
+    "aliases": [
+      "Talk to someone at Inferxe",
+      "Support email",
+      "Contact sales"
+    ],
+    "answer": "The Contact page has an enquiry form for support, early access, enterprise needs or becoming a GPU provider partner. The form only sends when a mailbox is connected to it; if none is connected, it tells you that your enquiry was not sent. Whether a mailbox is connected on the live site has not been verified. Inferxe does not publish a support email address or phone number on the site. If you are signed in, Help in the console also has searchable answers.",
+    "links": [
+      "/contact",
+      "/dashboard/app/help",
+      "/docs/support"
+    ],
+    "source_of_truth": [
+      "frontend/src/pages/Contact.tsx",
+      "frontend/src/components/widgets/ContactForm.tsx",
+      "frontend/src/lib/api.ts",
+      "frontend/src/data/site.ts"
+    ]
+  },
+  {
+    "id": "docs-index",
+    "category": "docs",
+    "status": "available",
+    "question": "Where can I find Inferxe documentation?",
+    "aliases": [
+      "Inferxe docs",
+      "Getting started guide"
+    ],
+    "answer": "The docs cover the Quick Start Guide, Console overview, Billing & wallet, Choosing a GPU, SSH keys, the Inference API, API keys, an FAQ and Support. Pages for Deploying models and the Python SDK are marked as coming soon.",
+    "links": [
+      "/docs",
+      "/docs/quick-start",
+      "/docs/inference-api",
+      "/docs/api-keys",
+      "/docs/faq"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts"
+    ]
+  },
+  {
+    "id": "concept-ai",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is artificial intelligence (AI)?",
+    "aliases": [
+      "Explain AI"
+    ],
+    "answer": "Artificial intelligence is the field of building software that performs tasks we normally associate with human intelligence, such as understanding language, recognising patterns, reasoning and making decisions. Most of today's AI is machine learning: models learn behaviour from data rather than following hand-written rules. Large language models, which Inferxe's API serves, are one kind of AI model.",
+    "source_of_truth": [
+      "database/datasets/knowledge/inferxe_llm_platform_knowledge.json"
+    ]
+  },
+  {
+    "id": "concept-ml",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is machine learning (ML)?",
+    "aliases": [
+      "Explain machine learning",
+      "What is deep learning?"
+    ],
+    "answer": "Machine learning is a branch of AI where a model learns patterns from training data instead of being explicitly programmed. Deep learning is machine learning with many-layered neural networks, and transformers are the deep-learning architecture behind modern language models. Training a model teaches it; inference is using the trained model to make predictions or generate text.",
+    "source_of_truth": [
+      "database/datasets/knowledge/inferxe_llm_platform_knowledge.json"
+    ]
+  },
+  {
+    "id": "concept-llm",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is a large language model (LLM)?",
+    "aliases": [
+      "Explain LLMs",
+      "Examples of LLMs"
+    ],
+    "answer": "A large language model is a transformer-based neural network trained on very large amounts of text and code so it can understand and generate language. It reads text as tokens and predicts the next token, one at a time. Examples include proprietary models such as OpenAI's GPT and Anthropic's Claude, and open-weight models such as Llama, Qwen and Mistral, whose weights anyone can download and run on their own GPUs. Inferxe's LLM catalog covers open-weight models for sizing.",
+    "links": [
+      "/llm/models"
+    ],
+    "source_of_truth": [
+      "database/datasets/knowledge/inferxe_llm_platform_knowledge.json",
+      "database/datasets/models/model_registry.json"
+    ]
+  },
+  {
+    "id": "concept-tokens",
+    "category": "concepts",
+    "status": "general",
+    "question": "What are tokens in an LLM?",
+    "aliases": [
+      "What is a token?",
+      "prompt_tokens and completion_tokens"
+    ],
+    "answer": "Tokens are the units of text a language model reads and writes: whole words, parts of words or punctuation. In English a token averages roughly three to four characters. Context limits, speed and API pricing are usually measured in tokens. Inferxe's Inference API reports prompt_tokens (your input), completion_tokens (the generated output) and total_tokens in every response.",
+    "source_of_truth": [
+      "backend/inference/schemas.py",
+      "database/datasets/knowledge/inferxe_llm_platform_knowledge.json"
+    ]
+  },
+  {
+    "id": "concept-inference",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is LLM inference?",
+    "aliases": [
+      "What does inference mean?",
+      "Prefill and decode",
+      "What is TTFT?"
+    ],
+    "answer": "LLM inference is running a trained model to produce output. It has two phases. Prefill processes the whole prompt in parallel and builds the KV cache; it largely determines time to first token (TTFT). Decode then generates output tokens one at a time, and its speed is mostly limited by GPU memory bandwidth. The usual metrics are TTFT, tokens per second per user, total throughput across concurrent requests and cost per million tokens.",
+    "source_of_truth": [
+      "database/datasets/knowledge/inferxe_llm_platform_knowledge.json"
+    ]
+  },
+  {
+    "id": "concept-kv-cache",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is the KV cache?",
+    "aliases": [
+      "Key-value cache",
+      "Why does context length use GPU memory?"
+    ],
+    "answer": "The KV cache (key-value cache) stores the attention keys and values the model has already computed for every token in the conversation, so they are not recomputed for each new token. It lives in GPU memory next to the model weights and grows with context length, the number of concurrent requests and the model's layer and attention-head layout. Long contexts or many parallel users can need as much memory for the KV cache as for the weights, which is why the memory estimator adds it to the weight size.",
+    "links": [
+      "/docs/choosing-a-gpu"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#choosing-a-gpu",
+      "database/datasets/models/model_registry.json"
+    ]
+  },
+  {
+    "id": "concept-quantization",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is quantization and how does it reduce GPU memory?",
+    "aliases": [
+      "FP8 vs FP16",
+      "What is AWQ or INT4?"
+    ],
+    "answer": "Quantization stores model weights (and sometimes the KV cache) in lower-precision number formats. FP16 or BF16 uses 2 bytes per parameter, FP8 or INT8 about 1 byte, and 4-bit formats such as AWQ or GPTQ about half a byte. A 7-billion-parameter model therefore needs roughly 14 GB for weights in FP16, about 7 GB in FP8 and about 3.5 GB in 4-bit. That lets a model fit on a smaller GPU or serve more users, usually with a small loss in quality that you should evaluate for your task.",
+    "source_of_truth": [
+      "frontend/src/lib/calc.ts",
+      "database/datasets/models/model_registry.json"
+    ]
+  },
+  {
+    "id": "concept-gpu",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is a GPU and why does AI need one?",
+    "aliases": [
+      "What is a GPU?",
+      "Which GPU specs matter for LLMs?"
+    ],
+    "answer": "A GPU (graphics processing unit) is a processor built with thousands of parallel cores and high-bandwidth memory, making it ideal for the large matrix calculations behind AI training and LLM inference. For LLM workloads, three specifications matter most: VRAM capacity (holding weights and the KV cache), memory bandwidth (token generation speed), and Tensor Core throughput (prompt processing and batching). On Inferxe, you can explore GPU specifications and compare reference pricing across models on /gpus and /pricing. Are you sizing a GPU for inference, training, or another workload?",
+    "links": [
+      "/pricing",
+      "/gpus"
+    ],
+    "source_of_truth": [
+      "database/datasets/hardware/dataset_1_nvidia_gpu_hardware_specs.json"
+    ]
+  },
+  {
+    "id": "concept-inference-vs-gpu-rental",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is the difference between an inference API and renting a GPU?",
+    "aliases": [
+      "Managed inference vs dedicated GPU",
+      "Should I use an API or rent a GPU?"
+    ],
+    "answer": "With an inference API you send prompts over HTTP and get completions back; the provider runs the servers, chooses the hardware and handles scaling, and you think in tokens and requests. Renting a GPU gives you the hardware itself: you choose the model, serving engine (for example vLLM), quantization and context length, and you pay for time whether or not it is busy. APIs are simpler to start with; dedicated GPUs give more control and can be cheaper at steady high volume. On Inferxe today the Inference API is implemented, while GPU rental and deployment are not available to customers yet.",
+    "links": [
+      "/docs/inference-api"
+    ],
+    "source_of_truth": [
+      "database/datasets/knowledge/inferxe_llm_platform_knowledge.json",
+      "backend/inference/routes.py",
+      "frontend/src/data/docs.ts#faq"
+    ]
+  },
+  {
+    "id": "concept-serving-engines",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is vLLM and continuous batching?",
+    "aliases": [
+      "How are LLMs served efficiently?",
+      "What is PagedAttention?"
+    ],
+    "answer": "vLLM is an open-source serving engine for large language models. It uses continuous batching, which adds and removes requests from the running batch token by token so the GPU stays busy, and PagedAttention, which stores the KV cache in small blocks to avoid wasting memory. Together they raise throughput a lot at higher concurrency. Inferxe's sizing references include example vLLM launch commands for planning.",
+    "source_of_truth": [
+      "database/datasets/models/dataset_3_llm_model_gpu_compatibility.json"
+    ]
+  },
+  {
+    "id": "concept-context-window",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is a context window?",
+    "aliases": [
+      "Maximum context length",
+      "How long can my prompt be?"
+    ],
+    "answer": "The context window is the maximum number of tokens a model can consider at once: your prompt, any conversation history and the output it generates. Models list a native context length, and some support longer contexts with extra techniques. Longer contexts need more KV-cache memory, so a model that fits a GPU at 8k tokens may not fit at 128k. The LLM catalog shows context limits for each model.",
+    "links": [
+      "/llm/models"
+    ],
+    "source_of_truth": [
+      "database/datasets/models/model_registry.json"
+    ]
+  },
+  {
+    "id": "api-latency",
+    "category": "inference_api",
+    "status": "implemented_unverified",
+    "question": "What latency can I expect from the Inferxe Inference API?",
+    "aliases": [
+      "How fast is the Inferxe API?",
+      "Is there a latency SLA?"
+    ],
+    "answer": "Inferxe does not publish a latency target or service-level agreement for the Inference API, and replies are not streamed: the complete response arrives when generation finishes. The latency of each request is recorded, and you can see it for your own requests in Usage & analytics. The server waits up to 60 seconds for the model provider before returning HTTP 504, and when all inference slots are busy a request that waits more than 2 seconds gets HTTP 503 with a Retry-After header. Availability of the Inference API on the live site has not been verified.",
+    "links": [
+      "/docs/inference-api",
+      "/dashboard/app/usage"
+    ],
+    "source_of_truth": [
+      "backend/providers/nvidia/nvidia_provider.py",
+      "backend/inference/routes.py",
+      "backend/inference/supabase_telemetry.py"
+    ]
+  },
+  {
+    "id": "api-streaming-modalities",
+    "category": "inference_api",
+    "status": "unavailable",
+    "question": "Does the Inferxe API support streaming, embeddings or images?",
+    "aliases": [
+      "Does the Inferxe API support streaming responses?",
+      "Can I generate embeddings with the Inferxe API?",
+      "Does Inferxe support vision or multimodal models?",
+      "Can I send a conversation history or system prompt?"
+    ],
+    "answer": "Not today. The Inference API takes a single text prompt and returns the complete text reply in one JSON response: there is no streaming, no embeddings endpoint and no image or other multimodal input. Each request is independent: there is no conversation-history or system-prompt field, so include any context you need in the prompt itself. Chat completions, streaming and embeddings are listed as planned on the Developers page.",
+    "links": [
+      "/docs/inference-api",
+      "/developers"
+    ],
+    "source_of_truth": [
+      "backend/inference/schemas.py",
+      "backend/providers/nvidia/nvidia_provider.py",
+      "frontend/src/pages/Developers.tsx"
+    ]
+  },
+  {
+    "id": "fine-tuning-custom-models",
+    "category": "inference_api",
+    "status": "unavailable",
+    "question": "Can I fine-tune a model or serve my own model on Inferxe?",
+    "aliases": [
+      "Can I deploy my own model from Hugging Face?",
+      "Can I train a model on Inferxe?",
+      "Can I upload my own model weights and serve them?"
+    ],
+    "answer": "Not today. Inferxe has no fine-tuning or training service, and you cannot upload a model for the Inference API to serve: it runs the operator-configured NVIDIA-hosted models. Running your own or a fine-tuned model would need a GPU deployment, and self-service GPU deployment is not available to customers yet. You can keep files such as model weights in Workspace storage, but nothing mounts them on a GPU today.",
+    "links": [
+      "/dashboard/app/deployments",
+      "/dashboard/app/storage"
+    ],
+    "source_of_truth": [
+      "backend/inference/service.py",
+      "backend/inference/gpu_deployment_service.py",
+      "frontend/src/features/customer/pages/StoragePage.tsx"
+    ]
+  },
+  {
+    "id": "account-deletion",
+    "category": "account",
+    "status": "unavailable",
+    "question": "Can I delete my Inferxe account?",
+    "aliases": [
+      "How do I close my Inferxe account?"
+    ],
+    "answer": "There is no self-service account deletion in the console today. Profile & settings lets you change your display name and password. To close your account, contact the Inferxe team through the Contact page; administrators can deactivate an account.",
+    "links": [
+      "/dashboard/app/profile",
+      "/contact"
+    ],
+    "source_of_truth": [
+      "frontend/src/features/customer/pages/ProfilePage.tsx",
+      "frontend/src/lib/userStore.ts"
+    ]
+  },
+  {
+    "id": "team-members",
+    "category": "account",
+    "status": "unavailable",
+    "question": "Can I invite team members to my Inferxe organization?",
+    "aliases": [
+      "Does Inferxe support teams or multiple users per organization?"
+    ],
+    "answer": "Not yet. The console has no option to invite teammates or manage organization members. The organization name you enter at sign-up is stored on your profile, and each person signs up with their own account and API keys.",
+    "links": [
+      "/signup"
+    ],
+    "source_of_truth": [
+      "frontend/src/pages/Login.tsx",
+      "backend/auth/customerAuth.js"
+    ]
+  },
+  {
+    "id": "concept-cpu-vs-gpu",
+    "category": "concepts",
+    "status": "general",
+    "question": "What is the difference between a CPU and a GPU?",
+    "aliases": [
+      "CPU vs GPU",
+      "Why use a GPU instead of a CPU for AI?"
+    ],
+    "answer": "A CPU has a small number of fast cores optimized for sequential tasks like general application logic, whereas a GPU has thousands of parallel cores and high-bandwidth memory designed to process massive matrix calculations simultaneously for AI training and LLM inference. On Inferxe, you can explore NVIDIA GPU specifications and compare reference pricing across models on /gpus and /pricing, though self-service GPU rental is not available yet. Would you like to compare specific GPUs or estimate memory for a model?",
+    "links": [
+      "/pricing",
+      "/gpus"
+    ],
+    "source_of_truth": [
+      "database/datasets/hardware/dataset_1_nvidia_gpu_hardware_specs.json"
+    ]
+  },
+  {
+    "id": "concept-model-parameters",
+    "category": "concepts",
+    "status": "general",
+    "question": "What are model parameters and why do they matter?",
+    "aliases": [
+      "Explain 7B and 70B parameters",
+      "How do model parameters and precision affect GPU memory?"
+    ],
+    "answer": "Parameters are the learned numerical weights inside an AI model (for instance, 7B means roughly 7 billion parameters). Higher parameter counts often provide stronger reasoning and coding capability, but require proportionally more GPU VRAM and memory bandwidth. Lower-precision quantization (such as FP8 or AWQ 4-bit) reduces weight size so larger models can fit on smaller GPUs. In Inferxe's LLM catalog (/llm/models), you can compare open-weight models from 7B to 70B and run Estimate fit to see how parameter count and context length affect GPU requirements. Which model size are you exploring?",
+    "links": [
+      "/llm/models"
+    ],
+    "source_of_truth": [
+      "database/datasets/models/model_registry.json",
+      "database/datasets/models/dataset_3_llm_model_gpu_compatibility.json"
+    ]
+  },
+  {
+    "id": "gpu-catalogue-list",
+    "category": "gpus",
+    "status": "reference",
+    "question": "Which GPUs are in Inferxe's catalogue?",
+    "aliases": [
+      "Which GPUs are listed on Inferxe?",
+      "What GPUs does Inferxe offer?"
+    ],
+    "answer": "Inferxe's GPU pricing catalogue covers these NVIDIA GPUs: L4, A30, A100 40GB, A100 80GB, L40S, H100 SXM, H200 SXM and RTX Pro 6000 Blackwell, with reference rates from JarvisLabs.ai, E2E Networks, Yotta Data Services and Tata Communications Vayu. Reference specifications are also available for the H100 NVL; the RTX Pro 6000 Blackwell's specifications are not yet verified. These are catalogue references: no provider reports live capacity through Inferxe, and you cannot rent these GPUs from Inferxe today. Ask about a specific GPU for its specifications or reference rates.",
+    "links": [
+      "/pricing",
+      "/gpus"
+    ],
+    "source_of_truth": [
+      "database/datasets/pricing/dataset_2_gpu_cloud_pricing.json",
+      "database/datasets/hardware/dataset_1_nvidia_gpu_hardware_specs.json",
+      "backend/inference/catalog.py"
+    ]
+  },
+  {
+    "id": "model-access",
+    "category": "inference_api",
+    "status": "implemented_unverified",
+    "question": "How can I access a model on Inferxe?",
+    "aliases": [
+      "How can I access a model from this website?",
+      "How do I use a model on Inferxe?",
+      "How do I try a model?",
+      "Where can I run a prompt?"
+    ],
+    "answer": "There are two documented ways to access a model. In the console Playground, you can paste an API key, enter a prompt, and run it. From your own code, call the Inference API at /api/v1/inference with an API key from the API keys page. Both use operator-configured NVIDIA-hosted models, and live-site availability is not verified yet. The /llm chat portal is also built, though its live availability is not verified. The LLM catalog is a GPU memory sizing reference rather than hosted endpoints.",
+    "links": [
+      "/dashboard/app/playground",
+      "/dashboard/app/api-keys",
+      "/docs/inference-api"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#faq",
+      "frontend/src/features/customer/data/help.ts",
+      "backend/inference/routes.py",
+      "backend/llm_portal/router.py"
+    ]
+  },
+  {
+    "id": "providers-overview",
+    "category": "providers",
+    "status": "reference",
+    "question": "Which providers does Inferxe support?",
+    "aliases": [
+      "Which LLM providers are supported on Inferxe?",
+      "Which LLM providers does Inferxe support?",
+      "Which AI providers are integrated?",
+      "Is Inferxe multi-provider?"
+    ],
+    "answer": "Inferxe works with two kinds of provider, at different stages. Model (LLM) provider: NVIDIA is the only supported LLM provider today; the Inference API and the /llm portal run NVIDIA-hosted models, with no second model provider or failover. GPU providers: the GPU catalogue shows reference rate cards from JarvisLabs.ai, E2E Networks, Yotta Data Services (Shakti Cloud) and Tata Communications Vayu for comparison only; no provider reports live capacity and you cannot launch instances through Inferxe yet. The platform's \"One API, many GPU providers\" tagline describes the multi-provider direction rather than current live integrations.",
+    "links": [
+      "/docs/inference-api",
+      "/pricing"
+    ],
+    "source_of_truth": [
+      "backend/providers/nvidia/nvidia_provider.py",
+      "backend/llm_portal/provider.py",
+      "backend/providers/registry.py",
+      "database/datasets/pricing/dataset_2_gpu_cloud_pricing.json",
+      "frontend/src/data/site.ts"
+    ]
+  },
+  {
+    "id": "run-llm-on-gpu",
+    "category": "deployments",
+    "status": "unavailable",
+    "question": "Can I run an LLM on a GPU through Inferxe?",
+    "aliases": [
+      "Can I run an LLM using a GPU from this platform?",
+      "Can I run my own model on an Inferxe GPU?",
+      "How do LLMs and GPUs fit together on Inferxe?"
+    ],
+    "answer": "Not on a GPU you choose, yet. LLMs always run on GPUs, and the Inferxe platform has two routes at different stages. Inference API (implemented, availability on the live site not verified): you send prompts and an operator-configured NVIDIA-hosted model answers; NVIDIA runs the GPUs, and you can't load your own model. Your own model on a dedicated GPU (not available yet): this needs a GPU deployment, and self-service GPU deployment is not available to customers. Today you can plan with the LLM catalog's memory estimator and compare reference rates on the Pricing page.",
+    "links": [
+      "/llm/models",
+      "/pricing",
+      "/docs/inference-api"
+    ],
+    "source_of_truth": [
+      "frontend/src/data/docs.ts#faq",
+      "backend/inference/gpu_deployment_service.py",
+      "backend/inference/service.py",
+      "backend/providers/registry.py"
+    ]
+  }
+]

@@ -859,6 +859,110 @@ html.light .bot-chat-send-btn:disabled,
   box-shadow: none;
 }
 
+/* ── Live chatbot status (lib/chatHealth.ts) ───────────────────────────────────────────────────────────────
+   Appended last: the light-theme .bot-dot-static rules above have equal specificity. */
+.bot-chat-header__status .bot-dot-static.bot-dot-static--connecting {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.75);
+  animation: bot-status-pulse 1.2s ease-in-out infinite;
+}
+
+.bot-chat-header__status .bot-dot-static.bot-dot-static--offline {
+  background: #f87171;
+  box-shadow: 0 0 6px rgba(248, 113, 113, 0.7);
+}
+
+@keyframes bot-status-pulse {
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-chat-header__status .bot-dot-static.bot-dot-static--connecting { animation: none; }
+  .bot-chat-launcher { transition: none; }
+}
+
+/* ── Tables in bot messages (GPU comparisons) ──────────────────────────────────────────────────────────────
+   The table scrolls horizontally inside the bubble on narrow screens instead of widening the chat window. */
+.bot-chat-msg--bot .bot-chat-msg__bubble,
+.bot-chat-msg__formatted {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bot-msg-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 4px 0;
+  border: 1px solid rgba(14, 91, 60, 0.18);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.bot-msg-table-wrap:focus-visible {
+  outline: 2px solid #0e5b3c;
+  outline-offset: 2px;
+}
+
+.bot-msg-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.76rem;
+  line-height: 1.35;
+  color: #0c3321;
+}
+
+.bot-msg-table th,
+.bot-msg-table td {
+  padding: 6px 9px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid rgba(14, 91, 60, 0.14);
+}
+
+.bot-msg-table thead th {
+  background: #cfe0d5;
+  font-weight: 700;
+}
+
+/* Row labels wrap within a limited width and stay in view (sticky) while the values scroll sideways on narrow
+   screens; values keep a readable minimum width. */
+.bot-msg-table tbody th,
+.bot-msg-table thead th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 5.5rem;
+  max-width: 7.5rem;
+  white-space: normal;
+  background: #e3eee7;
+  box-shadow: 1px 0 0 rgba(14, 91, 60, 0.14);
+}
+
+.bot-msg-table tbody th {
+  font-weight: 600;
+  color: #0a3d25;
+}
+
+.bot-msg-table thead th:first-child {
+  background: #cfe0d5;
+}
+
+.bot-msg-table td {
+  min-width: 6rem;
+}
+
+.bot-msg-table tbody tr:last-child th,
+.bot-msg-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* A bot message holding a table uses the full chat width (others keep the 86% bubble cap). Browsers without :has()
+   keep the cap; the table still scrolls inside it. */
+.bot-chat-msg:has(.bot-msg-table-wrap) {
+  max-width: 100%;
+}
+
 /* ── Source Citations & Error Bubble ────────────────────────── */
 .bot-chat-msg--error .bot-chat-msg__bubble {
   background: #fdf2f2;

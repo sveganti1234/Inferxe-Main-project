@@ -35,6 +35,10 @@ database/*.db-wal
 database/*.db-shm
 database/backups/
 database/chroma_db/
+database/chroma_db_v2/
+database/chroma_db_v2_next/
+database/chroma_db_releases/
+database/test_batches/
 *.sqlite3
 
 #backend 

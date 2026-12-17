@@ -78,6 +78,7 @@ def test_cache_hits_for_same_provider_and_model(monkeypatch):
 
 
 def test_cache_is_keyed_by_model(monkeypatch):
+    monkeypatch.setattr(server, "KNOWLEDGE_BASE", "v1")
     calls = counting_fetch(monkeypatch)
     monkeypatch.setenv("RAG_EMBEDDING_PROVIDER", "ollama")
     monkeypatch.setenv("RAG_OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
@@ -88,6 +89,7 @@ def test_cache_is_keyed_by_model(monkeypatch):
 
 
 def test_cache_is_keyed_by_provider(monkeypatch):
+    monkeypatch.setattr(server, "KNOWLEDGE_BASE", "v1")
     calls = counting_fetch(monkeypatch)
     monkeypatch.setenv("RAG_EMBEDDING_PROVIDER", "local_hash")
     server.get_query_embedding("q")
