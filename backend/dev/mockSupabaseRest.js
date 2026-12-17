@@ -15,9 +15,18 @@ import { isLocalMockSupabaseEnabled, isNonLocalEnvironment } from '../lib/supaba
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
-// Keep mock PostgREST gpu_providers / gpu_listings aligned with the real database (empty unless
-// explicitly seeded); live deployable GPU inventory comes directly from 8001 /api/v1/gpu/offerings.
-const DEFAULT_GPU_PROVIDERS = []
+// Default sovereign provider so admin-created listings can attach and appear on the customer GPU portal.
+const DEFAULT_GPU_PROVIDERS = [
+  {
+    id: 'provider-inferxe-local',
+    name: 'Inferxe Sovereign (Local)',
+    slug: 'inferxe-local',
+    region: 'Hyderabad, IN',
+    status: 'active',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  },
+]
 
 const DEFAULT_GPU_LISTINGS = []
 
@@ -110,6 +119,7 @@ const store = {
   gpu_providers: [...DEFAULT_GPU_PROVIDERS],
   gpu_listings: [...DEFAULT_GPU_LISTINGS],
   saved_gpu_listings: [],
+  saved_llm_models: [],
   deployments: [],
   deployment_events: [],
   orders: [
@@ -624,38 +634,111 @@ export function createMockSupabaseMiddleware() {
     }
 
     // GPU PROVIDERS
-    if (table === 'gpu_providers' && req.method === 'GET') {
-      return sendRows(res, filterByEq(store.gpu_providers, searchParams), isSingleObject)
+    if (table === 'gpu_providers') {
+      if (req.method === 'GET') {
+        const rows = filterByEq(store.gpu_providers, searchParams)
+        if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
+        return sendRows(res, rows, isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const body = await readJson(req)
+        const items = Array.isArray(body) ? body : [extractItemBody(body)]
+        const created = items.map((item) => {
+          const slug = item.slug || null
+          if (slug && store.gpu_providers.some((p) => p.slug === slug)) {
+            return { conflict: true }
+          }
+          const nowIso = new Date().toISOString()
+          return {
+            id: item.id || crypto.randomUUID(),
+            name: item.name || item.company_name || 'Provider',
+            slug,
+            region: item.region || null,
+            status: item.status || 'pending',
+            integration_metadata: item.integration_metadata || {},
+            company_name: item.company_name || item.name || '',
+            contact_name: item.contact_name || '',
+            business_email: item.business_email || '',
+            operating_regions: Array.isArray(item.operating_regions) ? item.operating_regions : [],
+            integration_mechanism: item.integration_mechanism || null,
+            onboarding_status: item.onboarding_status || 'draft',
+            submitted_at: item.submitted_at || null,
+            reviewed_at: item.reviewed_at || null,
+            reviewed_by: item.reviewed_by || null,
+            rejection_reason: item.rejection_reason || null,
+            archived_at: item.archived_at || null,
+            archived_by: item.archived_by || null,
+            created_at: item.created_at || nowIso,
+            updated_at: item.updated_at || nowIso,
+          }
+        })
+        if (created.some((c) => c.conflict)) {
+          return sendResponse(res, 409, { code: '23505', message: 'duplicate key value violates unique constraint "gpu_providers_slug_key"' })
+        }
+        store.gpu_providers.push(...created)
+        return sendRows(res, created, isSingleObject, 201)
+      }
+      if (req.method === 'PATCH') {
+        const patch = extractItemBody(await readJson(req))
+        const matches = filterByEq(store.gpu_providers, searchParams)
+        const nowIso = new Date().toISOString()
+        for (const row of matches) {
+          Object.assign(row, patch, { updated_at: patch.updated_at || nowIso })
+        }
+        if (isSingleObject && matches.length === 0) return sendResponse(res, 200, null)
+        return sendRows(res, matches, isSingleObject)
+      }
+      if (req.method === 'DELETE') {
+        const matches = filterByEq(store.gpu_providers, searchParams)
+        store.gpu_providers = store.gpu_providers.filter((row) => !matches.includes(row))
+        return sendRows(res, matches, isSingleObject)
+      }
     }
 
     // GPU LISTINGS
     if (table === 'gpu_listings') {
-      if (req.method === 'POST') {
-        const body = await readJson(req)
-        const items = Array.isArray(body) ? body : [extractItemBody(body)]
-        const rows = items.filter((item) => item && item.id).map((item) => ({
-          provider_id: item.provider_id || null,
-          vram: item.vram || null,
-          architecture: item.architecture || null,
-          bandwidth: item.bandwidth || null,
-          tflops: item.tflops || null,
-          region: item.region || null,
-          quantity: item.quantity ?? 1,
-          hourly_price: item.hourly_price ?? 0,
-          currency: item.currency || 'INR',
-          status: item.status || 'available',
-          created_at: item.created_at || new Date().toISOString(),
-          updated_at: item.updated_at || new Date().toISOString(),
-          ...item,
-        }))
-        store.gpu_listings.push(...rows)
-        return sendRows(res, rows, isSingleObject, 201)
-      }
-      // maybeSingle() lookups by id (saved-listings POST) need the filter and "no row" must be null, not 406.
       if (req.method === 'GET') {
+        // maybeSingle() lookups by id (saved-listings POST) need the filter and "no row" must be null, not 406.
         const rows = filterByEq(store.gpu_listings, searchParams)
         if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
         return sendRows(res, rows, isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const raw = await readJson(req)
+        const items = Array.isArray(raw) ? raw : [extractItemBody(raw)]
+        const now = new Date().toISOString()
+        const rows = items
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({
+            id: item.id || crypto.randomUUID(),
+            provider_id: item.provider_id || (store.gpu_providers[0]?.id ?? null),
+            name: item.name || item.gpu_model || 'GPU listing',
+            gpu_model: item.gpu_model || item.name || 'GPU',
+            vram: item.vram || null,
+            architecture: item.architecture || null,
+            bandwidth: item.bandwidth || null,
+            tflops: item.tflops || null,
+            region: item.region || null,
+            quantity: Number.isFinite(Number(item.quantity)) ? Math.max(0, Math.trunc(Number(item.quantity))) : 1,
+            hourly_price: Number.isFinite(Number(item.hourly_price)) ? Number(item.hourly_price) : null,
+            currency: item.currency || 'INR',
+            status: String(item.status || 'available').toLowerCase(),
+            created_at: item.created_at || now,
+            updated_at: item.updated_at || now,
+          }))
+        store.gpu_listings.unshift(...rows)
+        return sendRows(res, rows, isSingleObject, 201)
+      }
+      if (req.method === 'PATCH') {
+        const body = extractItemBody(await readJson(req))
+        const rows = filterByEq(store.gpu_listings, searchParams)
+        const target = rows[0]
+        if (!target) return sendResponse(res, 404, { message: 'GPU listing not found' })
+        Object.assign(target, body, {
+          status: body.status != null ? String(body.status).toLowerCase() : target.status,
+          updated_at: new Date().toISOString(),
+        })
+        return sendRows(res, [target], isSingleObject)
       }
     }
 
@@ -942,6 +1025,36 @@ export function createMockSupabaseMiddleware() {
         // Refuse an unfiltered delete rather than wiping every customer's wishlist.
         if (!searchParams.get('user_id')) return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
         store.saved_gpu_listings = store.saved_gpu_listings.filter((r) => !doomed.has(r))
+        return sendResponse(res, 200, [])
+      }
+    }
+
+    // SAVED LLM MODELS
+    // Mirrors production: UNIQUE (user_id, model_id), with customer-scoped reads and deletes.
+    if (table === 'saved_llm_models') {
+      if (req.method === 'GET') {
+        return sendRows(res, filterByEq(store.saved_llm_models, searchParams), isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const body = extractItemBody(await readJson(req))
+        if (!body.user_id || !body.model_id || !body.model_name || !body.provider) {
+          return sendResponse(res, 400, { code: '23502', message: 'user_id, model_id, model_name, and provider are required' })
+        }
+        let row = store.saved_llm_models.find((item) => item.user_id === body.user_id && item.model_id === body.model_id)
+        if (!row) {
+          row = { ...body, created_at: new Date().toISOString() }
+          store.saved_llm_models.push(row)
+        } else {
+          Object.assign(row, body)
+        }
+        return sendRows(res, [row], isSingleObject, 201)
+      }
+      if (req.method === 'DELETE') {
+        const doomed = new Set(filterByEq(store.saved_llm_models, searchParams))
+        if (!searchParams.get('user_id')) {
+          return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a user_id filter' })
+        }
+        store.saved_llm_models = store.saved_llm_models.filter((item) => !doomed.has(item))
         return sendResponse(res, 200, [])
       }
     }

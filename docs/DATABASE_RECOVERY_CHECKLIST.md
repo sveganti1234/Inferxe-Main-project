@@ -25,7 +25,7 @@ Run as the database owner (`postgres` on Supabase).
 
 | Step | File | Notes |
 |---|---|---|
-| 1 | `000_baseline_schema.sql` | 31 tables plus 3 functions that no other migration creates. Idempotent. |
+| 1 | `000_baseline_schema.sql` | 32 tables plus 3 functions that no other migration creates. Idempotent. |
 | 2 | `003_supabase_rag_tables.sql` | |
 | 3 | `004_admin_users_role_and_sessions.sql` | **Data step:** it promotes one specific existing admin (`admin@inferxe.com`, fixed id) to superadmin, and **fails if that row doesn't exist**. In a new environment, seed the first superadmin through the application's admin bootstrap instead, and skip this file: its schema parts are already in 000. |
 | 4 | `004_deployment_currency_and_customer_plans.sql` | |

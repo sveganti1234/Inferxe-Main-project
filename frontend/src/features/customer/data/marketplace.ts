@@ -188,6 +188,8 @@ export function selectListings(ws: CustomerWorkspace): ListingView[] {
     const quantity = toFiniteNumber(l.quantity)
     return {
       id: l.id,
+      offerId: text((l as any).offer_id) ?? undefined,
+      gpuId: text((l as any).gpu_id) ?? undefined,
       name: text(l.name) ?? text(l.gpu_model) ?? 'GPU listing',
       gpuModel: text(l.gpu_model) ?? text(l.name) ?? 'GPU',
       providerId: l.provider_id ?? null,
@@ -238,6 +240,12 @@ export interface DeploymentView {
   endpointUrl?: string | null
   ssh?: GpuDeployment['ssh']
   errorMessage?: string | null
+  durationHours?: number | null
+  reservedUntil?: string | null
+  walletReservationId?: string | null
+  orderId?: string | null
+  couponCode?: string | null
+  billingMode?: string | null
 }
 
 /** A deployment from the GPU provider API (`/api/v1/gpu/deployments`). */
@@ -259,6 +267,12 @@ export function toDeploymentView(d: GpuDeployment): DeploymentView {
     endpointUrl: d.endpoint_url,
     ssh: d.ssh,
     errorMessage: d.error_message,
+    durationHours: d.duration_hours ?? null,
+    reservedUntil: d.reserved_until ?? null,
+    walletReservationId: d.wallet_reservation_id ?? null,
+    orderId: d.order_id ?? null,
+    couponCode: d.coupon_code ?? null,
+    billingMode: d.billing_mode ?? null,
   }
 }
 

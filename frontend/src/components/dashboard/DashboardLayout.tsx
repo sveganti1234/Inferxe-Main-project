@@ -43,6 +43,7 @@ import { DashboardLayoutContext } from './DashboardLayoutContext'
 import { animateNavPill } from './navPillAnimation'
 import { AdminHeaderSearch, type AdminSearchSectionItem } from './AdminHeaderSearch'
 import { useAdminSidebarKeyboardNav } from './useAdminSidebarKeyboardNav'
+import { ADMIN_PROVIDER_NAV } from './adminProviderNav'
 
 export interface BreadcrumbItem {
   label: string
@@ -617,17 +618,22 @@ export function DashboardLayout({
     { label: 'Key Monitoring', to: '/dashboard/keys', icon: KeyRound, matchExact: true },
   ]
 
-  // 2. Provider Management section
-  const adminProviderManagementItems: NavItem[] = [
-    { label: 'Provider Overview', to: '/dashboard/provider', icon: Server, matchExact: true },
-    { label: 'GPU Listings', to: '/dashboard/provider/listings', icon: Cpu, matchExact: true },
-    { label: 'Capacity & Health', to: '/dashboard/provider/capacity', icon: ActivityIcon, matchExact: true },
-    { label: 'Workloads', to: '/dashboard/provider/workloads', icon: Wrench, matchExact: true },
-    { label: 'Provider Analytics', to: '/dashboard/provider/analytics', icon: BarChart3, matchExact: true },
-    { label: 'Earnings & Payouts', to: '/dashboard/provider/earnings', icon: Wallet, matchExact: true },
-    { label: 'Integrations', to: '/dashboard/provider/integrations', icon: Settings, matchExact: true },
-    { label: 'Provider Profile', to: '/dashboard/provider/profile', icon: User, matchExact: true },
-  ]
+  // 2. Provider Management — same list for Admin and Super Admin
+  const providerNavIcons: Record<string, NavItem['icon']> = {
+    '/dashboard/provider': Server,
+    '/dashboard/provider/listings': Cpu,
+    '/dashboard/provider/capacity': ActivityIcon,
+    '/dashboard/provider/workloads': Wrench,
+    '/dashboard/provider/analytics': BarChart3,
+    '/dashboard/provider/earnings': Wallet,
+    '/dashboard/provider/profile': User,
+  }
+  const adminProviderManagementItems: NavItem[] = ADMIN_PROVIDER_NAV.map((item) => ({
+    label: item.label,
+    to: item.to,
+    icon: providerNavIcons[item.to] || Server,
+    matchExact: true,
+  }))
 
   const adminSearchableSections: AdminSearchSectionItem[] = [
     ...adminAdministrationItems.map((item) => ({ label: item.label, to: item.to, group: 'Administration' })),
@@ -1989,23 +1995,8 @@ export function DashboardLayout({
               </div>
             </div>
 
-            {/* Quota & Organization Footer */}
+            {/* Organization Footer */}
             <div className="dash-sidebar__footer">
-              <div className="dash-quota-card plate plate--dark" title="Cluster Fleet: 4 Nodes · 14 Users (64% capacity)">
-                <div className="dash-quota-card__header">
-                  <span className="dash-quota-card__label engrave" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    Cluster & Node Fleet
-                  </span>
-                  <span className="dash-quota-card__val readout" style={{ fontSize: '0.78rem' }}>4 Nodes · 14 Users</span>
-                </div>
-                <div className="dash-quota-progress well">
-                  <div className="dash-quota-bar" style={{ width: '64%' }} />
-                </div>
-                <div className="dash-quota-card__sub">
-                  Enterprise Sovereign Control · Tier IV Infrastructure
-                </div>
-              </div>
-
               <div
                 className={`verdelo-user-pill admin-sidebar-profile ${isSidebarCollapsed && !isMobile ? 'is-collapsed' : ''}`}
                 onClick={() => setAdminMenuOpen(!adminMenuOpen)}

@@ -10,6 +10,7 @@ import { getSupabaseAdminClient, isLocalMockSupabaseEnabled } from '../lib/supab
 import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
+import { handleAdminProvidersApi } from './adminProvidersApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
 
 const WORKSPACE_SELECTS = {
@@ -188,6 +189,12 @@ async function getRows(supabase, table, columnList, field, value, { newestFirst 
 const CATALOG_TTL_MS = 30_000
 const catalogCache = new WeakMap()
 
+function invalidateGpuCatalog(supabase) {
+  try {
+    catalogCache.delete(supabase)
+  } catch {}
+}
+
 function getGpuCatalog(supabase) {
   const cached = catalogCache.get(supabase)
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.promise
@@ -203,6 +210,15 @@ function getGpuCatalog(supabase) {
   catalogCache.set(supabase, { at: Date.now(), promise })
   promise.catch(() => catalogCache.delete(supabase))  // never keep a failure
   return promise
+}
+
+function inferListingArchitecture(name) {
+  const n = String(name || '').toLowerCase()
+  if (n.includes('l40') || n.includes('l4') || n.includes('rtx')) return 'Ada Lovelace'
+  if (n.includes('h100') || n.includes('h200')) return 'Hopper'
+  if (n.includes('b200') || n.includes('gb200') || n.includes('gb300') || n.includes('blackwell')) return 'Blackwell'
+  if (n.includes('a100') || n.includes('a30')) return 'Ampere'
+  return null
 }
 
 // The console's usage views cover at most the last 90 days (UsageWindow 7 | 30 | 90), so only that
@@ -270,6 +286,81 @@ async function fetchNotificationsFromService8002(authHeader, queryString = '') {
     console.warn('[customer-api] Notifications service fetch error:', err?.message || err)
     return null
   }
+}
+
+async function fetchWalletBalanceFromService8002(authHeader, userId) {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/wallet/balance`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) return null
+    const body = await res.json().catch(() => null)
+    if (!body || typeof body !== 'object' || body.balance === undefined || body.balance === null) return null
+    return {
+      user_id: body.user_id || userId,
+      balance: body.balance,
+      currency: body.currency || 'INR',
+      low_balance_alert_level: body.low_balance_alert_level || 'NORMAL',
+      updated_at: body.updated_at || null,
+    }
+  } catch (err) {
+    console.warn('[customer-api] Wallet balance service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+async function fetchWalletTransactionsFromService8002(authHeader, userId, queryString = 'limit=200&offset=0') {
+  if (!authHeader) return null
+  const url = `${getNotificationsServiceBaseUrl()}/api/wallet/transactions/history${queryString ? `?${queryString}` : ''}`
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) {
+      console.warn('[customer-api] Wallet history service fetch returned', res.status)
+      return null
+    }
+    const body = await res.json().catch(() => null)
+    if (!Array.isArray(body?.transactions)) return null
+    return body.transactions.map((t) => ({
+      id: String(t.id),
+      user_id: t.user_id || userId,
+      amount: t.amount,
+      balance_after: t.balance_after ?? null,
+      currency: t.currency || 'INR',
+      status: t.status || 'completed',
+      idempotency_key: null,
+      description: t.description || null,
+      created_at: t.created_at || null,
+      updated_at: t.updated_at || t.created_at || null,
+      transaction_type: t.transaction_type ?? t.type ?? null,
+      direction: t.direction ?? null,
+    }))
+  } catch (err) {
+    console.warn('[customer-api] Wallet history service fetch error:', err?.message || err)
+    return null
+  }
+}
+
+function mergeWalletTransactionRows(primaryRows, secondaryRows) {
+  const byId = new Map()
+  for (const row of secondaryRows || []) {
+    if (row && row.id) byId.set(String(row.id), row)
+  }
+  for (const row of primaryRows || []) {
+    if (row && row.id) byId.set(String(row.id), row)
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const tb = Date.parse(b?.created_at || '') || 0
+    const ta = Date.parse(a?.created_at || '') || 0
+    return tb - ta
+  })
 }
 
 export async function postNotificationToService8002({
@@ -425,15 +516,34 @@ async function getWorkspace(context, { req = null, useInjectedSupabase = false }
     : getRows(supabase, 'notifications', WORKSPACE_SELECTS.notifications, 'user_id', claims.sub, { newestFirst: true })
         .catch((err) => (err?.code === 'MOCK_NOTIFICATIONS_DISABLED' ? [] : Promise.reject(err)))
 
+  const supabaseWalletPromise = getRows(supabase, 'wallets', WORKSPACE_SELECTS.wallets, 'user_id', claims.sub)
+    .catch(() => [])
+  const walletPromise = shouldFetchNotificationsFrom8002
+    ? Promise.all([
+        fetchWalletBalanceFromService8002(req.headers.authorization, claims.sub),
+        supabaseWalletPromise,
+      ]).then(([svcWallet, sbRows]) => (svcWallet ? [svcWallet] : sbRows))
+    : supabaseWalletPromise
+
+  const supabaseWalletTxPromise = getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true })
+  const walletTransactionsPromise = shouldFetchNotificationsFrom8002
+    ? Promise.all([
+        fetchWalletTransactionsFromService8002(req.headers.authorization, claims.sub),
+        supabaseWalletTxPromise.catch(() => []),
+      ]).then(([svcTx, sbTx]) => {
+        if (svcTx !== null) return mergeWalletTransactionRows(svcTx, sbTx)
+        return sbTx
+      })
+    : supabaseWalletTxPromise
+
   const queries = [
     getGpuCatalog(supabase).then(([providers]) => providers),
     getGpuCatalog(supabase).then(([, listings]) => listings),
     getRows(supabase, 'saved_gpu_listings', WORKSPACE_SELECTS.saved_gpu_listings, 'user_id', claims.sub),
     getRows(supabase, 'deployments', WORKSPACE_SELECTS.deployments, 'user_id', claims.sub, { newestFirst: true }),
     getRows(supabase, 'orders', WORKSPACE_SELECTS.orders, 'user_id', claims.sub, { newestFirst: true }),
-    getRows(supabase, 'wallets', WORKSPACE_SELECTS.wallets, 'user_id', claims.sub)
-      .catch(() => []),
-    getRows(supabase, 'wallet_transactions', WORKSPACE_SELECTS.wallet_transactions, 'user_id', claims.sub, { newestFirst: true }),
+    walletPromise,
+    walletTransactionsPromise,
     getRows(supabase, 'api_keys', WORKSPACE_SELECTS.api_keys, 'user_id', claims.sub),
     getRows(supabase, 'ssh_public_keys', WORKSPACE_SELECTS.ssh_public_keys, 'user_id', claims.sub),
     notificationsPromise,
@@ -508,7 +618,7 @@ async function getWorkspace(context, { req = null, useInjectedSupabase = false }
   }
 }
 
-async function verifyAdminRequest(req, requiredPermission) {
+async function verifyAdminRequest(req, requiredPermission, options = {}) {
   const token = extractAdminTokenFromRequest(req)
   if (!token) {
     const error = new Error('Administrator token is required.')
@@ -526,8 +636,9 @@ async function verifyAdminRequest(req, requiredPermission) {
   let verification
   try {
     verification = await verifyAdminSession(token, secret, {
-      allowedRoles: ['admin', 'superadmin'],
+      allowedRoles: options.allowedRoles || ['admin', 'superadmin'],
       requiredPermission,
+      supabaseClient: options.supabaseClient,
       ipAddress: req.inferxeClientIp || req.socket?.remoteAddress || 'unknown',
       userAgent: req.headers['user-agent'] || '',
       path: req.url || '',
@@ -872,6 +983,69 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       return sendJson(res, 200, { ok: true })
     }
 
+    if (path === '/api/customer/llm-wishlist' && req.method === 'GET') {
+      const result = await supabase
+        .from('saved_llm_models')
+        .select('user_id, model_id, model_name, provider, playground_model_id, created_at')
+        .eq('user_id', claims.sub)
+        .order('created_at', { ascending: false })
+      if (result.error) throw result.error
+      return sendJson(res, 200, { ok: true, items: result.data || [] })
+    }
+
+    if (path === '/api/customer/llm-wishlist' && req.method === 'POST') {
+      const body = await readCustomerJsonBody(req)
+      const modelId = typeof body.model_id === 'string' ? body.model_id.trim() : ''
+      const modelName = typeof body.model_name === 'string' ? body.model_name.trim() : ''
+      const provider = typeof body.provider === 'string' ? body.provider.trim() : ''
+      const playgroundModelId = body.playground_model_id == null ? null : body.playground_model_id
+      if (
+        !modelId || modelId.length > 300 ||
+        !modelName || modelName.length > 200 ||
+        !provider || provider.length > 120 ||
+        (playgroundModelId !== null &&
+          (typeof playgroundModelId !== 'string' || !playgroundModelId.trim() || playgroundModelId.length > 300))
+      ) {
+        return sendJson(res, 400, { ok: false, error: 'A valid model ID, name, and provider are required.' })
+      }
+
+      const result = await supabase
+        .from('saved_llm_models')
+        .upsert(
+          {
+            user_id: claims.sub,
+            model_id: modelId,
+            model_name: modelName,
+            provider,
+            playground_model_id: playgroundModelId,
+          },
+          { onConflict: 'user_id,model_id' },
+        )
+        .select('user_id, model_id, model_name, provider, playground_model_id, created_at')
+        .single()
+      if (result.error) throw result.error
+      return sendJson(res, 201, { ok: true, item: result.data })
+    }
+
+    if (path.startsWith('/api/customer/llm-wishlist/') && req.method === 'DELETE') {
+      let modelId
+      try {
+        modelId = decodeURIComponent(path.slice('/api/customer/llm-wishlist/'.length))
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'The model ID is invalid.' })
+      }
+      if (!modelId || modelId.length > 300) {
+        return sendJson(res, 400, { ok: false, error: 'A valid model ID is required.' })
+      }
+      const result = await supabase
+        .from('saved_llm_models')
+        .delete()
+        .eq('user_id', claims.sub)
+        .eq('model_id', modelId)
+      if (result.error) throw result.error
+      return sendJson(res, 200, { ok: true })
+    }
+
     // GPU deployments are launched and managed by the inference service (/api/v1/gpu/deployments), which
     // prices them server-side and calls the provider. Row-level fallback endpoints with notifications:
     if (path === '/api/customer/deployments' && req.method === 'POST') {
@@ -897,6 +1071,21 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       }
       if (!gpuModel) {
         return sendJson(res, 400, { ok: false, error: 'A GPU selection is required for the deployment.' })
+      }
+
+      const walletRes = await supabase
+        .from('wallets')
+        .select('balance, currency')
+        .eq('user_id', claims.sub)
+        .maybeSingle()
+      if (walletRes.error) {
+        throw walletRes.error
+      }
+      if (!walletRes.data || Number(walletRes.data.balance) <= 0) {
+        return sendJson(res, 402, {
+          ok: false,
+          error: 'Insufficient wallet balance. Please add funds to your wallet before deploying a GPU.',
+        })
       }
 
       const id = crypto.randomUUID()
@@ -1928,12 +2117,25 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
   }
 }
 
-async function handleAdminApi(req, res, path) {
+async function handleAdminApi(req, res, path, deps = {}) {
+  const isProviderRoute = path === '/api/admin/providers' || path.startsWith('/api/admin/providers/')
   let admin
   try {
-    const isManageRoute = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE'
-    const requiredPermission = isManageRoute ? 'users:manage' : 'users:view'
-    admin = await verifyAdminRequest(req, requiredPermission)
+    if (isProviderRoute) {
+      const isRead = (req.method || 'GET').toUpperCase() === 'GET'
+      admin = deps.admin || (await verifyAdminRequest(
+        req,
+        isRead ? 'infra:nodes:view' : undefined,
+        {
+          allowedRoles: isRead ? ['admin', 'superadmin'] : ['superadmin'],
+          supabaseClient: deps.supabase,
+        },
+      ))
+    } else {
+      const isManageRoute = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE'
+      const requiredPermission = isManageRoute ? 'users:manage' : 'users:view'
+      admin = deps.admin || (await verifyAdminRequest(req, requiredPermission, { supabaseClient: deps.supabase }))
+    }
   } catch (error) {
     return sendJson(res, error.statusCode || 401, {
       ok: false,
@@ -1943,7 +2145,10 @@ async function handleAdminApi(req, res, path) {
   }
 
   try {
-    const supabase = getSupabaseAdminClient()
+    const supabase = deps.supabase || getSupabaseAdminClient()
+    if (isProviderRoute) {
+      return await handleAdminProvidersApi(req, res, path, { supabase, admin })
+    }
     if (path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
       return await handleAdminCustomerApi(req, res, path, { supabase, admin })
     }
@@ -1953,6 +2158,92 @@ async function handleAdminApi(req, res, path) {
     }
     if (path === '/api/admin/data/users' && req.method === 'GET') {
       return sendJson(res, 200, { ok: true, users: await getAdminUsers(supabase) })
+    }
+
+    // Admin creates a marketplace GPU listing — persisted to gpu_listings for the customer GPU portal.
+    if (path === '/api/admin/data/gpu-listings' && req.method === 'POST') {
+      const body = await readCustomerJsonBody(req)
+      const name = typeof body.name === 'string' ? body.name.trim() : ''
+      const gpuModel = typeof body.gpu_model === 'string' && body.gpu_model.trim()
+        ? body.gpu_model.trim()
+        : name.replace(/^NVIDIA\s+/i, '').trim()
+      const region = typeof body.region === 'string' ? body.region.trim() : ''
+      const vram = typeof body.vram === 'string' ? body.vram.trim() : ''
+      const price = Number(body.price ?? body.hourly_price)
+      const quantity = Math.max(1, Math.trunc(Number(body.quantity) || 1))
+      const currency = typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim() : 'INR'
+      const requestedId = typeof body.listing_id === 'string' ? body.listing_id.trim() : ''
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      // gpu_listings.id is uuid in Postgres — reject non-UUID client ids rather than insert and 503.
+      const listingId = uuidRe.test(requestedId) ? requestedId : crypto.randomUUID()
+      const architecture = (typeof body.architecture === 'string' && body.architecture.trim())
+        || inferListingArchitecture(name || gpuModel)
+      const bandwidth = typeof body.bandwidth === 'string' ? body.bandwidth.trim() : null
+      const tflops = typeof body.tflops === 'string' ? body.tflops.trim() : null
+
+      if (!name) return sendJson(res, 400, { ok: false, error: 'GPU Name / Model is required.' })
+      if (!Number.isFinite(price) || price <= 0) {
+        return sendJson(res, 400, { ok: false, error: 'Rate per hour must be a valid number greater than 0.' })
+      }
+
+      let providerId = typeof body.provider_id === 'string' && body.provider_id.trim() ? body.provider_id.trim() : null
+      if (!providerId) {
+        const providers = await supabase
+          .from('gpu_providers')
+          .select('id')
+          .eq('status', 'active')
+          .limit(1)
+        if (providers.error && providers.error.code !== '42501') throw providers.error
+        providerId = providers.data?.[0]?.id || null
+      }
+      // provider_id is uuid FK — drop non-UUID values so insert does not 503
+      if (providerId && !uuidRe.test(providerId)) providerId = null
+
+      const now = new Date().toISOString()
+      const row = {
+        id: listingId,
+        provider_id: providerId,
+        name,
+        gpu_model: gpuModel || name,
+        vram: vram || null,
+        architecture,
+        bandwidth,
+        tflops,
+        region: region || null,
+        quantity,
+        hourly_price: price,
+        currency,
+        status: 'available',
+        created_at: now,
+        updated_at: now,
+      }
+
+      const insert = await supabase.from('gpu_listings').insert(row).select(WORKSPACE_SELECTS.gpu_listings).single()
+      if (insert.error) throw insert.error
+      invalidateGpuCatalog(supabase)
+
+      const persisted = insert.data || row
+      return sendJson(res, 201, {
+        ok: true,
+        status: 'success',
+        message: `New GPU listing '${name}' added to inventory.`,
+        listing: {
+          id: persisted.id,
+          name: persisted.name,
+          gpu_model: persisted.gpu_model,
+          gpu: persisted.gpu_model,
+          vram: persisted.vram || vram || '',
+          region: persisted.region || region || '',
+          price: Number(persisted.hourly_price ?? price),
+          quantity: Number(persisted.quantity ?? quantity),
+          currency: persisted.currency || currency,
+          billing_unit: 'hr',
+          status: 'Available',
+          architecture: persisted.architecture || architecture,
+          updated_at: persisted.updated_at || now,
+        },
+        listing_id: persisted.id,
+      })
     }
 
     if (path === '/api/admin/data/users' && req.method === 'POST') {
@@ -2248,9 +2539,12 @@ async function handleAdminApi(req, res, path) {
     return sendJson(res, 404, { ok: false, error: 'Administrator data API route not found.' })
   } catch (error) {
     console.error('[supabase-api] Administrator operation failed:', error.message)
+    const detail = error?.message || 'The requested administrator data is currently unavailable.'
+    // Surface Postgres/PostgREST details for listing writes so the admin UI is actionable.
+    const isListingWrite = String(path || '').includes('/api/admin/data/gpu-listings')
     return sendJson(res, error.statusCode || 503, {
       ok: false,
-      error: error.statusCode ? error.message : 'The requested administrator data is currently unavailable.',
+      error: error.statusCode || isListingWrite ? detail : 'The requested administrator data is currently unavailable.',
     })
   }
 }
@@ -2307,8 +2601,14 @@ export function createSupabaseApiMiddleware(deps = {}) {
   return async function supabaseApiMiddleware(req, res, next) {
     const path = (req.url || '/').split('?')[0]
     if (path.startsWith('/api/customer/')) return handleCustomerApi(req, res, path, deps)
-    if (path.startsWith('/api/admin/data/') || path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
-      return handleAdminApi(req, res, path)
+    if (
+      path.startsWith('/api/admin/data/') ||
+      path === '/api/admin/customers' ||
+      path.startsWith('/api/admin/customers/') ||
+      path === '/api/admin/providers' ||
+      path.startsWith('/api/admin/providers/')
+    ) {
+      return handleAdminApi(req, res, path, deps)
     }
     return next()
   }

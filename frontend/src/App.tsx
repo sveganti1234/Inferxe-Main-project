@@ -1,7 +1,6 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom'
-import { getSession, getPortalRole } from './lib/authStore'
 import { AuthModal } from './components/auth/AuthModal'
 import { Footer } from './components/layout/Footer'
 import { Navbar } from './components/layout/Navbar'
@@ -57,6 +56,7 @@ const AdminActivity = lazy(() => import('./pages/dashboard/AdminActivity'))
 const AdminAudit = lazy(() => import('./pages/dashboard/AdminAudit'))
 const SuperAdminFutureModule = lazy(() => import('./pages/dashboard/SuperAdminFutureModule'))
 const GpuHealthDashboard = lazy(() => import('./pages/dashboard/GpuHealthDashboard'))
+const LlmHealthDashboard = lazy(() => import('./pages/dashboard/LlmHealthDashboard'))
 import { CustomerHeartbeat } from './components/dashboard/CustomerHeartbeat'
 // Admin-only chrome: kept out of the public entry bundle (rendered inside the route Suspense boundary).
 const AdminShell = lazy(() => import('./components/dashboard/AdminShell').then((m) => ({ default: m.AdminShell })))
@@ -67,11 +67,11 @@ import { SuperadminGuard } from './components/auth/SuperadminGuard'
 import { CustomerGuard } from './components/auth/CustomerGuard'
 
 function AdminOnlyGpuHealthRoute() {
-  const session = getSession()
-  if (getPortalRole(session?.user?.role) === 'superadmin') {
-    return <Navigate to="/dashboard/super-admin" replace />
-  }
   return <GpuHealthDashboard />
+}
+
+function AdminOnlyLlmHealthRoute() {
+  return <LlmHealthDashboard />
 }
 
 /** Scroll to top on route change, or to the #hash target when present. */
@@ -218,6 +218,7 @@ export default function App() {
               <Route path="/dashboard" element={<DashboardOverview />} />
               <Route path="/dashboard/notifications" element={<AdminNotificationsPage />} />
               <Route path="/dashboard/gpu-health" element={<AdminOnlyGpuHealthRoute />} />
+              <Route path="/dashboard/llm-health" element={<AdminOnlyLlmHealthRoute />} />
               <Route path="/dashboard/customers" element={<CustomerManagement />} />
               <Route path="/dashboard/users" element={<UsersList />} />
               <Route path="/dashboard/users/add" element={<AddUser />} />
@@ -229,8 +230,8 @@ export default function App() {
               <Route path="/dashboard/provider/workloads" element={<MarketplaceWorkspace />} />
               <Route path="/dashboard/provider/analytics" element={<MarketplaceWorkspace />} />
               <Route path="/dashboard/provider/earnings" element={<MarketplaceWorkspace />} />
-              <Route path="/dashboard/provider/integrations" element={<MarketplaceWorkspace />} />
               <Route path="/dashboard/provider/profile" element={<MarketplaceWorkspace />} />
+              <Route path="/dashboard/provider/integrations" element={<Navigate to="/dashboard/provider/listings" replace />} />
               <Route path="/dashboard/provider/*" element={<MarketplaceWorkspace />} />
             </Route>
             <Route

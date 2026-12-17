@@ -29,9 +29,12 @@ async function run(method, url) {
   return { res, nextCalled }
 }
 
-test('admin data API requests pass through to the next middleware', async () => {
+test('admin data and provider API requests pass through to the next middleware', async () => {
   for (const [method, url] of [['GET', '/api/admin/data/users'], ['POST', '/api/admin/data/users'],
-    ['PATCH', '/api/admin/data/users/abc'], ['GET', '/api/admin/data/users?limit=10']]) {
+    ['PATCH', '/api/admin/data/users/abc'], ['GET', '/api/admin/data/users?limit=10'],
+    ['GET', '/api/admin/providers'], ['POST', '/api/admin/providers'],
+    ['PUT', '/api/admin/providers/11111111-1111-4111-8111-111111111111'],
+    ['POST', '/api/admin/providers/11111111-1111-4111-8111-111111111111/approve']]) {
     const { res, nextCalled } = await run(method, url)
     assert.equal(nextCalled, true, `${method} ${url} should reach supabaseApi`)
     assert.notEqual(res.ended, true)

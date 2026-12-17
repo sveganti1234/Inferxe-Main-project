@@ -88,8 +88,50 @@ export interface Endpoint extends GatewayModel {
 
 export interface UsageSummary {
   requests: number
+  successful: number
+  failed: number
+  inputTokens: number
+  outputTokens: number
   tokens: number
   cost: number
+  avgLatencyMs: number | null
+  records: InferenceUsageRecord[]
+}
+
+export interface InferenceUsageRecord {
+  id: string
+  createdAt: string | null
+  model: string
+  provider: string
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  latencyMs: number | null
+  status: string
+  cost: number
+  errorMessage: string | null
+}
+
+export interface ModelUsageEntry {
+  model: string
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  cost: number
+}
+
+export interface DetailedUsageSummary {
+  requests: number
+  successful: number
+  failed: number
+  inputTokens: number
+  outputTokens: number
+  tokens: number
+  cost: number
+  unbilledInr: number
+  avgLatencyMs: number | null
+  currency: string
+  byModel: ModelUsageEntry[]
 }
 
 export const CHAT_MAX_MESSAGE_CHARS = 4000
@@ -117,6 +159,7 @@ async function authHeaders(): Promise<Record<string, string>> {
 
 const STATUS_MESSAGES: Record<number, string> = {
   401: 'Your session has expired. Sign in again.',
+  402: 'Insufficient wallet credits. Add credits in Billing to continue.',
   429: 'Too many requests right now. Wait a moment and try again.',
   504: 'The model took too long to answer. Try again.',
 }
@@ -141,6 +184,18 @@ async function call(path: string, init: RequestInit, fallback: string): Promise<
 }
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+
+function nonNegativeNumber(value: unknown, field: string, integer = false): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    (integer && !Number.isInteger(value))
+  ) {
+    throw new ChatError(`Usage history returned an invalid ${field}.`)
+  }
+  return value
+}
 
 export async function fetchChatAvailability(signal?: AbortSignal): Promise<ChatAvailability> {
   const data = await call('/inference/models', { signal }, 'The model list is unavailable.')
@@ -299,10 +354,93 @@ export async function sendChat(
   }
 }
 
-/** Totals over the customer's most recent recorded requests (all API keys and the Playground). */
+/** Summary and sanitized details over the customer's most recent recorded requests. */
 export async function fetchUsage(signal?: AbortSignal): Promise<UsageSummary> {
-  const data = await call('/usage', { signal }, 'Usage is unavailable.')
-  return { requests: num(data.requests), tokens: num(data.input_tokens) + num(data.output_tokens), cost: num(data.cost) }
+  const data = await call('/usage?limit=1000&include_records=true', { signal }, 'Usage is unavailable.')
+  if (!Array.isArray(data.records)) throw new ChatError('Usage history is unavailable.')
+  const records = data.records.map((value): InferenceUsageRecord => {
+    if (!value || typeof value !== 'object') throw new ChatError('Usage history returned an invalid record.')
+    const row = value as Record<string, unknown>
+    if (
+      typeof row.id !== 'string' ||
+      typeof row.status !== 'string' ||
+      (row.created_at !== null && typeof row.created_at !== 'string') ||
+      (row.model !== null && typeof row.model !== 'string') ||
+      (row.provider !== null && typeof row.provider !== 'string') ||
+      (row.latency_ms !== null && (typeof row.latency_ms !== 'number' || !Number.isFinite(row.latency_ms))) ||
+      (row.error_message !== null && typeof row.error_message !== 'string')
+    ) {
+      throw new ChatError('Usage history returned an invalid record.')
+    }
+    const inputTokens = nonNegativeNumber(row.input_tokens, 'input token count', true)
+    const outputTokens = nonNegativeNumber(row.output_tokens, 'output token count', true)
+    return {
+      id: row.id,
+      createdAt: typeof row.created_at === 'string' ? row.created_at : null,
+      model: typeof row.model === 'string' && row.model ? row.model : 'Unknown model',
+      provider: typeof row.provider === 'string' && row.provider ? row.provider : 'Unknown provider',
+      inputTokens,
+      outputTokens,
+      totalTokens: nonNegativeNumber(row.total_tokens, 'total token count', true),
+      latencyMs: typeof row.latency_ms === 'number' ? row.latency_ms : null,
+      status: row.status,
+      cost: nonNegativeNumber(row.cost, 'recorded cost'),
+      errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
+    }
+  })
+  const inputTokens = nonNegativeNumber(data.input_tokens, 'input token summary', true)
+  const outputTokens = nonNegativeNumber(data.output_tokens, 'output token summary', true)
+  const requests = nonNegativeNumber(data.requests, 'request count', true)
+  const successful = nonNegativeNumber(data.successful, 'successful request count', true)
+  const failed = nonNegativeNumber(data.failed, 'failed request count', true)
+  const cost = nonNegativeNumber(data.cost, 'usage cost')
+  if (typeof data.avg_latency_ms !== 'number' && data.avg_latency_ms !== null) {
+    throw new ChatError('Usage history returned an invalid average latency.')
+  }
+  return {
+    requests,
+    successful,
+    failed,
+    inputTokens,
+    outputTokens,
+    tokens: inputTokens + outputTokens,
+    cost,
+    avgLatencyMs: typeof data.avg_latency_ms === 'number' && Number.isFinite(data.avg_latency_ms) ? data.avg_latency_ms : null,
+    records,
+  }
+}
+
+/** Full usage and per-model cost breakdown from GET /api/v1/usage. */
+export async function fetchDetailedUsage(signal?: AbortSignal, limit = 1000): Promise<DetailedUsageSummary> {
+  const data = await call(`/usage?limit=${Math.min(Math.max(limit, 1), 1000)}`, { signal }, 'Usage is unavailable.')
+  const inputTokens = num(data.input_tokens)
+  const outputTokens = num(data.output_tokens)
+  const rawByModel = (data.by_model && typeof data.by_model === 'object' ? data.by_model : {}) as Record<string, unknown>
+  const byModel: ModelUsageEntry[] = Object.entries(rawByModel)
+    .map(([model, raw]) => {
+      const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+      return {
+        model,
+        requests: num(m.requests),
+        inputTokens: num(m.input_tokens),
+        outputTokens: num(m.output_tokens),
+        cost: num(m.cost),
+      }
+    })
+    .sort((a, b) => b.cost - a.cost || b.requests - a.requests || a.model.localeCompare(b.model))
+  return {
+    requests: num(data.requests),
+    successful: num(data.successful),
+    failed: num(data.failed),
+    inputTokens,
+    outputTokens,
+    tokens: inputTokens + outputTokens,
+    cost: num(data.cost),
+    unbilledInr: num(data.unbilled_inr),
+    avgLatencyMs: typeof data.avg_latency_ms === 'number' && Number.isFinite(data.avg_latency_ms) ? data.avg_latency_ms : null,
+    currency: typeof data.currency === 'string' && data.currency ? data.currency : 'INR',
+    byModel,
+  }
 }
 
 /** "₹0.0042": enough digits that a fraction-of-a-paisa request price is not shown as zero. */

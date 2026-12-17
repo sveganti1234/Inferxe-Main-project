@@ -6,7 +6,7 @@ role-based authorization, and real-time polling support.
 
 import os
 import logging
-from typing import Any, Literal, Optional
+from typing import Any, Dict, Literal, Optional
 from decimal import Decimal
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -20,8 +20,12 @@ from .auth import (
     require_superadmin_user,
 )
 from .service import (
+    InsufficientAvailableBalanceError,
     NotificationService,
     ProfileConflictError,
+    ReservationConflictError,
+    ReservationFeatureDisabledError,
+    ReservationNotFoundError,
     convert_wallet_amount_to_inr,
     normalize_notification_portal,
     normalize_wallet_currency,
@@ -136,6 +140,39 @@ class InternalNotificationCreateRequest(BaseModel):
     related_entity_id: Optional[str] = Field(default=None, max_length=128)
     metadata: Optional[dict] = None
     idempotency_key: Optional[str] = Field(default=None, max_length=255)
+
+
+class InternalLlmWalletDebitRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    amount: float = Field(..., gt=0)
+    model: str = Field(..., min_length=1, max_length=200)
+    provider: Optional[str] = Field(default=None, max_length=64)
+    request_id: str = Field(..., min_length=1, max_length=128)
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+
+
+class InternalWalletReserveRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    reference: str = Field(..., min_length=1, max_length=200)
+    amount: float = Field(..., gt=0)
+    kind: str = Field(default="llm_inference", min_length=1, max_length=32)
+    ttl_seconds: int = Field(default=900, ge=30, le=86400)
+    metadata: Optional[Dict[str, Any]] = None
+
+
+class InternalWalletSettleRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    reservation_id: str = Field(..., min_length=1, max_length=64)
+    request_key: str = Field(..., min_length=1, max_length=200)
+    actual_cost_inr: float = Field(..., ge=0)
+    description: Optional[str] = Field(default=None, max_length=500)
+
+
+class InternalWalletReleaseRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    reservation_id: str = Field(..., min_length=1, max_length=64)
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 # ── Profile Synchronization & Internal Notification Endpoints ──
 
@@ -647,6 +684,105 @@ def _wallet_response_must_not_be_cached(response: Response) -> None:
     """Balance and ledger reads are per-account and change on every top-up. A cached ₹0 must not be reused."""
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Pragma"] = "no-cache"
+
+
+@router.get("/wallet/internal/balance/{user_id}", dependencies=[Depends(require_internal_service)])
+def internal_get_wallet_balance(user_id: str):
+    """Internal loopback endpoint for the inference service to check a customer's INR credit balance."""
+    return NotificationService.get_wallet_balance(user_id=user_id)
+
+
+@router.post("/wallet/internal/llm-debit", dependencies=[Depends(require_internal_service)])
+def internal_llm_wallet_debit(req: InternalLlmWalletDebitRequest):
+    """
+    Internal loopback endpoint for the inference gateway (8001) to settle LLM token usage
+    charges against the customer's wallet atomically and idempotently.
+    """
+    label = f"LLM inference · {req.model}"
+    if req.input_tokens or req.output_tokens:
+        label = f"{label} ({req.input_tokens + req.output_tokens} tok)"
+    tx_ref = f"llm_debit:{req.request_id}"
+    try:
+        return NotificationService.process_wallet_debit(
+            user_id=req.user_id,
+            amount=req.amount,
+            description=label[:255],
+            idempotency_key=tx_ref,
+            transaction_type="usage_charge",
+            source="llm_inference",
+            transaction_reference=tx_ref,
+            allow_partial_clamp=True,
+            emit_debit_notification=False,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
+
+@router.post("/wallet/internal/reservations/reserve", dependencies=[Depends(require_internal_service)])
+def internal_wallet_reserve(req: InternalWalletReserveRequest):
+    """Internal HMAC-protected endpoint to atomically reserve wallet funds via `wallet_reserve()`."""
+    try:
+        return NotificationService.reserve_wallet_funds(
+            user_id=req.user_id,
+            reference=req.reference,
+            amount=req.amount,
+            kind=req.kind,
+            ttl_seconds=req.ttl_seconds,
+            metadata=req.metadata,
+        )
+    except InsufficientAvailableBalanceError as exc:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc))
+    except ReservationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ReservationNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ReservationFeatureDisabledError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
+
+@router.post("/wallet/internal/reservations/settle", dependencies=[Depends(require_internal_service)])
+def internal_wallet_settle(req: InternalWalletSettleRequest):
+    """Internal HMAC-protected endpoint to atomically settle a reservation via `wallet_settle_llm_usage()`."""
+    try:
+        return NotificationService.settle_llm_reservation(
+            user_id=req.user_id,
+            reservation_id=req.reservation_id,
+            request_key=req.request_key,
+            actual_cost_inr=req.actual_cost_inr,
+            description=req.description,
+        )
+    except InsufficientAvailableBalanceError as exc:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc))
+    except ReservationNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ReservationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ReservationFeatureDisabledError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
+
+@router.post("/wallet/internal/reservations/release", dependencies=[Depends(require_internal_service)])
+def internal_wallet_release(req: InternalWalletReleaseRequest):
+    """Internal HMAC-protected endpoint to idempotently release a held reservation via `wallet_release()`."""
+    try:
+        return NotificationService.release_wallet_reservation(
+            user_id=req.user_id,
+            reservation_id=req.reservation_id,
+            reason=req.reason,
+        )
+    except ReservationNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ReservationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except ReservationFeatureDisabledError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
 
 
 @router.get("/wallet/balance")

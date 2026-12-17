@@ -348,10 +348,10 @@ export default function GpusPage() {
         </Notice>
       ) : offeringsRes.state.status === 'ready' ? (
         <Notice icon={<Info size={17} />} tone={liveListings.every((l) => l.dataSource === 'mock') ? 'warning' : 'info'}>
-          <strong>Live Provider Inventory (`/api/v1/gpu/offerings`):</strong>{' '}
+          <strong>Live Provider Inventory:</strong>{' '}
           {liveListings.every((l) => l.dataSource === 'mock')
             ? 'Active offers below are served by the local development provider adapter (mock).'
-            : 'Showing verified availability and pricing from active backend GPU providers.'}
+            : 'Availability and pricing are retrieved from active GPU provider offers.'}
           {(providersRes.state.data ?? []).some((p) => !p.enabled || !p.configured)
             ? ` Inactive adapters: ${(providersRes.state.data ?? [])
                 .filter((p) => !p.enabled || !p.configured)

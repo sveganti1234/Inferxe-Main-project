@@ -5,13 +5,13 @@ import {
   Activity, Archive, ArrowDownToLine, ArrowUpDown, Bell, Check, ChevronDown, ChevronRight,
   CircleDollarSign, Copy, Cpu, Download, Eye, EyeOff, FileText,
   Heart, Info, KeyRound, LayoutGrid, List, Lock, MapPin, Play, Plus,
-  Search, Server, Settings2, Share2, ShieldCheck, Terminal,
+  Search, Server, Share2, ShieldCheck, Terminal,
   Trash2, TrendingUp, User, Users, Wallet, Wrench, X, Zap,
 } from 'lucide-react'
 import { DashboardLayout } from '../../components/dashboard/DashboardLayout'
 import { AdminGuard } from '../../components/auth/AdminGuard'
 import { usePageMeta } from '../../lib/hooks'
-import { MODELS, QUANTS, type Quant } from '../../data/gpus'
+import { GPUS, MODELS, QUANTS, type Quant } from '../../data/gpus'
 import { estimateMemory, recommend, fmtGB, inr } from '../../lib/calc'
 import { getSession, ensureFreshSession, saveSession, changeUserPassword, getUserPasswordLastUpdated } from '../../lib/authStore'
 import {
@@ -30,6 +30,8 @@ import { updateAdminGpuPrice, createAdminGpuListing } from '../../lib/adminNotif
 import { NotebooksSection, ReviewsSection, RewardsSection, UsageDetail } from './ExtraSections'
 import { SovereignNodesMap } from '../../components/dashboard/SovereignNodesMap'
 import { InteractivePriceHistoryChart, type PriceHistoryRange, type GpuModel } from '../../components/dashboard/InteractivePriceHistoryChart'
+import ProviderOverviewSection from '../../components/dashboard/ProviderOverviewSection'
+import ProviderOnboardingForm from '../../components/dashboard/ProviderOnboardingForm'
 
 type Listing = {
   id: string
@@ -134,6 +136,20 @@ const initialListings: Listing[] = [
   { id: 'gpu-104', name: 'NVIDIA H100 SXM5', gpu: 'H100', vram: '80 GB', region: 'Mumbai, IN', quantity: 8, price: 275, status: 'Available', arch: 'Hopper', bandwidth: '3350 GB/s', tflops: '134.0 TFLOPS' },
   { id: 'gpu-105', name: 'NVIDIA H200', gpu: 'H200', vram: '141 GB', region: 'Delhi, IN', quantity: 2, price: 340, status: 'Maintenance', arch: 'Hopper', bandwidth: '4800 GB/s', tflops: '140.0 TFLOPS' },
 ]
+
+/** Catalog + marketplace extras for Add GPU Listing. */
+const LISTING_GPU_OPTIONS: { label: string; vram: string; price: string }[] = [
+  ...GPUS.map((g) => ({
+    label: g.name.startsWith('NVIDIA') ? g.name : `NVIDIA ${g.name.replace(/\s+class$/i, '')}`,
+    vram: g.vramLabel.includes('GB') ? g.vramLabel : g.vram != null ? `${g.vram} GB` : g.vramLabel,
+    price: g.rate != null ? String(g.rate) : '',
+  })),
+  { label: 'NVIDIA A100', vram: '80 GB', price: '210' },
+  { label: 'NVIDIA A100 80GB', vram: '80 GB', price: '210' },
+  { label: 'NVIDIA H100 SXM5', vram: '80 GB', price: '275' },
+].filter((opt, idx, arr) => arr.findIndex((x) => x.label === opt.label) === idx)
+
+const LISTING_GPU_CUSTOM = '__custom__'
 
 const initialDeployments: Deployment[] = [
   { id: 'dep-1042', name: 'qwen-chat-staging', model: 'Qwen2.5 7B Instruct', gpu: 'L4', region: 'Hyderabad, IN', status: 'Running', hourlyRate: 60 },
@@ -259,14 +275,13 @@ const pageInfo: Record<string, { title: string; description: string; group: 'cus
   reviews: { title: 'Reviews & Notes', description: 'Rate completed orders and keep private notes about GPUs and providers.', group: 'customer' },
   rewards: { title: 'Rewards & Discounts', description: 'Referral discounts, coupon codes and creator trial codes.', group: 'customer' },
   faq: { title: 'FAQ & Support Hub', description: 'Frequently asked questions, architecture guidelines, and support.', group: 'customer' },
-  provider: { title: 'Provider Overview', description: 'Manage sample GPU listings, capacity and provider activity.', group: 'admin' },
-  'provider/onboarding': { title: 'Provider Onboarding', description: 'Create a local demo provider profile and review integration requirements.', group: 'admin' },
+  provider: { title: 'Provider Overview', description: 'Review datacenter provider applications, onboarding status, and operational supply.', group: 'admin' },
+  'provider/onboarding': { title: 'Provider Onboarding', description: 'Create, edit, and submit datacenter provider profiles persisted in Supabase.', group: 'admin' },
   'provider/listings': { title: 'GPU Listings', description: 'Add, edit, pause or remove GPU listings in demo mode.', group: 'admin' },
   'provider/capacity': { title: 'Capacity & Health', description: 'Review sample capacity, availability and maintenance status.', group: 'admin' },
   'provider/workloads': { title: 'Workloads', description: 'Review example workloads allocated to your listed GPUs.', group: 'admin' },
   'provider/analytics': { title: 'Provider Analytics', description: 'Inspect illustrative utilization, uptime and workload performance.', group: 'admin' },
   'provider/earnings': { title: 'Earnings & Payouts', description: 'Review estimated provider earnings and sample payout history.', group: 'admin' },
-  'provider/integrations': { title: 'Integrations & Maintenance', description: 'Track demo integration status and mark listings for maintenance.', group: 'admin' },
   'provider/profile': { title: 'Provider Profile', description: 'Datacenter facilities, tier specifications, and payout details.', group: 'admin' },
   'users/map': { title: 'Sovereign Nodes Map', description: 'Geographic distribution of users and cluster nodes.', group: 'admin' },
 }
@@ -276,8 +291,20 @@ export default function MarketplaceWorkspace() {
   const navigate = useNavigate()
   const rawRoute = location.pathname.replace('/dashboard/', '').replace(/^\/+|\/+$/g, '') || 'customer'
   const route = rawRoute === 'overview' ? 'customer' : rawRoute
+  const onboardingProviderId = useMemo(
+    () => new URLSearchParams(location.search).get('id'),
+    [location.search],
+  )
+  const onboardingBackHandlerRef = useRef<(() => void) | null>(null)
   const isRecognized = !!pageInfo[route]
-  const info = pageInfo[route] || { title: 'Page Not Found', description: 'The requested dashboard page does not exist.', group: 'customer' }
+  const info =
+    route === 'provider/onboarding' && onboardingProviderId
+      ? {
+          title: 'Edit Datacenter Provider',
+          description: 'Update provider information and infrastructure capabilities.',
+          group: 'admin' as const,
+        }
+      : (pageInfo[route] || { title: 'Page Not Found', description: 'The requested dashboard page does not exist.', group: 'customer' as const })
   const isProvider = route.startsWith('provider')
 
   useEffect(() => {
@@ -288,7 +315,8 @@ export default function MarketplaceWorkspace() {
 
   // User session & Cognito-scoped storage keys (declared before any state initializer uses them)
   const session = getSession()
-  const sessionUser = session?.user as ({ fullName: string; email: string; organization?: string }) | undefined
+  const sessionUser = session?.user as ({ fullName: string; email: string; organization?: string; role?: string }) | undefined
+  const isSuperAdmin = sessionUser?.role === 'superadmin'
   const cognitoSub = session?.user?.id || ''
   const transactionsStorageKey = cognitoSub ? `inferxe_demo_transactions_v2_${cognitoSub}` : STORE.transactions
 
@@ -348,7 +376,7 @@ export default function MarketplaceWorkspace() {
   useEffect(() => {
     clearLegacyLocalWalletBalance()
     let mounted = true
-    const syncWalletData = async () => {
+    const syncWalletBalance = async () => {
       const balRes = await fetchWalletBalance()
       if (!mounted) return
       if (balRes.ok && balRes.balance && typeof balRes.balance.balance === 'number') {
@@ -357,6 +385,9 @@ export default function MarketplaceWorkspace() {
       } else {
         setWalletBalanceError(balRes.error || 'Wallet balance could not be loaded.')
       }
+    }
+    const syncWalletData = async () => {
+      await syncWalletBalance()
 
       try {
         const histRes = await fetchWalletTransactionHistory(50, 0)
@@ -381,16 +412,18 @@ export default function MarketplaceWorkspace() {
         if (mounted) setTxHistoryLoading(false)
       }
     }
-    const onVisible = () => {
+    const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') void syncWalletData()
     }
     void syncWalletData()
     window.addEventListener('inferxe_wallet_change', syncWalletData)
-    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', syncWalletBalance)
+    document.addEventListener('visibilitychange', refreshWhenVisible)
     return () => {
       mounted = false
       window.removeEventListener('inferxe_wallet_change', syncWalletData)
-      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', syncWalletBalance)
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
     }
   }, [transactionsStorageKey])
 
@@ -653,12 +686,11 @@ type ToastNotice = {
   // Provider State
   const [showAddListing, setShowAddListing] = useState(false)
   const [listingForm, setListingForm] = useState({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
+  const [listingGpuSelect, setListingGpuSelect] = useState('NVIDIA L4')
   const [editingListing, setEditingListing] = useState<Listing | null>(null)
   const [isSavingListing, setIsSavingListing] = useState(false)
   const editIdempotencyKeyRef = useRef<string>('')
   const createIdempotencyKeyRef = useRef<string>('')
-  const [providerForm, setProviderForm] = useState({ company: 'Yotta Sovereign Infrastructure Ltd', contact: 'Anil Mehta', email: 'anil.mehta@yotta.com', regions: 'Mumbai NM1, Noida D1', apiType: 'REST + Daemon' })
-  const [providerSaved, setProviderSaved] = useState(false)
   const [showPayoutModal, setShowPayoutModal] = useState(false)
   const [payoutHistory, setPayoutHistory] = useState<PayoutRecord[]>(() =>
     readStore(STORE.payouts, initialPayouts)
@@ -1003,7 +1035,7 @@ type ToastNotice = {
     }
 
     // Re-read balance and history from the backend instead of computing them locally.
-    let newBalance = typeof result.result.new_balance === 'number' ? result.result.new_balance : walletBalance
+    let newBalance = result.result.new_balance
     const balRes = await fetchWalletBalance()
     if (balRes.ok && balRes.balance) {
       newBalance = balRes.balance.balance
@@ -1324,21 +1356,29 @@ type ToastNotice = {
       }
 
       const persisted = res.data?.listing
+      const catalogMatch = LISTING_GPU_OPTIONS.find((o) => o.label === cleanGpuName)
       const item: Listing = {
         id: persisted?.id || `gpu-${Date.now()}`,
         name: cleanGpuName,
-        gpu: cleanGpuName.replace('NVIDIA ', ''),
-        vram: listingForm.vram,
+        gpu: cleanGpuName.replace(/^NVIDIA\s+/i, ''),
+        vram: listingForm.vram || catalogMatch?.vram || '24 GB',
         region: cleanRegion,
         quantity: quantityNum,
         price: persisted?.price || priceNum,
         status: 'Available',
+        arch: persisted?.architecture || undefined,
       }
 
-      setListings((prev) => [item, ...prev])
+      setListings((prev) => {
+        const next = [item, ...prev]
+        saveStore(STORE.listings, next)
+        return next
+      })
       setShowAddListing(false)
+      setListingGpuSelect('NVIDIA L4')
+      setListingForm({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
       createIdempotencyKeyRef.current = ''
-      flash(`New GPU listing "${item.name}" added to inventory.`)
+      flash(`New GPU listing "${item.name}" added — visible on the customer GPU portal.`)
     } catch (err: any) {
       flash('Failed to add GPU listing', err?.message || 'Network error occurred.')
     } finally {
@@ -1398,6 +1438,15 @@ type ToastNotice = {
     flash(`Payout request ${nextId} of ${money(numericPayout)} submitted successfully!`)
   }
 
+  const handleMarkPayoutPaid = (id: string) => {
+    const updated = payoutHistory.map((row) =>
+      row.id === id && row.status !== 'Paid' ? { ...row, status: 'Paid' as const } : row
+    )
+    setPayoutHistory(updated)
+    saveStore(STORE.payouts, updated)
+    flash(`Settlement ${id} marked as Paid.`)
+  }
+
   const handleSendTestNotification = () => {
     const newNotif: NotificationItem = {
       id: `n-${Date.now()}`,
@@ -1420,6 +1469,17 @@ type ToastNotice = {
       breadcrumb={route === 'customer' ? undefined : breadcrumb}
       backButtonTo={isProvider ? '/dashboard/provider' : '/dashboard/customer'}
       backButtonLabel="Back to overview"
+      onBackClick={
+        route === 'provider/onboarding'
+          ? () => {
+              if (onboardingBackHandlerRef.current) {
+                onboardingBackHandlerRef.current()
+              } else {
+                navigate('/dashboard/provider')
+              }
+            }
+          : undefined
+      }
     >
       <div className="mw-page">
         {/* Action Toast Feedback - Viewport-fixed Portal */}
@@ -2494,188 +2554,26 @@ type ToastNotice = {
             10. PROVIDER OVERVIEW (route === 'provider')
             ─────────────────────────────────────────────────────────── */}
         {route === 'provider' && (
-          <>
-            <div className="mw-toolbar">
-              <div>
-                <h2>GPU Provider Workspace</h2>
-                <p>Manage hardware supply, monitor workload allocations, and review earnings across Indian clusters.</p>
-              </div>
-              <Link
-                className="dash-btn-primary mw-primary"
-                to="/dashboard/provider/onboarding"
-                style={{ padding: '10px 18px', fontSize: '0.86rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}
-              >
-                <Plus size={16} />
-                <span>Onboard Datacenter</span>
-              </Link>
-            </div>
-
-            <div className="mw-stat-grid">
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Listed Nodes</span><span className="mw-icon-box"><Cpu /></span></div>
-                <strong>{listings.length}</strong>
-                <small>{listings.reduce((sum, l) => sum + l.quantity, 0)} total GPUs</small>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Available GPUs</span><span className="mw-icon-box"><Server /></span></div>
-                <strong>{listings.filter((l) => l.status === 'Available').reduce((sum, l) => sum + l.quantity, 0)}</strong>
-                <small style={{ color: 'var(--brand-hi)' }}>Live for placement</small>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Monthly Gross (Est.)</span><span className="mw-icon-box"><CircleDollarSign /></span></div>
-                <strong>{money(listings.filter((l) => l.status === 'Available').reduce((sum, l) => sum + l.quantity * l.price * 8 * 30, 0))}</strong>
-                <small>8h/day utilization assumption</small>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Integration State</span><span className="mw-icon-box"><ShieldCheck /></span></div>
-                <strong>Demo Mode</strong>
-                <small>Adapter contract verified</small>
-              </div>
-            </div>
-
-            <div className="mw-two-col">
-              <div className="mw-panel">
-                <div className="mw-panel-head">
-                  <h3>GPU Inventory Summary</h3>
-                  <Link className="mw-link-btn" to="/dashboard/provider/listings">
-                    Manage listings →
-                  </Link>
-                </div>
-                {listings.slice(0, 3).map((l) => (
-                  <div className="mw-list-row" key={l.id}>
-                    <span className="mw-icon-box"><Cpu size={18} /></span>
-                    <div className="mw-list-main">
-                      <strong>{l.name}</strong>
-                      <small>{l.vram} · {l.region} ({l.quantity} units)</small>
-                    </div>
-                    <div className="mw-list-end">
-                      <strong>{money(l.price)}/hr</strong>
-                      <StatusBadge>{l.status}</StatusBadge>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="mw-panel">
-                <div className="mw-panel-head">
-                  <h3>Provider Operations</h3>
-                </div>
-                <div className="mw-shortcuts">
-                  <Link to="/dashboard/provider/listings" className="mw-shortcut">
-                    <span className="mw-icon-box"><Cpu /></span>
-                    <span><strong>GPU Inventory & Listings</strong><small>Add, edit and price hardware capacity</small></span>
-                    <span className="mw-arrow">→</span>
-                  </Link>
-                  <Link to="/dashboard/provider/capacity" className="mw-shortcut">
-                    <span className="mw-icon-box"><Activity /></span>
-                    <span><strong>Capacity & Maintenance</strong><small>Manage offline windows and health</small></span>
-                    <span className="mw-arrow">→</span>
-                  </Link>
-                  <Link to="/dashboard/provider/workloads" className="mw-shortcut">
-                    <span className="mw-icon-box"><Wrench /></span>
-                    <span><strong>Assigned Workloads</strong><small>Inspect tenant requests and streams</small></span>
-                    <span className="mw-arrow">→</span>
-                  </Link>
-                  <Link to="/dashboard/provider/earnings" className="mw-shortcut">
-                    <span className="mw-icon-box"><Wallet /></span>
-                    <span><strong>Earnings & Payouts</strong><small>Review revenue and request payouts</small></span>
-                    <span className="mw-arrow">→</span>
-                  </Link>
-                </div>
-              </div>
-            </div>
-          </>
+          <ProviderOverviewSection
+            listings={listings}
+            money={money}
+            flash={flash}
+            isSuperAdmin={isSuperAdmin}
+          />
         )}
 
         {/* ───────────────────────────────────────────────────────────
             11. PROVIDER ONBOARDING (route === 'provider/onboarding')
             ─────────────────────────────────────────────────────────── */}
         {route === 'provider/onboarding' && (
-          <div className="mw-panel mw-form-panel">
-            <div className="mw-panel-head">
-              <h3>Datacenter Provider Profile</h3>
-              <StatusBadge>{providerSaved ? 'Draft saved' : 'Not submitted'}</StatusBadge>
-            </div>
-            {providerSaved ? (
-              <div className="mw-success">
-                <Check size={24} />
-                <div>
-                  <strong>Provider profile saved in browser state</strong>
-                  <p>Your demo profile has been saved. Real hardware onboarding requires backend validation and SLA compliance verification.</p>
-                </div>
-                <button className="mw-secondary" onClick={() => setProviderSaved(false)}>
-                  Edit Profile
-                </button>
-              </div>
-            ) : (
-              <form
-                className="mw-form"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  setProviderSaved(true)
-                  flash('Provider profile saved locally.')
-                }}
-              >
-                <label>
-                  Company / Organization Name
-                  <input
-                    required
-                    value={providerForm.company}
-                    onChange={(e) => setProviderForm({ ...providerForm, company: e.target.value })}
-                    placeholder="e.g. Yotta Sovereign Infrastructure Ltd"
-                  />
-                </label>
-                <label>
-                  Primary Infrastructure Contact
-                  <input
-                    required
-                    value={providerForm.contact}
-                    onChange={(e) => setProviderForm({ ...providerForm, contact: e.target.value })}
-                    placeholder="Full Name"
-                  />
-                </label>
-                <label>
-                  Business Email
-                  <input
-                    required
-                    type="email"
-                    value={providerForm.email}
-                    onChange={(e) => setProviderForm({ ...providerForm, email: e.target.value })}
-                    placeholder="infra@datacenter.in"
-                  />
-                </label>
-                <label>
-                  Operating Regions
-                  <input
-                    value={providerForm.regions}
-                    onChange={(e) => setProviderForm({ ...providerForm, regions: e.target.value })}
-                    placeholder="Navi Mumbai, Delhi NCR"
-                  />
-                </label>
-                <label>
-                  Integration Mechanism
-                  <select
-                    value={providerForm.apiType}
-                    onChange={(e) => setProviderForm({ ...providerForm, apiType: e.target.value })}
-                  >
-                    <option>REST API Adapter</option>
-                    <option>vLLM Native Agent</option>
-                    <option>Kubernetes DaemonSet</option>
-                    <option>Manual Reservation</option>
-                  </select>
-                </label>
-                <div className="mw-info-box">
-                  <ShieldCheck size={18} />
-                  <span>
-                    No real secrets are exchanged in this demo. Production onboarding uses mTLS certificate authentication and hardware enclave verification.
-                  </span>
-                </div>
-                <button className="mw-primary" type="submit">
-                  Save Provider Profile
-                </button>
-              </form>
-            )}
-          </div>
+          <ProviderOnboardingForm
+            providerId={onboardingProviderId}
+            isSuperAdmin={isSuperAdmin}
+            flash={flash}
+            onRegisterBackHandler={(handler) => {
+              onboardingBackHandlerRef.current = handler
+            }}
+          />
         )}
 
         {/* ───────────────────────────────────────────────────────────
@@ -2694,6 +2592,10 @@ type ToastNotice = {
                 onClick={() => {
                   if (showAddListing) createIdempotencyKeyRef.current = ''
                   setEditingListing(null)
+                  if (!showAddListing) {
+                    setListingGpuSelect('NVIDIA L4')
+                    setListingForm({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
+                  }
                   setShowAddListing(!showAddListing)
                 }}
               >
@@ -2707,24 +2609,42 @@ type ToastNotice = {
                 <label>
                   GPU Model
                   <select
-                    value={listingForm.gpu}
+                    value={listingGpuSelect}
                     disabled={isSavingListing}
                     onChange={(e) => {
                       const v = e.target.value
+                      setListingGpuSelect(v)
+                      if (v === LISTING_GPU_CUSTOM) {
+                        setListingForm({ ...listingForm, gpu: '' })
+                        return
+                      }
+                      const match = LISTING_GPU_OPTIONS.find((o) => o.label === v)
                       setListingForm({
                         ...listingForm,
                         gpu: v,
-                        vram: v.includes('L40S') ? '48 GB' : v.includes('H100') || v.includes('A100') ? '80 GB' : v.includes('H200') ? '141 GB' : '24 GB',
+                        vram: match?.vram || listingForm.vram,
+                        price: match?.price || listingForm.price,
                       })
                     }}
                   >
-                    <option>NVIDIA L4</option>
-                    <option>NVIDIA L40S</option>
-                    <option>NVIDIA A100</option>
-                    <option>NVIDIA H100</option>
-                    <option>NVIDIA H200</option>
+                    {LISTING_GPU_OPTIONS.map((o) => (
+                      <option key={o.label} value={o.label}>{o.label}</option>
+                    ))}
+                    <option value={LISTING_GPU_CUSTOM}>Custom GPU…</option>
                   </select>
                 </label>
+                {listingGpuSelect === LISTING_GPU_CUSTOM && (
+                  <label>
+                    Custom GPU Name
+                    <input
+                      required
+                      disabled={isSavingListing}
+                      placeholder="e.g. NVIDIA RTX 6000 Ada"
+                      value={listingForm.gpu}
+                      onChange={(e) => setListingForm({ ...listingForm, gpu: e.target.value })}
+                    />
+                  </label>
+                )}
                 <label>
                   VRAM
                   <input
@@ -3102,7 +3022,21 @@ type ToastNotice = {
                           <td>{money(row.gross)}</td>
                           <td>{money(row.fee)}</td>
                           <td>{money(row.net)}</td>
-                          <td><StatusBadge>{row.status}</StatusBadge></td>
+                          <td>
+                            {row.status === 'Paid' ? (
+                              <StatusBadge>{row.status}</StatusBadge>
+                            ) : (
+                              <button
+                                type="button"
+                                className="mw-secondary"
+                                style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+                                title="Mark this settlement as Paid"
+                                onClick={() => handleMarkPayoutPaid(row.id)}
+                              >
+                                Mark Paid
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                   </tbody>
@@ -3114,54 +3048,7 @@ type ToastNotice = {
         )}
 
         {/* ───────────────────────────────────────────────────────────
-            17. PROVIDER INTEGRATIONS (route === 'provider/integrations')
-            ─────────────────────────────────────────────────────────── */}
-        {route === 'provider/integrations' && (
-          <>
-            <div className="mw-panel">
-              <div className="mw-panel-head">
-                <h3>Adapter Integrations</h3>
-                <StatusBadge>Demo mode</StatusBadge>
-              </div>
-              {[
-                { name: 'Provider REST Adapter', detail: 'Contract defined in OpenAPI specifications', status: 'Not connected' },
-                { name: 'Telemetry Streaming WebSocket', detail: 'Real-time TTFT and throughput synchronization', status: 'Not connected' },
-                { name: 'Automated Node Provisioner', detail: 'Container daemon for dynamic scaling', status: 'Not connected' },
-              ].map((x) => (
-                <div className="mw-list-row" key={x.name}>
-                  <span className="mw-icon-box"><Settings2 size={18} /></span>
-                  <div className="mw-list-main">
-                    <strong>{x.name}</strong>
-                    <small>{x.detail}</small>
-                  </div>
-                  <StatusBadge>{x.status}</StatusBadge>
-                  <button
-                    className="mw-secondary"
-                    onClick={() => flash('Integration setup requires backend credentials and provider adapter implementation.')}
-                  >
-                    Configure
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            <div className="mw-panel">
-              <div className="mw-panel-head">
-                <h3>Maintenance Configuration</h3>
-              </div>
-              <div style={{ padding: 18 }}>
-                <p className="muted" style={{ margin: 0, fontSize: '0.8rem', lineHeight: 1.6 }}>
-                  Mark listings under maintenance or adjust scheduled downtime in the{' '}
-                  <Link to="/dashboard/provider/capacity" style={{ color: 'var(--brand-hi)' }}>Capacity Management</Link>{' '}
-                  tab. Maintenance states are propagated instantly to avoid routing tenant requests to offline nodes.
-                </p>
-              </div>
-            </div>
-          </>
-        )}
-
-        {/* ───────────────────────────────────────────────────────────
-            18. GPU COMPARISON MATRIX (route === 'compare')
+            17. GPU COMPARISON MATRIX (route === 'compare')
             ─────────────────────────────────────────────────────────── */}
         {route === 'compare' && (
           <>

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { clearLegacyLocalWalletBalance, fetchWalletBalance, fetchWalletTransactionHistory, topUpWallet } from '../lib/walletService'
-import { getSession } from '../lib/authStore'
+import { ensureFreshSession, getSession } from '../lib/authStore'
 
 vi.mock('../lib/authStore', () => {
   const getSession = vi.fn()
@@ -24,6 +24,7 @@ function mockSession(token: string, expiresAt: number = Date.now() + 3600000) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(ensureFreshSession).mockImplementation(async () => mockGetSession())
 })
 
 afterEach(() => {
@@ -90,6 +91,34 @@ describe('walletService', () => {
           method: 'GET',
           cache: 'no-store',
           headers: expect.objectContaining({ Authorization: expect.any(String) }),
+        })
+      )
+    })
+
+    it('authenticates with the refreshed session token', async () => {
+      mockSession('stale.header.signature')
+      const freshToken = 'fresh.header.signature'
+      vi.mocked(ensureFreshSession).mockResolvedValue({
+        token: freshToken,
+        user: { id: 'user-123', fullName: 'Test User', email: 'test@example.com', username: 'testuser', role: 'customer' },
+        expiresAt: Date.now() + 3600000,
+      })
+      mockFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({
+          user_id: 'user-123',
+          balance: 500,
+          currency: 'INR',
+          low_balance_alert_level: 'NORMAL',
+          updated_at: '2026-01-01T00:00:00Z',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      )
+
+      await fetchWalletBalance()
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/wallet/balance'),
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: `Bearer ${freshToken}` }),
         })
       )
     })
