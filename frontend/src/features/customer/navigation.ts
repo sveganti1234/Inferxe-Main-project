@@ -325,9 +325,9 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     // hidden from the Orders & Billing sidebar while keeping /dashboard/app/usage routable.
     hideInNav: true,
     availability: 'live',
-    description: 'Requests, tokens, latency and reliability of your inference traffic.',
-    availabilityNote: 'Computed from your recorded inference requests. Pricing is not configured yet.',
-    capabilities: ['Requests and tokens over time', 'Per-model breakdown', 'Latency and success rate', 'Request log'],
+    description: 'Burn rate, wallet runway, and GPUs by type for this account.',
+    availabilityNote: 'Built from your recorded GPU deployments and wallet ledger. Instance lists live on Deployments.',
+    capabilities: ['Current burn and wallet hours left', 'GPUs by type'],
   },
   {
     id: 'notifications',

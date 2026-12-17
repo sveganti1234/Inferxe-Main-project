@@ -7006,6 +7006,12 @@
   gap: 16px;
 }
 
+.cx-analytics-grid--2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
 @media (max-width: 1180px) {
   .cx-analytics-grid--4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -7013,7 +7019,8 @@
 }
 
 @media (max-width: 600px) {
-  .cx-analytics-grid--4 {
+  .cx-analytics-grid--4,
+  .cx-analytics-grid--2 {
     grid-template-columns: 1fr;
   }
 }
