@@ -4029,6 +4029,17 @@
   color: var(--cx-text-2);
   transition: border-color 0.2s var(--cx-ease), transform 0.2s var(--cx-ease);
 }
+/* Overview quick-action row: equal card height (match single-line Workspace storage size). */
+.cx-grid.cx-section > .cx-plan {
+  align-self: stretch;
+  min-height: 4.25rem;
+  box-sizing: border-box;
+}
+.cx-grid.cx-section > .cx-plan .cx-plan__text small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .cx-market__empty + .cx-plan,
 .cx-listed + .cx-plan {
   margin-top: 18px;
