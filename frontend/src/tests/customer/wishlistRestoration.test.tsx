@@ -133,7 +133,7 @@ describe('Saved Hardware Wishlist Feature', () => {
     expect(card1.textContent).toContain('8 GPUs')
     expect(card1.textContent).toContain('₹100/hr')
     expect(card1.textContent).toContain('Available')
-    expect(card1.textContent).toContain('Verify Readiness →')
+    expect(card1.textContent).toContain('Provider Status')
 
     // Second card: NVIDIA H100 SXM5
     const card2 = cards[1]

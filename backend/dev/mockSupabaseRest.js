@@ -634,8 +634,65 @@ export function createMockSupabaseMiddleware() {
     }
 
     // GPU PROVIDERS
-    if (table === 'gpu_providers' && req.method === 'GET') {
-      return sendRows(res, filterByEq(store.gpu_providers, searchParams), isSingleObject)
+    if (table === 'gpu_providers') {
+      if (req.method === 'GET') {
+        const rows = filterByEq(store.gpu_providers, searchParams)
+        if (isSingleObject && rows.length === 0) return sendResponse(res, 200, null)
+        return sendRows(res, rows, isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const body = await readJson(req)
+        const items = Array.isArray(body) ? body : [extractItemBody(body)]
+        const created = items.map((item) => {
+          const slug = item.slug || null
+          if (slug && store.gpu_providers.some((p) => p.slug === slug)) {
+            return { conflict: true }
+          }
+          const nowIso = new Date().toISOString()
+          return {
+            id: item.id || crypto.randomUUID(),
+            name: item.name || item.company_name || 'Provider',
+            slug,
+            region: item.region || null,
+            status: item.status || 'pending',
+            integration_metadata: item.integration_metadata || {},
+            company_name: item.company_name || item.name || '',
+            contact_name: item.contact_name || '',
+            business_email: item.business_email || '',
+            operating_regions: Array.isArray(item.operating_regions) ? item.operating_regions : [],
+            integration_mechanism: item.integration_mechanism || null,
+            onboarding_status: item.onboarding_status || 'draft',
+            submitted_at: item.submitted_at || null,
+            reviewed_at: item.reviewed_at || null,
+            reviewed_by: item.reviewed_by || null,
+            rejection_reason: item.rejection_reason || null,
+            archived_at: item.archived_at || null,
+            archived_by: item.archived_by || null,
+            created_at: item.created_at || nowIso,
+            updated_at: item.updated_at || nowIso,
+          }
+        })
+        if (created.some((c) => c.conflict)) {
+          return sendResponse(res, 409, { code: '23505', message: 'duplicate key value violates unique constraint "gpu_providers_slug_key"' })
+        }
+        store.gpu_providers.push(...created)
+        return sendRows(res, created, isSingleObject, 201)
+      }
+      if (req.method === 'PATCH') {
+        const patch = extractItemBody(await readJson(req))
+        const matches = filterByEq(store.gpu_providers, searchParams)
+        const nowIso = new Date().toISOString()
+        for (const row of matches) {
+          Object.assign(row, patch, { updated_at: patch.updated_at || nowIso })
+        }
+        if (isSingleObject && matches.length === 0) return sendResponse(res, 200, null)
+        return sendRows(res, matches, isSingleObject)
+      }
+      if (req.method === 'DELETE') {
+        const matches = filterByEq(store.gpu_providers, searchParams)
+        store.gpu_providers = store.gpu_providers.filter((row) => !matches.includes(row))
+        return sendRows(res, matches, isSingleObject)
+      }
     }
 
     // GPU LISTINGS
