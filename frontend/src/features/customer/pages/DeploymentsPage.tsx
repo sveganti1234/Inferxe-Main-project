@@ -157,9 +157,8 @@ export default function DeploymentsPage() {
   }>({ items: [], loading: false, loadingMore: false, error: null, hasMore: false })
   const [eventsRefreshTick, setEventsRefreshTick] = useState(0)
 
-  // Create form: offerings, providers, SSH keys, and wallet balance load only while the dialog is open.
+  // Create form: offerings and SSH keys load in parallel while the dialog is open; providers only load if an offer is unavailable.
   const offerings = useAsyncResource(fetchGpuOfferings, { cacheKey: 'gpu-offerings', enabled: createOpen })
-  const providersRes = useAsyncResource(fetchGpuProviders, { cacheKey: 'gpu-providers', enabled: createOpen })
   const sshKeys = useAsyncResource(listSshKeys, { cacheKey: 'ssh-keys', enabled: createOpen })
   const allOfferings = useMemo(() => offerings.state.data ?? [], [offerings.state.data])
   const offers = useMemo(
@@ -208,6 +207,13 @@ export default function DeploymentsPage() {
     () => matchGpuOffering(offers, offerMatchCriteria),
     [offers, offerMatchCriteria],
   )
+  const needsProviderDiagnostic = Boolean(
+    createOpen && isGpuLocked && offerings.state.status === 'ready' && !matchedOffer,
+  )
+  const providersRes = useAsyncResource(fetchGpuProviders, {
+    cacheKey: 'gpu-providers',
+    enabled: needsProviderDiagnostic,
+  })
   const unavailableDiagnostic = useMemo(
     () => explainUnavailableOffer(offerMatchCriteria, allOfferings, providersRes.state.data ?? []),
     [offerMatchCriteria, allOfferings, providersRes.state.data],
@@ -287,7 +293,6 @@ export default function DeploymentsPage() {
     setIdempotencyKey(newIdempotencyKey())
     setFormData((f) => ({ ...f, offerKey: '' }))
     if (offerings.state.data) refreshOfferings()
-    if (providersRes.state.data) refreshProviders()
     setCreateOpen(true)
   }
 
@@ -499,14 +504,14 @@ export default function DeploymentsPage() {
       sshKeyIds: f.sshKeyIds.includes(id) ? f.sshKeyIds.filter((k) => k !== id) : [...f.sshKeyIds, id],
     }))
 
-  const selectedOfferCanonicalId = selectedOffer ? canonicalOfferId(selectedOffer) : ''
-  const selectedOfferGpuId = selectedOffer?.gpu_id ?? ''
-  const selectedOfferProviderId = selectedOffer?.provider_id ?? ''
-  const selectedOfferRegion = selectedOffer?.region ?? ''
+  const selectedOfferCanonicalId = selectedOffer ? canonicalOfferId(selectedOffer) : offerIdHint.trim()
+  const selectedOfferGpuId = selectedOffer?.gpu_id ?? gpuIdHint.trim()
+  const selectedOfferProviderId = selectedOffer?.provider_id ?? providerHint.trim()
+  const selectedOfferRegion = selectedOffer?.region ?? regionHint.trim()
   const selectedOfferPricingType: 'on_demand' | 'spot' =
     selectedOffer?.pricing_type === 'spot' ? 'spot' : 'on_demand'
 
-  // Fetch authoritative backend quote whenever modal selection, duration, or applied coupon changes.
+  // Fetch authoritative backend quote in parallel with offerings when hints are present, debouncing custom duration typing.
   useEffect(() => {
     if (!createOpen || !selectedOfferGpuId || effectiveDurationHours === null) {
       if (!createOpen || !selectedOfferGpuId) {
@@ -519,34 +524,40 @@ export default function DeploymentsPage() {
     const controller = new AbortController()
     setQuoteState((prev) => ({ ...prev, loading: true, error: null }))
 
-    quoteGpuDeployment(
-      {
-        gpu_id: selectedOfferGpuId,
-        offer_id: selectedOfferCanonicalId,
-        provider_id: selectedOfferProviderId,
-        region: selectedOfferRegion,
-        pricing_type: selectedOfferPricingType,
-        duration_hours: effectiveDurationHours,
-        ...(appliedCoupon ? { coupon_code: appliedCoupon } : {}),
-      },
-      controller.signal,
-    )
-      .then((res) => {
-        if (controller.signal.aborted || seq !== quoteSeqRef.current) return
-        setQuoteState({ loading: false, data: res, error: null })
-      })
-      .catch((err) => {
-        if (controller.signal.aborted || (err as { name?: string })?.name === 'AbortError') return
-        if (seq !== quoteSeqRef.current) return
-        const message = err instanceof Error ? err.message : 'Unable to calculate quote right now.'
-        if (appliedCoupon && err instanceof CustomerApiError && (err.status === 400 || err.status === 404 || err.status === 422)) {
-          setAppliedCoupon(null)
-          return
-        }
-        setQuoteState((prev) => ({ loading: false, data: prev.data, error: message }))
-      })
+    const delayMs = customDurationMode ? 180 : 0
+    const timer = window.setTimeout(() => {
+      quoteGpuDeployment(
+        {
+          gpu_id: selectedOfferGpuId,
+          ...(selectedOfferCanonicalId ? { offer_id: selectedOfferCanonicalId } : {}),
+          ...(selectedOfferProviderId ? { provider_id: selectedOfferProviderId } : {}),
+          ...(selectedOfferRegion ? { region: selectedOfferRegion } : {}),
+          pricing_type: selectedOfferPricingType,
+          duration_hours: effectiveDurationHours,
+          ...(appliedCoupon ? { coupon_code: appliedCoupon } : {}),
+        },
+        controller.signal,
+      )
+        .then((res) => {
+          if (controller.signal.aborted || seq !== quoteSeqRef.current) return
+          setQuoteState({ loading: false, data: res, error: null })
+        })
+        .catch((err) => {
+          if (controller.signal.aborted || (err as { name?: string })?.name === 'AbortError') return
+          if (seq !== quoteSeqRef.current) return
+          const message = err instanceof Error ? err.message : 'Unable to calculate quote right now.'
+          if (appliedCoupon && err instanceof CustomerApiError && (err.status === 400 || err.status === 404 || err.status === 422)) {
+            setAppliedCoupon(null)
+            return
+          }
+          setQuoteState((prev) => ({ loading: false, data: prev.data, error: message }))
+        })
+    }, delayMs)
 
-    return () => controller.abort()
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
   }, [
     createOpen,
     selectedOfferGpuId,

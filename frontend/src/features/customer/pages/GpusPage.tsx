@@ -166,6 +166,10 @@ export default function GpusPage() {
       // Development sample / offering-only wishlist toggle (persisted locally when not a DB listing row)
       toggleLocalWishlistId(listing.id)
       setOverrides((o) => ({ ...o, [listing.id]: !currentlySaved }))
+      setMessage({
+        tone: 'success',
+        text: currentlySaved ? `Removed ${listing.name} from your wishlist.` : `Saved ${listing.name} to your wishlist.`,
+      })
       inFlight.current.delete(listing.id)
       setBusyId(null)
       return
