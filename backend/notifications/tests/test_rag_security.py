@@ -101,6 +101,19 @@ class FakeSupabase:
 def env(monkeypatch, tmp_path):
     """Isolated RAG environment; returns helpers. Chroma-backed only when chromadb is installed."""
     prompts, llm_requests, saved = [], [], []
+    # Pin synthetic prompt-generation security tests to generative settings even when active_kb_release.json enables v2 extractive mode.
+    v1_settings = server.knowledge_base_settings("v1")
+    for src, dst in {
+        "name": "KNOWLEDGE_BASE",
+        "query_prefix": "QUERY_PREFIX",
+        "document_prefix": "DOCUMENT_PREFIX",
+        "max_distance_specific": "MAX_DISTANCE_SPECIFIC",
+        "max_distance_broad": "MAX_DISTANCE_BROAD",
+        "answerability": "ANSWERABILITY_CHECK",
+        "legacy_fallbacks": "LEGACY_FALLBACKS",
+        "answer_mode": "ANSWER_MODE",
+    }.items():
+        monkeypatch.setattr(server, dst, v1_settings[src])
     monkeypatch.setattr(supabase_client, "CACHE_DB_PATH", tmp_path / "rag_cache.db")
     monkeypatch.setattr(supabase_client, "_local_cache_ready", False)
     monkeypatch.setattr(supabase_client, "get_supabase_client", lambda: None)
@@ -118,13 +131,15 @@ def env(monkeypatch, tmp_path):
             return False
 
         def read(self):
-            return json.dumps({"message": {"content": "stub answer"}, "model": self._model}).encode()
+            # /api/generate (v2) reads "response", /api/chat (v1 adapter) reads "message"
+            return json.dumps({"response": "stub answer", "message": {"content": "stub answer"}, "model": self._model}).encode()
 
     def fake_urlopen(req, timeout, probe=False):
         payload = json.loads(req.data.decode())
         llm_requests.append({"url": req.full_url, "payload": payload})
         messages = payload.get("messages") or []
-        prompts.append("\n".join(f"[{m.get('role')}] {m.get('content', '')}" for m in messages))
+        # v2 generation sends a ChatML "prompt" (/api/generate); the v1 provider adapter sends chat "messages"
+        prompts.append(payload.get("prompt") or "\n".join(f"[{m.get('role')}] {m.get('content', '')}" for m in messages))
         return _Resp(payload.get("model", "qwen2.5:1.5b"))
 
     monkeypatch.setattr(server, "ollama_urlopen", fake_urlopen)

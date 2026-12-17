@@ -1,0 +1,155 @@
+[
+  {
+    "id": "platform_overview_llm_first",
+    "category": "Platform Overview",
+    "question": "What is Inferxe and how does the platform work?",
+    "answer": "Inferxe (by Automatrix) is an LLM inference marketplace and unified AI infrastructure platform. It brings together three core workflows: (1) an Inference Gateway (`POST /api/v1/inference`) and signed-in LLM Chat Portal (`/llm` via `POST /api/llm/chat`) for running LLM workloads through unified APIs and prompt-based routing (`fast`, `code`, `reasoning`), (2) an LLM Catalogue & GPU Memory Estimator (`/dashboard/app/models`) for evaluating open-weight models like Qwen2.5, Llama 3.1, and Mistral, and (3) a GPU Marketplace & Control Plane (`/gpus`, `/platform`) that normalizes sovereign Indian and cloud GPU capacity across providers based on compatibility, cost, speed, and policy.",
+    "keywords": ["inferxe", "platform", "overview", "website", "marketplace", "control plane"],
+    "doc_links": ["/platform", "/how-it-works", "/docs"],
+    "verified_source": "frontend/src/data/docs.ts, frontend/src/data/content.ts, backend/llm_portal/router.py"
+  },
+  {
+    "id": "ai_fundamental",
+    "category": "LLM Fundamentals",
+    "question": "What is AI (Artificial Intelligence)?",
+    "answer": "Artificial Intelligence (AI) is a broad field of computer science focused on building systems capable of performing tasks that typically require human intelligence—such as understanding language, reasoning, pattern recognition, summarization, coding, and decision-making. On Inferxe, modern generative AI is powered by Large Language Models (LLMs) running via the Inference Gateway and accelerated GPU infrastructure.",
+    "keywords": ["what is ai", "artificial intelligence", "ai fundamentals"],
+    "doc_links": ["/platform", "/docs/quick-start"],
+    "verified_source": "LLM & AI Infrastructure Fundamentals (Inferxe Documentation)"
+  },
+  {
+    "id": "ml_fundamental",
+    "category": "LLM Fundamentals",
+    "question": "What is Machine Learning (ML)?",
+    "answer": "Machine Learning (ML) is a subset of Artificial Intelligence where algorithms learn patterns from training data rather than following explicitly programmed rules. Deep learning—a specialized branch of ML using multi-layer neural networks and transformers—forms the foundation for Large Language Models (LLMs) served through platforms like Inferxe.",
+    "keywords": ["what is machine learning", "what is ml", "machine learning", "deep learning"],
+    "doc_links": ["/platform", "/gpus"],
+    "verified_source": "LLM & AI Infrastructure Fundamentals (Inferxe Documentation)"
+  },
+  {
+    "id": "llm_fundamental",
+    "category": "LLM Fundamentals",
+    "question": "What is an LLM (Large Language Model)?",
+    "answer": "A Large Language Model (LLM) is a transformer-based neural network trained on massive text corpora to understand, reason about, and generate human-like text and code. LLMs process inputs as tokens and predict output tokens sequentially using attention mechanisms and GPU memory (weights + KV-cache). Inferxe supports open-weight LLMs (such as Llama 3.1, Qwen2.5, and Mistral) alongside unified inference APIs.",
+    "keywords": ["what is an llm", "what is llm", "large language model", "llms", "transformer"],
+    "doc_links": ["/dashboard/app/models", "/docs/choosing-a-gpu"],
+    "verified_source": "backend/inference/model_registry.py, frontend/src/data/docs.ts"
+  },
+  {
+    "id": "gpt_vs_claude_comparison",
+    "category": "Provider Documentation",
+    "question": "What is GPT vs Claude, and how do they compare to Inferxe models?",
+    "answer": "GPT (by OpenAI) and Claude (by Anthropic) are proprietary hosted foundation model families: GPT is widely used across general chat, coding, tool use, and OpenAI-formatted APIs (`/v1/chat/completions`), while Claude (Anthropic) is known for long-context reasoning, careful instruction following, and coding workflows via Anthropic's Messages API. On Inferxe today, live public inference documentation covers Inferxe's `POST /api/v1/inference` endpoint and open-weight models (Llama 3.1, Qwen2.5, Mistral) plus the `/llm` portal backed by NVIDIA's OpenAI-compatible runtime; direct OpenAI `/v1/chat/completions` drop-in endpoints and hosted Anthropic Claude models are not currently exposed in the public customer Inference API docs.",
+    "keywords": ["gpt vs claude", "gpt", "claude", "openai vs anthropic", "anthropic", "openai"],
+    "doc_links": ["/docs/inference-api", "/dashboard/app/models"],
+    "verified_source": "frontend/src/data/docs.ts, backend/llm_portal/provider.py, database/datasets/models/model_registry.json"
+  },
+  {
+    "id": "openai_anthropic_compatibility",
+    "category": "Provider Documentation",
+    "question": "Does Inferxe support OpenAI-compatible APIs or Anthropic integration?",
+    "answer": "Here is the verified status in Inferxe's current implementation and documentation: (1) Inferxe's documented public Inference API is `POST /api/v1/inference` with Bearer API key authentication (`Authorization: Bearer <INFERXE_API_KEY>`), taking `prompt`, `max_tokens`, and `temperature` and returning `{ success, provider, model, response, usage }`. (2) Internally, Inferxe's signed-in `/llm` Chat Portal (`POST /api/llm/chat`) connects to NVIDIA's OpenAI-compatible endpoint (`https://integrate.api.nvidia.com/v1`) using the OpenAI Python SDK. (3) However, a public OpenAI drop-in `/v1/chat/completions` endpoint and direct Anthropic Claude API (`/v1/messages`) integration are not currently exposed or documented in Inferxe's customer Inference API.",
+    "keywords": ["openai", "openai-compatible", "anthropic", "claude api", "chat completions", "compatibility"],
+    "doc_links": ["/docs/inference-api", "/docs/api-keys"],
+    "verified_source": "frontend/src/data/docs.ts, backend/llm_portal/provider.py, backend/inference/routes.py"
+  },
+  {
+    "id": "model_catalogue_verified",
+    "category": "Model Catalogue",
+    "question": "Which LLM models are listed in the Inferxe Model Catalogue?",
+    "answer": "Inferxe's central open-weight model registry (`database/datasets/models/model_registry.json`, displayed in `/dashboard/app/models`) includes: Qwen2.5 7B Instruct (`qwen2.5-7b`), Llama 3.1 8B Instruct (`llama-3.1-8b`), Mistral 7B Instruct v0.3 (`mistral-7b`), Qwen2.5 14B Instruct (`qwen2.5-14b`), Mistral Small 24B (`mistral-small-24b`), Qwen2.5 32B Instruct (`qwen2.5-32b`), and Llama 3.1 70B Instruct (`llama-3.1-70b`). Additionally, the `/llm` portal service defaults to `nvidia/nemotron-3.5-bolt-e4b` (configurable by operators via `NVIDIA_MODEL` and `LLM_PORTAL_MODEL_FAST`/`CODE`/`REASONING`). Each catalogue entry tracks architecture, context length, license, and quantized VRAM fit estimates.",
+    "keywords": ["model catalogue", "model catalog", "supported models", "llm catalog", "qwen", "llama", "mistral", "nemotron"],
+    "doc_links": ["/dashboard/app/models", "/docs/choosing-a-gpu"],
+    "verified_source": "database/datasets/models/model_registry.json, backend/llm_portal/config.py"
+  },
+  {
+    "id": "inference_gateway_architecture",
+    "category": "Inference Gateway",
+    "question": "How does the Inferxe Inference Gateway and model routing work?",
+    "answer": "Inferxe provides a unified Inference Gateway so applications integrate against one API contract rather than separate provider SDKs: (1) Customer API Gateway (`POST /api/v1/inference`) authenticates Bearer API keys, enforces rate limits/concurrency, dispatches inference to the configured model provider (currently service-selected, reporting the exact `provider`, `model`, and token `usage`), and records usage telemetry. (2) Signed-in `/llm` Chat Portal (`POST /api/llm/chat`) runs automatic prompt classification (`fast`, `code`, `reasoning` routes in `backend/llm_portal/model_router.py`) under per-minute budgets and concurrency limits. (3) On the infrastructure plane, Inferxe's placement engine scores GPU capacity by hard workload constraints (VRAM + KV-cache + policy/sovereignty) and optimization intent (`cost`, `speed`, `policy`).",
+    "keywords": ["inference gateway", "gateway", "routing", "model routing", "how gateway works", "provider selection"],
+    "doc_links": ["/platform", "/how-it-works", "/docs/inference-api"],
+    "verified_source": "backend/inference/routes.py, backend/llm_portal/model_router.py, backend/inference/routing_engine.py"
+  },
+  {
+    "id": "api_authentication_integration",
+    "category": "API Documentation",
+    "question": "How do I authenticate and integrate with the Inferxe Inference API?",
+    "answer": "To integrate with Inferxe's Inference API: (1) Sign in to the console and generate an API key at `/dashboard/app/api-keys` (copy it immediately—full keys are shown once; store in `INFERXE_API_KEY`). (2) Send a `POST /api/v1/inference` request with headers `Authorization: Bearer <INFERXE_API_KEY>` and `Content-Type: application/json`. (3) Pass JSON `{ \"prompt\": \"...\", \"max_tokens\": 300, \"temperature\": 0.2 }`. The response returns `{ \"success\": true, \"provider\": \"...\", \"model\": \"...\", \"response\": \"...\", \"usage\": { \"prompt_tokens\": ..., \"completion_tokens\": ..., \"total_tokens\": ... } }`. Note: A dedicated standalone Python SDK is marked `Soon` in `/docs`, while standard `requests`/`httpx` or `curl` works today.",
+    "keywords": ["api authentication", "api key", "api integration", "curl", "python", "sdk", "bearer"],
+    "doc_links": ["/docs/inference-api", "/docs/api-keys", "/dashboard/app/api-keys"],
+    "verified_source": "frontend/src/data/docs.ts"
+  },
+  {
+    "id": "playground_developer_workflows",
+    "category": "Playground",
+    "question": "How do the Inferxe Playground and Developer Workflows work?",
+    "answer": "Inferxe's developer workflow starts with `/docs/quick-start`: create and verify your account, explore the GPU marketplace (`/dashboard/app/gpus`) and LLM Catalogue memory estimator (`/dashboard/app/models`), issue an API key (`/dashboard/app/api-keys`), and test requests directly in the browser via the Inference Playground (`/dashboard/app/playground`) before inspecting metrics in Usage & Analytics (`/dashboard/app/usage`). The Playground executes against the live inference service whenever a model provider is configured (and clearly disables running with an explanation when no provider is configured, rather than fabricating output). Signed-in users can also access the `/llm` multi-route assistant chat portal.",
+    "keywords": ["playground", "developer workflow", "quick start", "test prompt", "llm portal"],
+    "doc_links": ["/dashboard/app/playground", "/docs/quick-start", "/llm"],
+    "verified_source": "frontend/src/data/docs.ts, frontend/src/features/llm/LlmPortalApp.tsx"
+  },
+  {
+    "id": "token_usage_and_pricing_concepts",
+    "category": "Pricing and Billing",
+    "question": "How do token pricing, token usage, and Inferxe billing work?",
+    "answer": "LLMs split text into tokens (roughly 3–4 characters per English token on average). Every `POST /api/v1/inference` response reports `usage: { prompt_tokens, completion_tokens, total_tokens }`. Across AI infrastructure, pricing typically follows either token/request-based billing (charging per input/output tokens or per request, driven by model size, batching, and hardware throughput) or GPU-based/reserved billing (charging per GPU-hour/minute or committed window). On Inferxe's current Pricing docs (`/pricing` and `/docs/billing`), reference GPU hourly rates (e.g., L4 ₹41/hr or $0.44/hr, L40S ₹118/hr or $1.25/hr, H100 SXM ₹330/hr or $3.49/hr) are documented, while token-level inference charges in the console are currently marked as not yet configured (`Pricing not configured`—requests record token counts without deducting wallet balance, and wallet top-ups in the console are currently demo credits).",
+    "keywords": ["token pricing", "tokens", "usage", "pricing", "billing", "prompt_tokens", "completion_tokens"],
+    "doc_links": ["/pricing", "/docs/billing", "/dashboard/app/billing"],
+    "verified_source": "frontend/src/data/docs.ts, frontend/src/data/content.ts, backend/inference/routing_engine.py"
+  },
+  {
+    "id": "llm_inference_vs_gpu_rental",
+    "category": "Inference Gateway",
+    "question": "What is the difference between LLM Inference and GPU rental?",
+    "answer": "LLM Inference (via Inferxe's Inference Gateway `POST /api/v1/inference` or `/llm` portal) abstracts away servers, containers, and GPUs: you send prompts over HTTP and receive completions plus token counts, letting Inferxe handle model routing and execution. GPU Rental (cloud/bare-metal GPU instances via Inferxe's GPU Marketplace & Placement Engine) allocates dedicated GPU hardware (such as L4, L40S, H100, or H200) billed by time (GPU-hour/minute or reserved), where you control model weights, quantization (FP8/INT4/FP16), vLLM serving, or custom training jobs. Choose managed LLM inference for rapid API integration, and dedicated GPUs when you need full runtime control, custom weights, fine-tuning, or strict data-residency isolation. Note that automated GPU deployment provisioning in the console is currently not yet enabled (`Deploying models` is marked Soon in `/docs`).",
+    "keywords": ["difference between llm inference and gpu rental", "llm inference vs gpu", "managed inference vs gpu", "gpu rental"],
+    "doc_links": ["/platform", "/docs/inference-api", "/docs/choosing-a-gpu"],
+    "verified_source": "frontend/src/data/docs.ts, frontend/src/data/content.ts"
+  },
+  {
+    "id": "status_labels_and_limitations",
+    "category": "Platform Overview",
+    "question": "What is currently live vs planned or unavailable on Inferxe?",
+    "answer": "Inferxe labels console features transparently so you always know what is production-ready: (1) Live: real account sign-up/auth, API key issuance & revocation, `/api/v1/inference` request handling, GPU memory estimator (`Estimate fit`), and `/llm` chat portal (when `NVIDIA_API_KEY` is configured). (2) Reference: static GPU and open-weight LLM catalogue specs and reference rates. (3) Simulated: demo-mode inference replies, demo wallet top-ups, and notebook session records. (4) Unavailable / Soon: automated live GPU deployment provisioning (`Deploying models`), standalone Python SDK (`Soon`), real payment gateway charges, and public OpenAI `/v1/chat/completions` or Anthropic `/v1/messages` endpoints.",
+    "keywords": ["live", "simulated", "unavailable", "soon", "roadmap", "status labels", "limitations"],
+    "doc_links": ["/docs/console-overview", "/docs/faq", "/roadmap"],
+    "verified_source": "frontend/src/data/docs.ts"
+  },
+  {
+    "id": "gpu_fundamental",
+    "category": "LLM Fundamentals",
+    "question": "What is a GPU (Graphics Processing Unit) in AI infrastructure?",
+    "answer": "A GPU (Graphics Processing Unit) is a specialized parallel processor engineered to run thousands of matrix and tensor operations simultaneously—making it essential for LLM training and inference. Key GPU specs on Inferxe include VRAM capacity (e.g., 24 GB on NVIDIA L4, 48 GB on L40S, 80 GB on H100/A100, 141 GB on H200), memory bandwidth (which governs LLM token generation speed), and FP8/FP16 Tensor Core throughput. Browse specs and reference rates on `/gpus` or `/dashboard/app/gpus`.",
+    "keywords": ["what is gpu", "what is a gpu", "gpu fundamental", "graphics processing unit", "vram"],
+    "doc_links": ["/gpus", "/dashboard/app/gpus", "/docs/choosing-a-gpu"],
+    "verified_source": "frontend/src/data/docs.ts, backend/inference/routing_engine.py"
+  },
+  {
+    "id": "llm_inference_fundamental",
+    "category": "LLM Fundamentals",
+    "question": "What is LLM inference and how does Inferxe serve it?",
+    "answer": "LLM inference is the runtime execution of a trained Large Language Model: it tokenizes an input prompt, runs a parallel prefill pass over the transformer layers, builds the KV-cache in GPU VRAM, and decodes output tokens autoregressively. Key performance metrics are Time-to-First-Token (TTFT), tokens/sec throughput, and memory fit. On Inferxe, you call managed LLM inference via `POST /api/v1/inference` (with your Bearer API key) or through the signed-in `/llm` portal (`POST /api/llm/chat`).",
+    "keywords": ["what is llm inference", "llm inference", "inference explained", "prefill", "decode", "ttft"],
+    "doc_links": ["/docs/inference-api", "/platform", "/dashboard/app/playground"],
+    "verified_source": "frontend/src/data/docs.ts, backend/llm_portal/router.py"
+  },
+  {
+    "id": "free_api_access_limits",
+    "category": "Pricing and Billing",
+    "question": "Does Inferxe provide unlimited free API access?",
+    "answer": "No—Inferxe does not provide unlimited free API access. Every call to `POST /api/v1/inference` requires an active account API key (`Authorization: Bearer <INFERXE_API_KEY>`) and is subject to rate limits (`429 Rate limited`), while the `/llm` portal enforces per-minute request budgets (`LLM_PORTAL_PER_MINUTE`) and concurrency caps (`LLM_PORTAL_MAX_CONCURRENCY`). During the current demo phase, console billing shows `Pricing not configured` (requests log token usage without charging your wallet) and demo wallet top-ups are for evaluation—not unlimited free production compute.",
+    "keywords": ["unlimited free api", "free api", "rate limit", "quota", "unlimited"],
+    "doc_links": ["/docs/inference-api", "/docs/billing", "/pricing"],
+    "verified_source": "frontend/src/data/docs.ts, backend/llm_portal/config.py"
+  },
+  {
+    "id": "llm_examples_and_coding",
+    "category": "Model Catalogue",
+    "question": "What are examples of LLMs and which models are suitable for coding on Inferxe?",
+    "answer": "Examples of Large Language Models include open-weight models in Inferxe's catalogue (`/dashboard/app/models`): Qwen2.5 Instruct (`qwen2.5-7b`, `qwen2.5-14b`, `qwen2.5-32b`), Llama 3.1 Instruct (`llama-3.1-8b`, `llama-3.1-70b`), Mistral 7B Instruct v0.3, and Mistral Small 24B (plus `/llm` default `nvidia/nemotron-3.5-bolt-e4b`), as well as proprietary models like OpenAI GPT and Anthropic Claude. For coding tasks on Inferxe, Qwen2.5 Instruct (14B/32B) and Llama 3.1 Instruct (8B/70B) are strong open-weight choices in the catalogue, and `/llm` (`POST /api/llm/chat`) automatically routes programming prompts to the operator's `code` route (`LLM_PORTAL_MODEL_CODE`).",
+    "keywords": ["examples of llms", "llm examples", "coding", "suitable for coding", "code", "which one"],
+    "doc_links": ["/dashboard/app/models", "/docs/choosing-a-gpu", "/llm"],
+    "verified_source": "database/datasets/models/model_registry.json, backend/llm_portal/model_router.py"
+  }
+]
