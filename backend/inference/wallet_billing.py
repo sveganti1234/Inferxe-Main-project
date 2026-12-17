@@ -291,7 +291,13 @@ class PostgresWalletRpc:
             if refusal:
                 raise BillingError(refusal[0], refusal[1], code) from None
             if code == "22023":
-                raise BillingError(400, "Invalid billing parameter for wallet reservation.", code) from None
+                # The database's own reason (e.g. "ttl_seconds must be 30..86400": migration 038_gpu_prepaid is missing)
+                reason = getattr(getattr(getattr(err, "orig", None), "diag", None), "message_primary", None)
+                logger.error("Postgres wallet RPC %s rejected its parameters: %s", function, reason or "no reason given")
+                if function == "wallet_reserve":
+                    raise BillingError(400, "The wallet hold for this request was refused by the billing database. "
+                                            "No money was held. Please contact support.", code) from None
+                raise BillingError(400, "The billing database refused this wallet operation.", code) from None
             raise BillingError(503, "Wallet billing is temporarily unavailable. Retry shortly.", code) from err
         if not rows:
             return None
