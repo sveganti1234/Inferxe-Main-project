@@ -1585,6 +1585,9 @@ class GpuDeploymentService:
             provider = self.registry.get(row["provider_id"])  # inside try: an unregistered provider keeps the stored row
             status = self._run(provider.get_instance_status(row["provider_instance_id"]), row["provider_id"])
         except ProviderInstanceNotFoundError:
+            owner_id = _deployment_billing_meta(row).get("mock_owner_id")
+            if row["provider_id"] == "mock" and owner_id and owner_id != get_mock_owner_id() and fallback_status is None:
+                return row  # a mock GPU exists only on the machine that created it: missing here does not mean gone
             verified = False  # gone at the provider: when it stopped is unknown, so the run is not charged unreconciled
             fields = {**_status_fields("terminated", row), "error_message": "Instance no longer exists at the provider."}
         except ProviderError as err:
@@ -1613,7 +1616,7 @@ class GpuDeploymentService:
             if not verified and new_status in ("terminated", "failed"):
                 release_prepaid_hold_for_deployment(
                     self.repo,
-                    updated["user_id"],
+                    self._active_wallet_rpc(),
                     updated,
                     reason="provider_instance_missing",
                 )
