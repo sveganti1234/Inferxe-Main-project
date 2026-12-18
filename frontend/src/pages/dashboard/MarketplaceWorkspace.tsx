@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { ProviderAnalyticsView } from '../../components/dashboard/ProviderAnalyticsView'
 import { useLocation, Link, useNavigate } from 'react-router-dom'
 import {
   Activity, Archive, ArrowDownToLine, ArrowUpDown, Bell, Check, ChevronDown, ChevronRight,
@@ -2894,66 +2895,7 @@ type ToastNotice = {
         {/* ───────────────────────────────────────────────────────────
             15. PROVIDER ANALYTICS (route === 'provider/analytics')
             ─────────────────────────────────────────────────────────── */}
-        {route === 'provider/analytics' && (
-          <>
-            <div className="mw-stat-grid">
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Cluster Utilization</span><span className="mw-icon-box"><Activity /></span></div>
-                <strong>72%</strong>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Uptime SLA</span><span className="mw-icon-box"><ShieldCheck /></span></div>
-                <strong>99.96%</strong>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Active Streams</span><span className="mw-icon-box"><Zap /></span></div>
-                <strong>1,284</strong>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Avg TTFT</span><span className="mw-icon-box"><TrendingUp /></span></div>
-                <strong>38 ms</strong>
-              </div>
-            </div>
-
-            <div className="mw-two-col">
-              <div className="mw-panel">
-                <div className="mw-panel-head">
-                  <h3>Utilization by GPU Model</h3>
-                  <span className="mw-muted">Sample telemetry</span>
-                </div>
-                {listings.map((l, i) => (
-                  <div className="mw-progress-row" key={l.id}>
-                    <div>
-                      <span>{l.name}</span>
-                      <strong>{[72, 54, 88, 64, 42][i % 5]}%</strong>
-                    </div>
-                    <div className="mw-progress">
-                      <span style={{ width: `${[72, 54, 88, 64, 42][i % 5]}%` }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="mw-panel">
-                <div className="mw-panel-head">
-                  <h3>Provider Reliability Verification</h3>
-                </div>
-                {[
-                  'Hardware health monitoring daemon installed',
-                  'Sub-10ms network interconnect verified',
-                  'Automated tenant isolation policies enabled',
-                  'Zero data retention telemetry confirmed',
-                ].map((item, idx) => (
-                  <div className="mw-check-row" key={item}>
-                    <Check size={16} />
-                    <span>{item}</span>
-                    <StatusBadge>{idx < 3 ? 'Verified' : 'Pending'}</StatusBadge>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </>
-        )}
+        {route === 'provider/analytics' && <ProviderAnalyticsView />}
 
         {/* ───────────────────────────────────────────────────────────
             16. PROVIDER EARNINGS & PAYOUTS (route === 'provider/earnings')

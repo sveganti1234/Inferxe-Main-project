@@ -41,7 +41,10 @@ from inference.supabase_deployments import (
     SupabaseDeploymentRepository,
     get_deployment_repository,
 )
-from inference.supabase_notifications import emit_deployment_lifecycle_notification
+from inference.supabase_notifications import (
+    emit_deployment_expiry_reminder_notification,
+    emit_deployment_lifecycle_notification,
+)
 from inference.supabase_notebooks import (
     SupabaseNotebookRecord,
     SupabaseNotebookRepository,
@@ -266,6 +269,26 @@ class DeploymentReconciler:
         reserved_until = _parse_ts(row.get("reserved_until") or (row.get("metadata") or {}).get("reserved_until"))
         if row.get("status") in ACTIVE_STATUSES and reserved_until is not None and now >= reserved_until:
             return self._expire_reserved_deployment(row, now, report)
+
+        if row.get("status") == "running" and reserved_until is not None:
+            remaining_sec = (reserved_until - now).total_seconds()
+            expiry_iso = reserved_until.isoformat()
+            meta = dict(row.get("metadata") or {})
+            if 0 < remaining_sec <= 600 and meta.get("expiry_reminder_sent_for") != expiry_iso:
+                emit_deployment_expiry_reminder_notification(
+                    user_id=row["user_id"],
+                    deployment=row,
+                    reserved_until=reserved_until,
+                    remaining_seconds=int(remaining_sec),
+                )
+                try:
+                    self.deployments.repo.update_deployment(
+                        row["user_id"],
+                        row["id"],
+                        {"metadata": {**meta, "expiry_reminder_sent_for": expiry_iso}},
+                    )
+                except Exception as exc:
+                    logger.warning("Could not persist expiry_reminder_sent_for on %s: %s", row["id"], exc)
 
         if (
             row.get("status") in ACTIVE_STATUSES

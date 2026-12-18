@@ -6,6 +6,7 @@ import { decodeJwt, getSession, performSignOut } from '../../../lib/authStore'
 import { ConsoleSignalsContext, useConsoleSignals } from '../../customer/shell/useConsoleSignals'
 import { useConsoleTheme } from '../../customer/shell/useConsoleTheme'
 import { CustomerToastViewport } from '../../customer/ui/CustomerToast'
+import { SidebarWalletCard } from '../../customer/ui/SidebarWalletCard'
 import { LLM_NAV } from '../navigation'
 import { LLM_PORTAL_PATH } from '../paths'
 import { LlmWishlistProvider } from '../data/LlmWishlistContext'
@@ -53,6 +54,8 @@ export function LlmShell() {
               <PanelLeft aria-hidden />
             </button>
           </div>
+
+          {!collapsed && <SidebarWalletCard />}
 
           <nav className="llm-nav" aria-label="LLM portal pages">
             {LLM_NAV.map((group, i) => (

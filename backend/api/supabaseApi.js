@@ -2209,6 +2209,44 @@ async function handleAdminApi(req, res, path, deps = {}) {
       return sendJson(res, 200, { ok: true, users: await getAdminUsers(supabase) })
     }
 
+    if (path === '/api/admin/provider-analytics' && req.method === 'GET') {
+      const urlObj = new URL(req.url, 'http://localhost')
+      const period = String(urlObj.searchParams.get('period') || '24h').toLowerCase()
+      const hours = period === '30d' ? 720 : period === '7d' ? 168 : 24
+      const sinceIso = new Date(Date.now() - hours * 3600 * 1000).toISOString()
+
+      const depRes = await supabase
+        .from('deployments')
+        .select('id, status, gpu_model, provider_id, region, metadata, created_at, started_at')
+        .gte('created_at', sinceIso)
+        .limit(1000)
+
+      const deps = Array.isArray(depRes?.data) ? depRes.data : []
+      const gpuDeps = deps.filter((d) => String(d?.metadata?.portal || '').toLowerCase() !== 'llm')
+      const llmDeps = deps.filter((d) => String(d?.metadata?.portal || '').toLowerCase() === 'llm')
+
+      const runningGpu = gpuDeps.filter((d) => d.status === 'running').length
+      const failedGpu = gpuDeps.filter((d) => d.status === 'failed').length
+      const totalGpu = gpuDeps.length
+      const gpuSuccessRate = totalGpu > 0 ? Math.round(((totalGpu - failedGpu) / totalGpu) * 1000) / 10 : null
+
+      return sendJson(res, 200, {
+        ok: true,
+        period,
+        gpu: {
+          active_deployments: runningGpu,
+          total_deployments: totalGpu,
+          failed_deployments: failedGpu,
+          provisioning_success_rate: gpuSuccessRate,
+          deployments: gpuDeps,
+        },
+        llm: {
+          active_deployments: llmDeps.filter((d) => d.status === 'running').length,
+          total_deployments: llmDeps.length,
+        },
+      })
+    }
+
     // Admin creates a marketplace GPU listing — persisted to gpu_listings for the customer GPU portal.
     if (path === '/api/admin/data/gpu-listings' && req.method === 'POST') {
       const body = await readCustomerJsonBody(req)

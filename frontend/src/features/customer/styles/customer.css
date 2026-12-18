@@ -9417,3 +9417,82 @@
   border-radius: 999px;
   background: var(--cx-accent);
 }
+
+/* ── Sidebar Wallet Card (GPU & LLM Portals) ── */
+.cx-side-wallet {
+  margin: 10px 12px 6px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--cx-surface, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--cx-border, rgba(16, 185, 129, 0.18));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cx-side-wallet__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cx-side-wallet__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--cx-muted, #94a3b8);
+}
+
+.cx-side-wallet__balance {
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: inherit;
+  margin-top: 2px;
+}
+
+.cx-side-wallet__sub {
+  font-size: 0.74rem;
+  color: var(--cx-muted, #94a3b8);
+  margin-bottom: 6px;
+}
+
+.cx-side-wallet__cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+
+.cx-side-wallet__cta:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.cx-side-wallet__link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: #10b981;
+  text-decoration: none;
+}
+
+.cx-side-wallet__link:hover {
+  text-decoration: underline;
+}

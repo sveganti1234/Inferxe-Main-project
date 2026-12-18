@@ -669,6 +669,48 @@ def inference_provider_stats(api_key: SupabaseAPIKeyRecord = Depends(verify_infe
     return chat_gateway.provider_stats()
 
 
+@router.get("/gpu/admin/analytics", summary="Admin GPU & LLM deployment analytics")
+def gpu_admin_analytics(period: str = "24h") -> Dict[str, Any]:
+    from sqlalchemy import text
+    from inference.database import get_engine
+
+    hours = 720 if period == "30d" else 168 if period == "7d" else 24
+    since_dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+    rows: List[Dict[str, Any]] = []
+    engine = get_engine()
+    if engine is not None:
+        with engine.connect() as conn:
+            res = conn.execute(
+                text(
+                    "SELECT id, status, gpu_model, provider_id, region, metadata, created_at, started_at "
+                    "FROM public.deployments WHERE created_at >= :since ORDER BY created_at DESC LIMIT 1000"
+                ),
+                {"since": since_dt},
+            )
+            rows = [dict(r._mapping) for r in res]
+
+    gpu_deps = [r for r in rows if str((r.get("metadata") or {}).get("portal") or "").lower() != "llm"]
+    llm_deps = [r for r in rows if str((r.get("metadata") or {}).get("portal") or "").lower() == "llm"]
+    running_gpu = sum(1 for r in gpu_deps if r.get("status") == "running")
+    failed_gpu = sum(1 for r in gpu_deps if r.get("status") == "failed")
+    total_gpu = len(gpu_deps)
+    success_rate = round(((total_gpu - failed_gpu) / total_gpu) * 100.0, 1) if total_gpu > 0 else None
+    return {
+        "ok": True,
+        "period": period,
+        "gpu": {
+            "active_deployments": running_gpu,
+            "total_deployments": total_gpu,
+            "failed_deployments": failed_gpu,
+            "provisioning_success_rate": success_rate,
+        },
+        "llm": {
+            "active_deployments": sum(1 for r in llm_deps if r.get("status") == "running"),
+            "total_deployments": len(llm_deps),
+        },
+    }
+
+
 # Shared HTTP client for health checks to avoid creating a new TCP/TLS
 # connection on every probe. Created lazily on first use and closed in
 # the FastAPI lifespan shutdown.

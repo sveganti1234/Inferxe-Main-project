@@ -793,6 +793,23 @@ class NotificationService:
             logger.warning(f"Cross-user delete blocked: User {user_id} tried to delete notification {normalized_id} of user {row['user_id']}")
             raise PermissionError("Access forbidden: Cannot delete notifications of another user")
 
+    @staticmethod
+    def purge_expired_notifications(retention_days: int = 30) -> int:
+        """Delete read and unread rows in public.notifications older than `retention_days` (UTC)."""
+        days = max(1, int(retention_days))
+        with get_db_cursor(commit=True) as cur:
+            cur.execute(
+                """
+                DELETE FROM public.notifications
+                WHERE created_at < (NOW() AT TIME ZONE 'UTC') - (%s * INTERVAL '1 day');
+                """,
+                (days,),
+            )
+            deleted = int(cur.rowcount or 0)
+        if deleted:
+            logger.info("Purged %d expired notification(s) older than %d days from public.notifications.", deleted, days)
+        return deleted
+
     # ── Notification Outbox & Event Generation ──
 
     @staticmethod
