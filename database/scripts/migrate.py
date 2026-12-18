@@ -152,6 +152,16 @@ PENDING = {
     "038_saved_llm_models.sql": (
         "select to_regclass('public.saved_llm_models') is not null",
         [], "Pending owner/database approval"),
+    "038_gpu_prepaid_billing_and_coupons.sql": (
+        # Post-038 wallet_reserve allows gpu_runtime TTL above the legacy 86400 ceiling.
+        "select coalesce((select pg_get_functiondef(f::oid) like '%691200%' "
+        "from to_regprocedure('public.wallet_reserve(text,text,numeric,text,integer,jsonb)') f "
+        "where f is not null), false) "
+        "and to_regprocedure('public.gpu_settle_reservation(text,uuid,uuid,uuid,numeric,text)') is not null "
+        "and to_regclass('public.coupons') is not null",
+        ["024_wallet_balance_floor_and_append_only_ledger.sql", "025_wallet_reservations.sql",
+         "027_gpu_usage_billing.sql", "032_wallet_hold_protection.sql"],
+        "Prepaid GPU Billing"),
 }
 NEEDED_BY = {
     "009_deployment_provider_instances.sql": "GPU provider deployment lifecycle (deployment events and provider instance tracking)",
@@ -201,6 +211,8 @@ NEEDED_BY = {
     "037_llm_reservation_source_and_subpaisa_carry.sql": "Phase 2 LLM reservation settlement source ('llm_inference') and "
                                                          "persistent sub-paisa carry (wallet_settle_llm_usage)",
     "038_saved_llm_models.sql": "persistent account-scoped LLM model wishlist",
+    "038_gpu_prepaid_billing_and_coupons.sql": "prepaid GPU wallet holds with runtime TTL up to 8 days, "
+                                               "promotional coupons, and gpu_settle/gpu_release reservation helpers",
 }
 
 
