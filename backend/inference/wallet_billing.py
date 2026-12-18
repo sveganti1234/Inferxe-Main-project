@@ -69,6 +69,7 @@ _REFUSALS: Dict[str, Tuple[int, str]] = {
     "IXW04": (409, "The wallet reservation for this request expired."),
     "IXW05": (409, "This Idempotency-Key was already used for a different request."),
     "IXW06": (402, "Insufficient available wallet balance: part of the balance is reserved for active workloads."),
+    "IXW07": (402, "Monthly spending limit reached for this account. Contact support to raise the limit."),
     "IXU01": (409, "This usage is not chargeable."),
     "IXU02": (404, "Usage record not found."),
     "IXU04": (409, "Notebook GPU billing is not enabled."),
@@ -255,6 +256,10 @@ class PostgresWalletRpc:
             "SELECT public.wallet_available_balance(:p_user_id) AS available",
             (("p_user_id", None),),
         ),
+        "wallet_spend_limit_remaining": (
+            "SELECT public.wallet_spend_limit_remaining(:p_user_id) AS available",
+            (("p_user_id", None),),
+        ),
     }
 
     def __init__(self, engine: Optional[Any] = None) -> None:
@@ -303,7 +308,7 @@ class PostgresWalletRpc:
                 row[k] = v.isoformat()
             elif v is not None and k in ("reservation_id", "transaction_id", "usage_id"):
                 row[k] = str(v)
-        return row["available"] if function == "wallet_available_balance" else row
+        return row["available"] if "available" in row else row
 
     def charge_usage(self, usage_id: str) -> Dict[str, Any]:
         return self.call("usage_charge", {"p_usage_id": usage_id})
@@ -347,6 +352,20 @@ def get_wallet_rpc() -> Optional[Any]:
         return WalletRpc(settings=settings)
     except SupabaseConfigurationError:
         return None
+
+
+def require_spend_headroom(rpc: Any, user_id: str) -> None:
+    """Refuse (402) pay-as-you-go GPU time once the customer's monthly spending limit is used up. These runs are charged
+    afterwards without a hold, so the database's check on new holds (migration 042) does not see them."""
+    try:
+        remaining = rpc.call("wallet_spend_limit_remaining", {"p_user_id": user_id})
+    except BillingError as err:
+        if err.code in ("42883", "PGRST202"):  # migration 042 is not applied yet
+            logger.warning("Monthly spending limits are not enforced: migration 042 is not applied.")
+            return
+        raise
+    if remaining is not None and Decimal(str(remaining)) <= 0:
+        raise BillingError(*_REFUSALS["IXW07"], "IXW07")
 
 
 def reserve_gpu_deployment(
@@ -1038,6 +1057,8 @@ def reserve_for_llm_request(
             detail="Billing reservation service is temporarily unavailable. Please retry shortly.",
         )
 
+    if status_code == 402 and isinstance(body, dict) and body.get("detail") == "monthly_spend_limit_reached":
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=_REFUSALS["IXW07"][1])
     if status_code == 402 or status_code == 404:
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,

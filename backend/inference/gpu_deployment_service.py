@@ -513,6 +513,9 @@ class GpuDeploymentService:
             raise InsufficientWalletBalanceError(
                 "Insufficient wallet balance. Please add funds to your wallet before deploying a GPU."
             )
+        rpc = self._active_wallet_rpc()
+        if rpc is not None:
+            wallet_billing.require_spend_headroom(rpc, user_id)
 
     def _active_wallet_rpc(self) -> Optional[Any]:
         if self._wallet_rpc is not None:

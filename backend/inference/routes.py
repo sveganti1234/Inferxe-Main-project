@@ -178,6 +178,7 @@ from inference.auth import (
     is_cognito_configured,
     is_test_mode_enabled,
 )
+from inference.user_limits import enforce_rate_limit
 from inference.service import (
     InferenceService,
     demo_inference_enabled,
@@ -239,6 +240,7 @@ async def _acquire_inference_slot_for_caller(
     user_id: str,
     model: Optional[str] = None,
 ) -> asyncio.Semaphore:
+    await run_in_threadpool(enforce_rate_limit, user_id)
     try:
         return await _acquire_inference_slot(http_request)
     except HTTPException as exc:
@@ -480,9 +482,10 @@ def _reserver(bill: Optional[wallet_billing.InferenceBill], messages: List[Dict[
         try:
             bill.reserve(amount, {"models": model_ids[:3], "max_output_tokens": max_tokens})
         except wallet_billing.BillingError as err:
-            if err.code == "IXW01":
+            if err.code in ("IXW01", "IXW07"):
                 cid, bill.client_request_id = bill.client_request_id, None
-                record("inferxe", requested_model, "not_started", 0, 0, 0, "Insufficient available wallet balance.", True)
+                record("inferxe", requested_model, "not_started", 0, 0, 0,
+                       "Monthly spending limit reached." if err.code == "IXW07" else "Insufficient available wallet balance.", True)
                 bill.client_request_id = cid
             raise
     return reserve

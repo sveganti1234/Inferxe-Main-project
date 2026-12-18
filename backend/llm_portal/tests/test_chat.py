@@ -296,3 +296,12 @@ def test_ollama_unreachable_returns_502(client):
             res = client.post("/api/llm/chat", json=BODY)
     reset_provider(None)
     assert res.status_code == 502
+
+
+def test_customer_rate_limit_applies_before_the_model_is_called(client, provider):
+    from inference import user_limits
+    user_limits.reset_rate_limits()
+    with patch.object(user_limits, "_fetch_limit", return_value=1):
+        body = {"messages": [{"role": "user", "content": "hi"}]}
+        assert [client.post("/api/llm/chat", json=body).status_code for _ in range(2)] == [200, 429]
+    user_limits.reset_rate_limits()

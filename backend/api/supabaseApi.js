@@ -44,7 +44,9 @@ let cognitoAdminClient
 
 function getCognitoAdminClient() {
   const region = process.env.AWS_REGION || process.env.AWS_COGNITO_REGION || process.env.COGNITO_REGION
-  if (!region) throw new Error('A Cognito AWS region must be configured on the backend.')
+  if (!region) {
+    throw Object.assign(new Error('Users cannot be invited yet: set AWS_REGION in backend/.env and restart.'), { statusCode: 503 })
+  }
   if (!cognitoAdminClient) cognitoAdminClient = new CognitoIdentityProviderClient({ region })
   return cognitoAdminClient
 }
@@ -2388,6 +2390,13 @@ async function handleAdminApi(req, res, path, deps = {}) {
         }
         if (error.name === 'UsernameExistsException') {
           return sendJson(res, 409, { ok: false, error: 'A Cognito account with this email already exists.' })
+        }
+        if (['CredentialsProviderError', 'UnrecognizedClientException', 'AccessDeniedException'].includes(error.name)) {
+          console.error('[supabase-api] Cognito invitation refused:', error.name, error.message)
+          return sendJson(res, 503, {
+            ok: false,
+            error: 'Users cannot be invited yet: the AWS credentials on the backend are missing, invalid or not allowed to manage Cognito users.',
+          })
         }
         throw error
       }

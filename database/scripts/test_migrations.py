@@ -92,7 +92,9 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             "036_refund_link_counts_only_effective_credits.sql",
             # 037: Phase 2 Stage 1 LLM reservation source & persistent sub-paisa carry.
             "037_llm_reservation_source_and_subpaisa_carry.sql", "038_saved_llm_models.sql",
-            "041_serverless_endpoints_and_jobs.sql"]
+            "041_serverless_endpoints_and_jobs.sql",
+            # 042: monthly_spend_limit enforced on wallet holds.
+            "042_enforce_monthly_spend_limit.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -1555,6 +1557,79 @@ def wallet_reservations_037(srv, r):
 
 # ── 2. migration 014 on a production-shaped table ────────────────────────────────────────────────────────────────────
 
+
+def spend_limit_042(srv, r):
+    """Migration 042: a hold may not take a customer past user_access_policies.monthly_spend_limit."""
+    import threading
+    db = DB_PREFIX + "limit042"
+    conn = srv.fresh_db(db)
+    cur = conn.cursor()
+    print("### 1j. Migration 042: monthly spending limit on wallet holds")
+    for m in APPLIED + PROPOSED + ["042_enforce_monthly_spend_limit.sql"]:  # 042 twice: safe to re-run
+        if m == "SEED":
+            cur.execute(SEED_ADMIN)
+            continue
+        rc, err = srv.psql_file(db, MIGRATIONS / m)
+        assert rc == 0, (m, err)
+    cur.execute("""
+      INSERT INTO public.profiles (user_id, email, full_name) VALUES
+        ('u-lim', 'lim@example.test', 'L'), ('u-free', 'free@example.test', 'F'), ('u-conc', 'conc@example.test', 'C');
+      INSERT INTO public.wallets (user_id, balance, currency, updated_at) VALUES
+        ('u-lim', 1000, 'INR', 'x'), ('u-free', 1000, 'INR', 'x'), ('u-conc', 1000, 'INR', 'x');
+      INSERT INTO public.user_access_policies (user_id, monthly_spend_limit) VALUES ('u-lim', 100), ('u-free', NULL), ('u-conc', 50);
+      INSERT INTO public.wallet_transactions (user_id, transaction_type, direction, amount, status, created_at) VALUES
+        ('u-lim', 'usage_charge', 'debit', 500, 'completed', date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '1 second'),
+        ('u-lim', 'usage_charge', 'debit', 30, 'completed', now()),
+        ('u-lim', 'usage_charge', 'debit', 40, 'failed', now()),
+        ('u-lim', 'top_up', 'credit', 900, 'completed', now());
+    """)
+    remaining = lambda user: one(cur, f"select wallet_spend_limit_remaining('{user}')::text")
+
+    def reserve(user, ref, amount, kind="llm_inference", c=cur):
+        try:
+            c.execute("select reservation_id::text from wallet_reserve(%s, %s, %s, %s)", (user, ref, amount, kind))
+            return c.fetchone()[0]
+        except psycopg2.Error as e:
+            return e.pgcode
+
+    r.ok("042: only this month's completed debits count", remaining("u-lim"), "70.00")
+    held = reserve("u-lim", "a", 60)
+    r.ok("042: a hold inside the limit is accepted and counts", (len(held), remaining("u-lim")), (36, "10.00"))
+    r.ok("042: a hold past the limit is refused (IXW07) for LLM and GPU although the wallet has money",
+         (reserve("u-lim", "b", "10.01"), reserve("u-lim", "g", "10.01", "gpu_runtime")), ("IXW07", "IXW07"))
+    r.ok("042: repeating an accepted request returns the same hold", reserve("u-lim", "a", 60), held)
+    cur.execute("select status from wallet_settle('u-lim', %s, 20)", (held,))
+    r.ok("042: settling for less frees the rest", remaining("u-lim"), "50.00")
+    r.ok("042: spending exactly up to the limit is allowed", len(reserve("u-lim", "c", 50)), 36)
+    r.ok("042: no limit means no refusal", (remaining("u-free"), len(reserve("u-free", "a", 900))), (None, 36))
+    r.ok("042: a wallet without enough money still gets the balance refusal (IXW01)", reserve("u-free", "b", 900), "IXW01")
+
+    got, start = [], threading.Barrier(8)
+
+    def worker(i):
+        with srv.connect(db) as c, c.cursor() as k:
+            start.wait()
+            got.append(reserve("u-conc", f"c-{i}", 10, c=k))
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    r.ok("042: 8 concurrent holds of 10 against a limit of 50: exactly 5 accepted", (got.count("IXW07"), len(got)), (3, 8))
+
+    rc, err = srv.psql_file(db, MIGRATIONS / "038_gpu_prepaid_billing_and_coupons.sql")
+    assert rc == 0, err
+    r.ok("042: the limit survives a later 038, which replaces wallet_reserve()", reserve("u-conc", "late", 10, "gpu_runtime"), "IXW07")
+    r.ok("042: browser roles cannot read a customer's remaining limit; service_role can",
+         (as_role(cur, "anon", "select wallet_spend_limit_remaining('u-lim')"),
+          as_role(cur, "authenticated", "select wallet_spend_limit_remaining('u-lim')"),
+          as_role(cur, "service_role", "select wallet_spend_limit_remaining('u-lim')")),
+         ("InsufficientPrivilege", "InsufficientPrivilege", "allowed"))
+    conn.close()
+    srv.drop_db(db)
+
+
 def gpu_014_production_shaped(srv, r):
     print("### 2. Migration 014 on a production-shaped gpu_health_history (ORM-created, as in production)")
     from sqlalchemy import create_engine, text
@@ -1787,6 +1862,7 @@ def main():
         migrate_tool(srv, results)
         billing_024_029(srv, results)
         wallet_reservations_037(srv, results)
+        spend_limit_042(srv, results)
         gpu_014_production_shaped(srv, results)
         gpu_014_from_010(srv, results)
         baseline_noop(srv, results, workdir)
