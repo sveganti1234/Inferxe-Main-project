@@ -40,6 +40,8 @@ export interface LlmSystemHealthSummaryResponse {
   unhealthy_count: number
   unknown_count: number
   providers: LlmProviderHealthSummary[]
+  persisted?: boolean | null
+  persistence_warning?: string | null
 }
 
 export interface LlmHealthHistoryResponse {
