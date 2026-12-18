@@ -45,9 +45,9 @@ async function renderApp(path: string) {
   // (the console chunk is larger since Stage 5, so cold module loading can exceed a fixed 200 ms)
   for (let i = 0; i < 100; i++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
-    if (i >= 9 && (host.querySelector('.cx-app') || host.querySelector('iframe') || (host.textContent ?? '').includes('Sign in to Inferxe'))) break
+    if (i >= 9 && (host.querySelector('.cx-app') || host.querySelector('iframe') || (document.body.textContent ?? '').includes('Sign in to Inferxe'))) break
   }
-  return host.textContent ?? ''
+  return document.body.textContent ?? '' // sign-in is a popup rendered into the body, outside host
 }
 
 beforeEach(() => {

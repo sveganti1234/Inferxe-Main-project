@@ -104,6 +104,9 @@ function PageFallback() {
   )
 }
 
+/** Shown behind the sign-in popup when the visitor did not come from a public page. */
+const HOME_LOCATION: Location = { pathname: '/', search: '', hash: '', state: null, key: 'default' }
+
 export default function App() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -112,12 +115,12 @@ export default function App() {
   // /login/callback: Cognito hosted-UI return URL (Login finishes the sign-in from ?code=); an alias of /login
   const isAuth = location.pathname === '/login' || location.pathname === '/login/callback' || location.pathname === '/signup' || location.pathname === '/forgot-password'
 
-  // Sign-in, sign-up and reset open as a popup over the public page the visitor came from.
-  // A direct visit, a refresh, or a redirect from a protected dashboard page has no such page, so it gets the full screen.
+  // Sign-in, sign-up and reset always open as a popup, over the public page the visitor came from.
+  // A direct visit, a refresh, or a redirect from a protected dashboard page has no such page, so it opens over the homepage.
   const lastPublicPage = useRef<Location | null>(null)
   if (isDashboard || isLlmPortal) lastPublicPage.current = null
   else if (!isAuth) lastPublicPage.current = location
-  const background = isAuth ? lastPublicPage.current : null
+  const background = isAuth ? lastPublicPage.current ?? HOME_LOCATION : null
   const closeAuthModal = useCallback(() => {
     if (background) navigate(`${background.pathname}${background.search}${background.hash}`)
   }, [background, navigate])
@@ -295,26 +298,6 @@ export default function App() {
     )
   }
 
-  if (isAuth && !background) {
-    return (
-      <MotionConfig reducedMotion="user">
-        <ScrollManager />
-        <Suspense fallback={<PageFallback />}>
-          <Routes location={location}>
-            <Route path="/login" element={<Login />} />
-            <Route path="/login/callback" element={<Login />} />
-            <Route path="/signup" element={<Login initialMode="signup" />} />
-            <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
-          </Routes>
-        </Suspense>
-        <CustomerHeartbeat />
-        <Suspense fallback={null}>
-          <GlobalBotCompanion />
-        </Suspense>
-      </MotionConfig>
-    )
-  }
-
   const page = background ?? location
 
   return (
@@ -360,10 +343,6 @@ export default function App() {
               <Route path="/roadmap" element={<Roadmap />} />
               <Route path="/docs" element={<Docs />} />
               <Route path="/docs/:slug" element={<Docs />} />
-              <Route path="/login" element={<Login />} />
-              <Route path="/login/callback" element={<Login />} />
-              <Route path="/signup" element={<Login initialMode="signup" />} />
-              <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
           </Suspense>

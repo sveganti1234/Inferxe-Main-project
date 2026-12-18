@@ -80,13 +80,14 @@ afterEach(() => {
 })
 
 const text = () => host.textContent ?? ''
+const signInPopupOpen = () => (document.querySelector('.auth-modal')?.textContent ?? '').includes('Sign in to Inferxe')
 const noErrorFallback = () => !host.querySelector('.dash-admin-error-fallback')
 
 describe('lazy routes resolve inside their shells', () => {
   it.each([
     ['/', (el: HTMLElement) => (el.querySelector('main')?.textContent ?? '').length > 200],
     ['/pricing', (el: HTMLElement) => (el.querySelector('main')?.textContent ?? '').length > 200],
-    ['/login', (el: HTMLElement) => (el.textContent ?? '').includes('Sign in')],
+    ['/login', signInPopupOpen],
   ])('public page %s', async (path, ready) => {
     expect(await renderApp(path, ready)).toBe(true)
   })
@@ -154,7 +155,7 @@ describe('lazy routes resolve inside their shells', () => {
   })
 
   it('the LLM portal sends a visitor without a session to sign-in', async () => {
-    const ok = await renderApp('/llm', (el) => (el.textContent ?? '').includes('Sign in'))
+    const ok = await renderApp('/llm', signInPopupOpen)
     expect(ok).toBe(true)
     expect(host.querySelector('.llm-app')).toBeNull()
   })

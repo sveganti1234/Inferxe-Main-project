@@ -35,7 +35,7 @@ async function render(path: string) {
     root = createRoot(host)
     root.render(<MemoryRouter initialEntries={[path]}><App /></MemoryRouter>)
   })
-  for (let i = 0; i < 50 && !host.querySelector('input[type="email"]'); i++) {
+  for (let i = 0; i < 50 && !document.querySelector('input[type="email"]'); i++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
   }
 }
@@ -43,7 +43,7 @@ async function render(path: string) {
 describe('login routes', () => {
   it.each(['/login', '/login/callback'])('%s renders the sign-in form', async (path) => {
     await render(path)
-    expect(host.querySelector('input[type="email"]')).not.toBeNull()
-    expect(host.querySelector('input[autocomplete="current-password"]')).not.toBeNull()
+    expect(document.querySelector('input[type="email"]')).not.toBeNull()
+    expect(document.querySelector('input[autocomplete="current-password"]')).not.toBeNull()
   })
 })
