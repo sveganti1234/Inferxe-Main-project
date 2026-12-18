@@ -93,8 +93,8 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             # 037: Phase 2 Stage 1 LLM reservation source & persistent sub-paisa carry.
             "037_llm_reservation_source_and_subpaisa_carry.sql", "038_saved_llm_models.sql",
             "041_serverless_endpoints_and_jobs.sql",
-            # 042: monthly_spend_limit enforced on wallet holds.
-            "042_enforce_monthly_spend_limit.sql"]
+            # 046: monthly_spend_limit enforced on wallet holds.
+            "046_enforce_monthly_spend_limit.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -1559,13 +1559,13 @@ def wallet_reservations_037(srv, r):
 
 
 def spend_limit_042(srv, r):
-    """Migration 042: a hold may not take a customer past user_access_policies.monthly_spend_limit."""
+    """Migration 046: a hold may not take a customer past user_access_policies.monthly_spend_limit."""
     import threading
     db = DB_PREFIX + "limit042"
     conn = srv.fresh_db(db)
     cur = conn.cursor()
-    print("### 1j. Migration 042: monthly spending limit on wallet holds")
-    for m in APPLIED + PROPOSED + ["042_enforce_monthly_spend_limit.sql"]:  # 042 twice: safe to re-run
+    print("### 1j. Migration 046: monthly spending limit on wallet holds")
+    for m in APPLIED + PROPOSED + ["046_enforce_monthly_spend_limit.sql"]:  # 046 twice: safe to re-run
         if m == "SEED":
             cur.execute(SEED_ADMIN)
             continue
@@ -1592,17 +1592,17 @@ def spend_limit_042(srv, r):
         except psycopg2.Error as e:
             return e.pgcode
 
-    r.ok("042: only this month's completed debits count", remaining("u-lim"), "70.00")
+    r.ok("046: only this month's completed debits count", remaining("u-lim"), "70.00")
     held = reserve("u-lim", "a", 60)
-    r.ok("042: a hold inside the limit is accepted and counts", (len(held), remaining("u-lim")), (36, "10.00"))
-    r.ok("042: a hold past the limit is refused (IXW07) for LLM and GPU although the wallet has money",
+    r.ok("046: a hold inside the limit is accepted and counts", (len(held), remaining("u-lim")), (36, "10.00"))
+    r.ok("046: a hold past the limit is refused (IXW07) for LLM and GPU although the wallet has money",
          (reserve("u-lim", "b", "10.01"), reserve("u-lim", "g", "10.01", "gpu_runtime")), ("IXW07", "IXW07"))
-    r.ok("042: repeating an accepted request returns the same hold", reserve("u-lim", "a", 60), held)
+    r.ok("046: repeating an accepted request returns the same hold", reserve("u-lim", "a", 60), held)
     cur.execute("select status from wallet_settle('u-lim', %s, 20)", (held,))
-    r.ok("042: settling for less frees the rest", remaining("u-lim"), "50.00")
-    r.ok("042: spending exactly up to the limit is allowed", len(reserve("u-lim", "c", 50)), 36)
-    r.ok("042: no limit means no refusal", (remaining("u-free"), len(reserve("u-free", "a", 900))), (None, 36))
-    r.ok("042: a wallet without enough money still gets the balance refusal (IXW01)", reserve("u-free", "b", 900), "IXW01")
+    r.ok("046: settling for less frees the rest", remaining("u-lim"), "50.00")
+    r.ok("046: spending exactly up to the limit is allowed", len(reserve("u-lim", "c", 50)), 36)
+    r.ok("046: no limit means no refusal", (remaining("u-free"), len(reserve("u-free", "a", 900))), (None, 36))
+    r.ok("046: a wallet without enough money still gets the balance refusal (IXW01)", reserve("u-free", "b", 900), "IXW01")
 
     got, start = [], threading.Barrier(8)
 
@@ -1616,12 +1616,12 @@ def spend_limit_042(srv, r):
         t.start()
     for t in threads:
         t.join()
-    r.ok("042: 8 concurrent holds of 10 against a limit of 50: exactly 5 accepted", (got.count("IXW07"), len(got)), (3, 8))
+    r.ok("046: 8 concurrent holds of 10 against a limit of 50: exactly 5 accepted", (got.count("IXW07"), len(got)), (3, 8))
 
     rc, err = srv.psql_file(db, MIGRATIONS / "038_gpu_prepaid_billing_and_coupons.sql")
     assert rc == 0, err
-    r.ok("042: the limit survives a later 038, which replaces wallet_reserve()", reserve("u-conc", "late", 10, "gpu_runtime"), "IXW07")
-    r.ok("042: browser roles cannot read a customer's remaining limit; service_role can",
+    r.ok("046: the limit survives a later 038, which replaces wallet_reserve()", reserve("u-conc", "late", 10, "gpu_runtime"), "IXW07")
+    r.ok("046: browser roles cannot read a customer's remaining limit; service_role can",
          (as_role(cur, "anon", "select wallet_spend_limit_remaining('u-lim')"),
           as_role(cur, "authenticated", "select wallet_spend_limit_remaining('u-lim')"),
           as_role(cur, "service_role", "select wallet_spend_limit_remaining('u-lim')")),

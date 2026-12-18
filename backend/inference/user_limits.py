@@ -1,7 +1,7 @@
 """Per-customer request rate limit set by administrators (user_access_policies.rate_limit, e.g. "120 RPM (...)").
 
 It counts model requests in a rolling minute, per customer across all of their API keys and sessions.
-The monthly spending limit is enforced by the database (migration 042), not here.
+The monthly spending limit is enforced by the database (migration 046), not here.
 
 shortcut: counted per server process, so N processes allow up to N times the limit; use public.rate_limit_hit
 (migration 017) when a service runs more than one instance.

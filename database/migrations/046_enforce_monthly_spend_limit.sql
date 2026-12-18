@@ -1,4 +1,4 @@
--- 042: enforce user_access_policies.monthly_spend_limit on every wallet hold.
+-- 046: enforce user_access_policies.monthly_spend_limit on every wallet hold.
 --
 -- STATUS: NOT APPLIED. Needs 000 (user_access_policies) and 025 (wallet_reservations).
 --

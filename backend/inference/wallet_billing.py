@@ -362,12 +362,12 @@ def get_wallet_rpc() -> Optional[Any]:
 
 def require_spend_headroom(rpc: Any, user_id: str) -> None:
     """Refuse (402) pay-as-you-go GPU time once the customer's monthly spending limit is used up. These runs are charged
-    afterwards without a hold, so the database's check on new holds (migration 042) does not see them."""
+    afterwards without a hold, so the database's check on new holds (migration 046) does not see them."""
     try:
         remaining = rpc.call("wallet_spend_limit_remaining", {"p_user_id": user_id})
     except BillingError as err:
-        if err.code in ("42883", "PGRST202"):  # migration 042 is not applied yet
-            logger.warning("Monthly spending limits are not enforced: migration 042 is not applied.")
+        if err.code in ("42883", "PGRST202"):  # migration 046 is not applied yet
+            logger.warning("Monthly spending limits are not enforced: migration 046 is not applied.")
             return
         raise
     if remaining is not None and Decimal(str(remaining)) <= 0:
