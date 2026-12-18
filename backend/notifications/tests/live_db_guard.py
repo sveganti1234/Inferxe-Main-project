@@ -29,6 +29,7 @@ LIVE_TEST_MODULES = (
     "test_live_db_extras.py",
     "test_rls_service_tables.py",
     "test_payment_orders_live.py",
+    "test_order_cancel_refund_live.py",
 )
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 

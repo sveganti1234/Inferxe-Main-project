@@ -251,6 +251,38 @@ function buildInternalServiceHeaders() {
   }
 }
 
+/** Cancel an order through the wallet service, which refunds a wallet charge before the reservation starts. */
+async function cancelOrderViaWallet({ userId, orderId }) {
+  const internalHeaders = buildInternalServiceHeaders()
+  if (!internalHeaders) return { outcome: 'unavailable', error: 'Wallet orders cannot be cancelled on this server right now.' }
+  let res
+  try {
+    res = await fetch(`${getNotificationsServiceBaseUrl()}/api/wallet/internal/order-cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...internalHeaders },
+      body: JSON.stringify({ user_id: userId, order_id: orderId }),
+      signal: AbortSignal.timeout(10000),
+    })
+  } catch (err) {
+    return err?.cause?.code === 'ECONNREFUSED'
+      ? { outcome: 'unavailable', error: 'The wallet service is not reachable; the order was not cancelled.' }
+      : { outcome: 'unknown', error: 'The cancellation could not be confirmed. Refresh your orders before trying again.' }
+  }
+  const body = await res.json().catch(() => ({}))
+  if (res.ok && ['cancelled', 'already_cancelled'].includes(body?.status)) return { outcome: 'done', result: body }
+  if (res.status === 404) return { outcome: 'not_found', error: 'Order was not found.' }
+  if (res.status === 409) {
+    const detail = body?.detail
+    return typeof detail === 'object' && detail
+      ? { outcome: 'conflict', code: detail.code, error: detail.message || 'This order cannot be cancelled right now.' }
+      : { outcome: 'conflict', error: detail || 'This order cannot be cancelled right now.' }
+  }
+  if ([400, 401, 403, 422, 503].includes(res.status)) {
+    return { outcome: 'unavailable', error: 'The wallet service refused the request; the order was not cancelled.' }
+  }
+  return { outcome: 'unknown', error: 'The cancellation could not be confirmed. Refresh your orders before trying again.' }
+}
+
 async function fetchNotificationsFromService8002(authHeader, queryString = '') {
   if (!authHeader) return null
   const url = `${getNotificationsServiceBaseUrl()}/api/notifications${queryString ? `?${queryString}` : ''}`
@@ -710,7 +742,6 @@ export function maxSingleUploadBytes(env = process.env) {
   return isProductionGuardActive(env) ? DEVELOPMENT_MAX_UPLOAD_BYTES : PRODUCTION_MAX_UPLOAD_BYTES
 }
 
-const INT32_MAX = 2147483647
 const CURRENCY_ERROR = 'currency must be a three-letter code such as INR or USD.'
 const MAX_MIME_TYPE_LENGTH = 128 // customer_workspace_files.mime_type is varchar(128)
 const MIME_TYPE_ERROR = `mime_type must be printable text of at most ${MAX_MIME_TYPE_LENGTH} characters.`
@@ -729,7 +760,22 @@ export function hashApiKeySecret(secret, env = process.env) {
     : crypto.createHash('sha256').update(secret.trim()).digest('hex')
 }
 
-const MAX_ORDER_TOTAL = 999999999999.99 // orders.total_cost numeric(14,2)
+const GPU_CHECKOUT_RETIRED_MESSAGE =
+  'GPU checkout has moved: choose a GPU in the marketplace and deploy it from the Deployments page, which quotes, holds and settles the payment.'
+const DEPLOYMENT_MANAGED_MESSAGE =
+  'This order belongs to a GPU deployment. Stop or terminate the deployment from the Deployments page; the order is updated automatically.'
+
+// Descriptive order fields the customer may send (shown in Orders); anything about price or payment comes from the server.
+const ORDER_CLIENT_DETAIL_KEYS = ['workload', 'datacenter', 'specs', 'start_date', 'end_date', 'duration']
+
+function pickOrderClientDetails(details) {
+  const out = {}
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return out
+  for (const key of ORDER_CLIENT_DETAIL_KEYS) {
+    if (typeof details[key] === 'string' && details[key].trim()) out[key] = details[key].trim().slice(0, 300)
+  }
+  return out
+}
 
 function parseHourlyRate(value) {
   if (value === undefined || value === null) return 60
@@ -1199,79 +1245,11 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       return sendJson(res, 200, { ok: true, id: result.data.id })
     }
 
-    if (path === '/api/customer/orders' && req.method === 'POST') {
-      const body = await readCustomerJsonBody(req)
-      const orderNumber = typeof body.order_number === 'string' && body.order_number.trim()
-        ? body.order_number.trim()
-        : `ORD-${crypto.randomBytes(4).toString('hex').toUpperCase()}` // order_number is UNIQUE; 9000 values collided
-      const itemName = typeof body.item_name === 'string' && body.item_name.trim()
-        ? body.item_name.trim()
-        : 'Compute Workload'
-      const providerName = typeof body.provider_name === 'string' && body.provider_name.trim()
-        ? body.provider_name.trim()
-        : 'Inferxe Facility'
-      // orders.duration_minutes is integer: 1.5 or 1e12 used to fail in the database (503)
-      const durationMinutes = body.duration_minutes === undefined || body.duration_minutes === null ? 60 : body.duration_minutes
-      if (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0 || durationMinutes > INT32_MAX) {
-        return sendJson(res, 400, { ok: false, error: 'duration_minutes must be a positive whole number of minutes.' })
-      }
-      const totalCost = typeof body.total_cost === 'number' && body.total_cost >= 0
-        ? body.total_cost
-        : 0
-      if (totalCost > MAX_ORDER_TOTAL) { // orders.total_cost is numeric(14,2): larger values failed in the database (503)
-        return sendJson(res, 400, { ok: false, error: 'total_cost is too large.' })
-      }
-      const currency = parseCurrency(body.currency)
-      if (!currency) return sendJson(res, 400, { ok: false, error: CURRENCY_ERROR })
-      const allowedStatuses = ['running', 'completed', 'cancelled', 'archived']
-      const status = typeof body.status === 'string' && allowedStatuses.includes(body.status.toLowerCase().trim())
-        ? body.status.toLowerCase().trim()
-        : 'running'
-
-      // The foreign key only proves a deployment exists; an order may link only the caller's own deployment.
-      const deploymentId = typeof body.deployment_id === 'string' && body.deployment_id.trim() ? body.deployment_id.trim() : null
-      if (deploymentId) {
-        const owned = await supabase.from('deployments').select('id').eq('id', deploymentId).eq('user_id', claims.sub).maybeSingle()
-        if (owned.error) throw owned.error
-        if (!owned.data) return sendJson(res, 404, { ok: false, error: 'Deployment was not found.' })
-      }
-
-      const id = crypto.randomUUID()
-      const now = new Date().toISOString()
-      const parsedOrderDate = typeof body.order_date === 'string' ? Date.parse(body.order_date) : NaN
-      const newOrder = {
-        id,
-        user_id: claims.sub,
-        organization_id: context.profile.organization_id || null,
-        deployment_id: deploymentId,
-        order_number: orderNumber,
-        item_name: itemName,
-        provider_name: providerName,
-        order_date: Number.isNaN(parsedOrderDate) ? now : new Date(parsedOrderDate).toISOString(), // garbage dates made the insert fail (503)
-        duration_minutes: durationMinutes,
-        total_cost: totalCost,
-        currency,
-        status,
-        // The checkout is simulated: the price is the client's quote and no payment is collected. Recorded by the server so
-        // client-sent "Paid & Settled" / transaction ids are never stored as if a payment happened.
-        details: {
-          ...(typeof body.details === 'object' && body.details && !Array.isArray(body.details) ? body.details : {}),
-          price_source: 'client_quote',
-          payment_status: 'Not collected',
-          transaction_id: null,
-        },
-        created_at: now,
-        updated_at: now,
-      }
-
-      const result = await supabase
-        .from('orders')
-        .insert(newOrder)
-        .select(WORKSPACE_SELECTS.orders)
-        .single()
-
-      if (result.error) throw result.error
-      return sendJson(res, 201, { ok: true, order: result.data })
+    // GPU time is bought through the deployment service (Deployments page: server quote, wallet hold, settlement), which
+    // creates and settles the order itself. The old checkout here priced and charged orders separately; it is retired so
+    // there is one price, one coupon check and one lifecycle. Existing orders stay readable and cancellable below.
+    if ((path === '/api/customer/orders' || path === '/api/customer/orders/quote') && req.method === 'POST') {
+      return sendJson(res, 410, { ok: false, code: 'gpu_checkout_retired', error: GPU_CHECKOUT_RETIRED_MESSAGE })
     }
 
     if (path.startsWith('/api/customer/orders/') && req.method === 'PATCH') {
@@ -1279,26 +1257,84 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
       const body = await readCustomerJsonBody(req)
       const allowedStatuses = ['running', 'completed', 'cancelled', 'archived']
       const updateData = { updated_at: new Date().toISOString() }
+      const current = await supabase.from('orders').select('status, details, deployment_id').eq('id', orderId).eq('user_id', claims.sub).maybeSingle()
+      if (current.error) throw current.error
+      if (!current.data) return sendJson(res, 404, { ok: false, error: 'Order was not found.' })
+
+      let stored = current.data.details
+      if (typeof stored === 'string') {
+        try { stored = JSON.parse(stored) } catch { stored = {} }
+      }
+      stored = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
 
       if (body.status !== undefined) {
         const nextStatus = String(body.status).toLowerCase().trim()
         if (!allowedStatuses.includes(nextStatus)) {
           return sendJson(res, 400, { ok: false, error: `Invalid status. Must be one of: ${allowedStatuses.join(', ')}` })
         }
+        // The deployment service owns a linked order's status (running, completed when settled, cancelled when released):
+        // the customer may only archive a finished one or restore it to the status it finished with.
+        if (current.data.deployment_id) {
+          const finishedAs = current.data.status === 'archived'
+            ? (stored.cancelled_at || stored.release_reason ? 'cancelled' : 'completed')
+            : current.data.status
+          const allowed = nextStatus === 'archived'
+            ? ['completed', 'cancelled', 'failed', 'archived'].includes(current.data.status)
+            : current.data.status === 'archived' && nextStatus === finishedAs
+          if (!allowed) {
+            return sendJson(res, 409, { ok: false, code: 'deployment_managed', error: DEPLOYMENT_MANAGED_MESSAGE })
+          }
+        }
+        if (current.data.status === 'completed' && ['running', 'cancelled'].includes(nextStatus)) {
+          return sendJson(res, 409, { ok: false, code: 'order_completed', error: 'A completed order cannot be reopened or cancelled.' })
+        }
+        // An order whose payment was never confirmed cannot be made active by the customer.
+        if (['pending', 'failed'].includes(current.data.status) && ['running', 'completed'].includes(nextStatus)) {
+          return sendJson(res, 409, { ok: false, error: 'This order was not paid, so it cannot be activated.' })
+        }
+        // A cancelled (possibly refunded) order stays cancelled; it can only be archived.
+        if ((current.data.status === 'cancelled' || stored.cancelled_at) && ['running', 'completed'].includes(nextStatus)) {
+          return sendJson(res, 409, { ok: false, error: 'A cancelled order cannot be reactivated.' })
+        }
         updateData.status = nextStatus
       }
 
-      if (typeof body.details === 'object' && body.details && !Array.isArray(body.details)) {
-        // The server-recorded price source and payment state cannot be rewritten by the client (no payment is collected).
-        const current = await supabase.from('orders').select('details').eq('id', orderId).eq('user_id', claims.sub).maybeSingle()
-        if (current.error) throw current.error
-        if (!current.data) return sendJson(res, 404, { ok: false, error: 'Order was not found.' })
-        const stored = current.data.details && typeof current.data.details === 'object' ? current.data.details : {}
-        updateData.details = { ...body.details }
-        for (const key of ['price_source', 'payment_status', 'transaction_id']) {
-          if (key in stored) updateData.details[key] = stored[key]
-          else delete updateData.details[key]
+      // Wallet orders are cancelled by the wallet service: it refunds the charge in the same transaction when the
+      // reservation has not started yet (approved policy: full refund, GST included, key order:<id>:refund).
+      let refund = null
+      // An archived cancelled order being restored (stored.cancelled_at) is a status change only: no second wallet call.
+      if (updateData.status === 'cancelled' && current.data.status !== 'cancelled' && !stored.cancelled_at && stored.payment_method === 'wallet') {
+        const cancelled = await cancelOrderViaWallet({ userId: claims.sub, orderId })
+        if (cancelled.outcome === 'not_found') return sendJson(res, 404, { ok: false, error: cancelled.error })
+        if (cancelled.outcome === 'conflict') return sendJson(res, 409, { ok: false, code: cancelled.code, error: cancelled.error })
+        if (cancelled.outcome !== 'done') return sendJson(res, 503, { ok: false, error: cancelled.error })
+        const r = cancelled.result
+        refund = {
+          refunded: Boolean(r.refunded),
+          amount: Number(r.refund_amount) || 0,
+          transaction_id: r.refund_transaction_id || null,
+          reason: r.reason || null,
         }
+        delete updateData.status // already cancelled, with its refund record, by the wallet service
+        const reread = await supabase.from('orders').select('details').eq('id', orderId).eq('user_id', claims.sub).maybeSingle()
+        if (reread.error) throw reread.error
+        stored = reread.data?.details
+        if (typeof stored === 'string') {
+          try { stored = JSON.parse(stored) } catch { stored = {} }
+        }
+        stored = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+      }
+
+      if (updateData.status === 'cancelled' && !stored.cancelled_at) {
+        // Recorded for every cancellation, so an archived cancelled order can never be restored as completed.
+        stored = { ...stored, cancelled_at: updateData.updated_at, refund_status: stored.refund_status || 'no_wallet_charge' }
+        updateData.details = stored
+      }
+
+      if (typeof body.details === 'object' && body.details && !Array.isArray(body.details)) {
+        // Only descriptive fields can change; the server's price and payment record is kept as stored.
+        const clientDetails = pickOrderClientDetails(body.details)
+        updateData.details = { ...stored, ...clientDetails }
       }
 
       const result = await supabase
@@ -1311,7 +1347,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
       if (result.error) throw result.error
       if (!result.data) return sendJson(res, 404, { ok: false, error: 'Order was not found.' })
-      return sendJson(res, 200, { ok: true, order: result.data })
+      return sendJson(res, 200, refund ? { ok: true, order: result.data, refund } : { ok: true, order: result.data })
     }
 
     if (path === '/api/customer/ssh-keys' && req.method === 'POST') {
