@@ -923,6 +923,84 @@ describe('ProviderOverviewSection', () => {
     const delBtn = [...drawer.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Delete') as HTMLButtonElement
     expect(delBtn).toBeTruthy()
     expect(delBtn.disabled).toBe(true)
+    expect(drawer.textContent).not.toContain('Operational Controls')
+  })
+
+  it('lets Super Admin activate an approved provider from Operational Information without changing onboarding status', async () => {
+    const approved = { ...sampleProvider, onboarding_status: 'approved' as const, status: 'pending' as const }
+    let current: typeof approved | (typeof approved & { status: 'active' }) = approved
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === `/api/admin/providers/${approved.id}/operational-status` && method === 'POST') {
+        current = { ...approved, status: 'active' as const }
+        return jsonResponse(200, { ok: true, provider: current })
+      }
+      if (url === `/api/admin/providers/${approved.id}`) return jsonResponse(200, { ok: true, provider: current })
+      return jsonResponse(200, {
+        ok: true,
+        providers: [current],
+        total: 1,
+        counts: { total: 1, draft: 0, submitted: 0, under_review: 0, approved: 1, rejected: 0 },
+        pagination: { limit: 10, offset: 0, total: 1 },
+      })
+    })
+
+    const flash = vi.fn()
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <ProviderOverviewSection listings={[]} money={(v) => `₹${v ?? 0}`} flash={flash} isSuperAdmin={true} />
+        </MemoryRouter>,
+      )
+    })
+    await flushUi()
+    await act(async () => { (host.querySelector('.mw-provider-row') as HTMLElement).click() })
+    await flushUi()
+
+    const drawer = host.querySelector('[role="dialog"][aria-label="Provider Details"]')!
+    const ops = drawer.querySelector('[aria-label="Operational Information"]')!
+    expect(ops.textContent).toContain('Pending Activation')
+    const activate = [...ops.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Activate') as HTMLButtonElement
+    expect(activate.disabled).toBe(false)
+    await act(async () => { activate.click() })
+    await flushUi()
+
+    const call = mockFetch.mock.calls.find(([u]) => String(u).endsWith('/operational-status'))!
+    expect(JSON.parse(String(call[1]?.body))).toEqual({ status: 'active' })
+    expect(flash).toHaveBeenCalledWith('Operational status updated', expect.stringContaining('Active'))
+    const opsAfter = host.querySelector('[aria-label="Operational Information"]')!
+    expect(opsAfter.textContent).toContain('Active')
+    expect(opsAfter.textContent).not.toContain('Pending Activation')
+    expect(([...opsAfter.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Activate') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('disables Activate for providers that are not approved', async () => {
+    mockFetch.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url === `/api/admin/providers/${sampleProvider.id}`) return jsonResponse(200, { ok: true, provider: sampleProvider })
+      return jsonResponse(200, {
+        ok: true,
+        providers: [sampleProvider],
+        total: 1,
+        counts: { total: 1, draft: 1, submitted: 0, under_review: 0, approved: 0, rejected: 0 },
+        pagination: { limit: 10, offset: 0, total: 1 },
+      })
+    })
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <ProviderOverviewSection listings={[]} money={(v) => `₹${v ?? 0}`} flash={vi.fn()} isSuperAdmin={true} />
+        </MemoryRouter>,
+      )
+    })
+    await flushUi()
+    await act(async () => { (host.querySelector('.mw-provider-row') as HTMLElement).click() })
+    await flushUi()
+    const ops = host.querySelector('[aria-label="Operational Information"]')!
+    const activate = [...ops.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Activate') as HTMLButtonElement
+    expect(activate.disabled).toBe(true)
+    expect(ops.textContent).toContain('Activation is available once onboarding is approved.')
   })
 })
 

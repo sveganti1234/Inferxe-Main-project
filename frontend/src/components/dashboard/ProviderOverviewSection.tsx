@@ -38,8 +38,10 @@ import {
   listProviders,
   markProviderUnderReview,
   rejectProvider,
+  setProviderOperationalStatus,
   submitProvider,
   type OnboardingStatus,
+  type SettableOperationalStatus,
   type ProviderProfile,
   type ProviderStatusCounts,
 } from '../../lib/providerOnboardingService'
@@ -268,6 +270,27 @@ export default function ProviderOverviewSection({
       const msg = err instanceof Error ? err.message : 'Failed to submit application.'
       setActionError(msg)
       flash('Submission failed', msg)
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  const handleOperationalStatusChange = async (provider: ProviderProfile, next: SettableOperationalStatus) => {
+    if (actionBusyId) return
+    setActionBusyId(provider.id)
+    setActionError(null)
+    setActionSuccess(null)
+    try {
+      const updated = await setProviderOperationalStatus(provider.id, next)
+      const msg = `${updated.company_name || updated.name} is now "${formatOperationalStatusLabel(updated.status)}".`
+      setActionSuccess(msg)
+      flash('Operational status updated', msg)
+      await fetchProviders()
+      setSelectedProvider((prev) => (prev?.id === updated.id ? updated : prev))
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update operational status.'
+      setActionError(msg)
+      flash('Status update failed', msg)
     } finally {
       setActionBusyId(null)
     }
@@ -707,6 +730,8 @@ export default function ProviderOverviewSection({
           isSuperAdmin &&
           selectedProvider.onboarding_status === 'submitted' &&
           !selectedProvider.archived_at
+        const canManageOperations = isSuperAdmin && !selectedProvider.archived_at
+        const canActivate = selectedProvider.onboarding_status === 'approved'
         const canReviewDecision =
           isSuperAdmin &&
           (selectedProvider.onboarding_status === 'submitted' || selectedProvider.onboarding_status === 'under_review') &&
@@ -894,6 +919,46 @@ export default function ProviderOverviewSection({
                           <small>Operational Status</small>
                           <div><OperationalStatusBadge status={selectedProvider.status} /></div>
                         </div>
+                        {canManageOperations && (
+                          <div className="mw-detail-item mw-detail-item--full">
+                            <small>Operational Controls</small>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                              <button
+                                type="button"
+                                className="mw-secondary"
+                                disabled={isBusy || !canActivate || selectedProvider.status === 'active'}
+                                title={canActivate ? 'Make this provider available to customers' : 'Only approved providers can be activated'}
+                                onClick={() => void handleOperationalStatusChange(selectedProvider, 'active')}
+                              >
+                                <Check size={14} />
+                                <span>Activate</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="mw-secondary"
+                                disabled={isBusy || selectedProvider.status === 'maintenance'}
+                                title="Hide this provider from customers while under maintenance"
+                                onClick={() => void handleOperationalStatusChange(selectedProvider, 'maintenance')}
+                              >
+                                <Wrench size={14} />
+                                <span>Maintenance</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="mw-secondary mw-btn-danger-outline"
+                                disabled={isBusy || selectedProvider.status === 'inactive'}
+                                title="Hide this provider from customers"
+                                onClick={() => void handleOperationalStatusChange(selectedProvider, 'inactive')}
+                              >
+                                <XCircle size={14} />
+                                <span>Deactivate</span>
+                              </button>
+                            </div>
+                            {!canActivate && (
+                              <small>Activation is available once onboarding is approved.</small>
+                            )}
+                          </div>
+                        )}
                         <div className="mw-detail-item">
                           <small>Provider Region</small>
                           <strong>{selectedProvider.region || formatRegions(selectedProvider)}</strong>
