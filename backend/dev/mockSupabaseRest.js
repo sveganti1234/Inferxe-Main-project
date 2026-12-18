@@ -23,6 +23,9 @@ const DEFAULT_GPU_PROVIDERS = [
     slug: 'inferxe-local',
     region: 'Hyderabad, IN',
     status: 'active',
+    // The customer catalogue only offers active providers whose onboarding is approved and not archived.
+    onboarding_status: 'approved',
+    archived_at: null,
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-01-01T00:00:00.000Z',
   },

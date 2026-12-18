@@ -298,6 +298,67 @@ function runMigrations(db) {
       new Date().toISOString(),
     )
   }
+
+  // Migration 6: Repair customer_sessions when migration 5 previously recorded success despite missing v1 columns
+  if (!applied.has(6)) {
+    const existingCols = new Set(db.prepare("PRAGMA table_info('customer_sessions')").all().map((c) => c.name))
+    const tableSql = db.prepare("SELECT sql FROM sqlite_master WHERE name='customer_sessions'").get()?.sql || ''
+    const needsRepair =
+      !existingCols.has('cognito_sub') ||
+      !existingCols.has('email') ||
+      !existingCols.has('last_seen_at') ||
+      !existingCols.has('created_at') ||
+      tableSql.includes('FOREIGN KEY (customer_id) REFERENCES customers') ||
+      tableSql.includes('customer_id TEXT NOT NULL')
+
+    if (needsRepair) {
+      const targetCols = [
+        'session_id',
+        'customer_id',
+        'cognito_sub',
+        'email',
+        'token_hash',
+        'login_at',
+        'logout_at',
+        'status',
+        'ip_address',
+        'user_agent',
+        'last_seen_at',
+        'created_at',
+      ]
+      const copyCols = targetCols.filter((c) => existingCols.has(c)).join(', ')
+      db.exec(`
+        DROP TABLE IF EXISTS customer_sessions_mig;
+        CREATE TABLE customer_sessions_mig (
+          session_id TEXT PRIMARY KEY,
+          customer_id TEXT,
+          cognito_sub TEXT,
+          email TEXT,
+          token_hash TEXT,
+          login_at TEXT,
+          logout_at TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          ip_address TEXT,
+          user_agent TEXT,
+          last_seen_at TEXT,
+          created_at TEXT
+        );
+        INSERT OR IGNORE INTO customer_sessions_mig (${copyCols}) SELECT ${copyCols} FROM customer_sessions;
+        DROP TABLE customer_sessions;
+        ALTER TABLE customer_sessions_mig RENAME TO customer_sessions;
+        CREATE INDEX IF NOT EXISTS idx_customer_sessions_customer ON customer_sessions(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_customer_sessions_sub ON customer_sessions(cognito_sub);
+        CREATE INDEX IF NOT EXISTS idx_customer_sessions_email ON customer_sessions(email);
+        CREATE INDEX IF NOT EXISTS idx_customer_sessions_last_seen ON customer_sessions(last_seen_at);
+      `)
+    }
+
+    db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+      6,
+      '006_repair_customer_sessions_columns',
+      new Date().toISOString(),
+    )
+  }
 }
 
 /**
