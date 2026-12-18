@@ -106,8 +106,15 @@ export function CreateServerlessEndpointDialog({
     [verifiedProfiles, draft.gpuProfileId],
   )
 
+  const scalingMetricOptions = useMemo(() => {
+    const declared = selectedProvider?.supported_scaling_metrics
+    if (!declared || declared.length === 0) return SCALING_METRIC_OPTIONS
+    const filtered = SCALING_METRIC_OPTIONS.filter((opt) => declared.includes(opt.value))
+    return filtered.length > 0 ? filtered : SCALING_METRIC_OPTIONS
+  }, [selectedProvider])
+
   const scalingMeta =
-    SCALING_METRIC_OPTIONS.find((option) => option.value === draft.scalingMetric) ?? SCALING_METRIC_OPTIONS[0]
+    scalingMetricOptions.find((option) => option.value === draft.scalingMetric) ?? scalingMetricOptions[0]
 
   const requiredCapability = isEdit ? 'serverless_update_endpoint' : 'serverless_create_endpoint'
   const canSubmitProvider = providerSupportsCapability(selectedProvider, requiredCapability)
@@ -125,12 +132,20 @@ export function CreateServerlessEndpointDialog({
 
   const handleProviderChange = (providerId: string) => {
     const firstProfile = verifiedProfiles.find((p) => p.provider_id === providerId)
-    setDraft((prev) => ({
-      ...prev,
-      providerId,
-      gpuProfileId: firstProfile?.profile_id ?? '',
-      region: firstProfile?.region ?? '',
-    }))
+    const nextProvider = capabilities.providers.find((p) => p.provider_id === providerId)
+    const allowedMetrics = nextProvider?.supported_scaling_metrics ?? []
+    setDraft((prev) => {
+      const keepMetric = allowedMetrics.length === 0 || allowedMetrics.includes(prev.scalingMetric)
+      const fallbackOption = SCALING_METRIC_OPTIONS.find((opt) => allowedMetrics.includes(opt.value)) ?? SCALING_METRIC_OPTIONS[0]
+      return {
+        ...prev,
+        providerId,
+        gpuProfileId: firstProfile?.profile_id ?? '',
+        region: firstProfile?.region ?? '',
+        scalingMetric: keepMetric ? prev.scalingMetric : fallbackOption.value,
+        scalingTarget: keepMetric ? prev.scalingTarget : fallbackOption.defaultTarget,
+      }
+    })
     setErrors((prev) => {
       const next = { ...prev }
       delete next.providerId
@@ -469,6 +484,11 @@ export function CreateServerlessEndpointDialog({
               ))}
             </div>
           )}
+          {isEdit && draft.envVars.length > 0 ? (
+            <p className="cx-hint">
+              Leave an existing variable value blank to preserve its currently saved secret on the provider.
+            </p>
+          ) : null}
           {errors.envVars ? (
             <p className="cx-field__error" role="alert">
               {errors.envVars}
@@ -541,7 +561,7 @@ export function CreateServerlessEndpointDialog({
                   value={draft.scalingMetric}
                   onChange={(e) => handleScalingMetricChange(e.target.value as ScalingMetric)}
                 >
-                  {SCALING_METRIC_OPTIONS.map((option) => (
+                  {scalingMetricOptions.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>

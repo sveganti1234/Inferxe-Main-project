@@ -160,6 +160,21 @@ describe('lazy routes resolve inside their shells', () => {
     expect(host.querySelector('.llm-app')).toBeNull()
   })
 
+  it.each([
+    ['/dashboard/health-engine', 'GPU Health'],
+    ['/dashboard/health-engine?tab=llm', 'LLM Health'],
+    ['/dashboard/gpu-health', 'GPU Health'],
+    ['/dashboard/llm-health', 'LLM Health'],
+  ])('Health Engine %s opens the %s tab under one sidebar entry', async (path, tab) => {
+    storeSession('admin')
+    const selectedTab = () => host.querySelector('[role="tablist"][aria-label="Health Engine Views"] [aria-selected="true"]')?.textContent
+    const ok = await renderApp(path, () => selectedTab() === tab)
+    expect(ok, `${path}: ${tab} tab not selected`).toBe(true)
+    expect(noErrorFallback()).toBe(true)
+    const navLabels = [...host.querySelectorAll('.cx-nav__text')].map((a) => a.textContent ?? '')
+    expect(navLabels.filter((l) => l.includes('Health Engine'))).toEqual(['Health Engine'])
+  })
+
   it('a customer session cannot open admin pages', async () => {
     storeSession('customer')
     await renderApp('/dashboard', () => !host.querySelector('.adm-console #cx-main') && text().length > 0)

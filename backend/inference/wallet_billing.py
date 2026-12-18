@@ -44,6 +44,9 @@ logger = logging.getLogger("inferxe.wallet_billing")
 
 RESERVATION_TTL_SECONDS = 900
 GPU_SETTLEMENT_BUFFER_SECONDS = 86400
+# Pre-038 wallet_reserve() capped every kind at 86,400s. Migration 038 raises gpu_runtime to 691,200s.
+GPU_RESERVATION_MAX_TTL_SECONDS = 691200
+LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS = 86400
 _PAISA = Decimal("0.01")
 # Chat-template tokens a provider may add around each message and the reply (an upper bound, not an estimate).
 _TEMPLATE_TOKENS_PER_MESSAGE = 16
@@ -383,21 +386,41 @@ def reserve_gpu_deployment(
     ttl_seconds: int,
     metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Reserve `amount_inr` from the customer's wallet for a prepaid GPU deployment."""
+    """Reserve `amount_inr` from the customer's wallet for a prepaid GPU deployment.
+
+    Uses the post-038 gpu_runtime TTL ceiling when the database supports it. If the
+    database still has the pre-038 86,400s ceiling, retries once with that legacy max
+    so short prepaid deploys are not blocked by \"Invalid billing parameter\".
+    """
     amount = settle_amount(amount_inr)
     if amount <= 0:
         raise BillingError(400, "Reservation amount must be greater than zero.")
-    row = rpc.call(
-        "wallet_reserve",
-        {
-            "p_user_id": user_id,
-            "p_reference": reference,
-            "p_amount": str(amount),
-            "p_kind": "gpu_runtime",
-            "p_ttl_seconds": int(ttl_seconds),
-            "p_metadata": metadata or {},
-        },
-    )
+    requested_ttl = max(30, min(int(ttl_seconds), GPU_RESERVATION_MAX_TTL_SECONDS))
+    payload = {
+        "p_user_id": user_id,
+        "p_reference": reference,
+        "p_amount": str(amount),
+        "p_kind": "gpu_runtime",
+        "p_ttl_seconds": requested_ttl,
+        "p_metadata": metadata or {},
+    }
+    try:
+        row = rpc.call("wallet_reserve", payload)
+    except BillingError as err:
+        if (
+            err.code == "22023"
+            and requested_ttl > LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS
+        ):
+            logger.warning(
+                "wallet_reserve rejected gpu_runtime TTL %s (22023); "
+                "retrying with legacy ceiling %s. Apply migration 038_gpu_prepaid_billing_and_coupons.sql.",
+                requested_ttl,
+                LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS,
+            )
+            payload = {**payload, "p_ttl_seconds": LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS}
+            row = rpc.call("wallet_reserve", payload)
+        else:
+            raise
     if not isinstance(row, dict) or not row.get("reservation_id"):
         raise BillingError(503, "Wallet billing returned an invalid response.")
     return row

@@ -55,8 +55,7 @@ const AdminPermissions = lazy(() => import('./pages/dashboard/AdminPermissions')
 const AdminActivity = lazy(() => import('./pages/dashboard/AdminActivity'))
 const AdminAudit = lazy(() => import('./pages/dashboard/AdminAudit'))
 const SuperAdminFutureModule = lazy(() => import('./pages/dashboard/SuperAdminFutureModule'))
-const GpuHealthDashboard = lazy(() => import('./pages/dashboard/GpuHealthDashboard'))
-const LlmHealthDashboard = lazy(() => import('./pages/dashboard/LlmHealthDashboard'))
+const HealthEngine = lazy(() => import('./pages/dashboard/HealthEngine'))
 import { CustomerHeartbeat } from './components/dashboard/CustomerHeartbeat'
 // Admin-only chrome: kept out of the public entry bundle (rendered inside the route Suspense boundary).
 const AdminShell = lazy(() => import('./components/dashboard/AdminShell').then((m) => ({ default: m.AdminShell })))
@@ -65,14 +64,6 @@ const Login = lazy(loadLogin)
 import { AdminGuard } from './components/auth/AdminGuard'
 import { SuperadminGuard } from './components/auth/SuperadminGuard'
 import { CustomerGuard } from './components/auth/CustomerGuard'
-
-function AdminOnlyGpuHealthRoute() {
-  return <GpuHealthDashboard />
-}
-
-function AdminOnlyLlmHealthRoute() {
-  return <LlmHealthDashboard />
-}
 
 /** Scroll to top on route change, or to the #hash target when present. */
 function ScrollManager({ at }: { at?: Location }) {
@@ -220,8 +211,9 @@ export default function App() {
 
               <Route path="/dashboard" element={<DashboardOverview />} />
               <Route path="/dashboard/notifications" element={<AdminNotificationsPage />} />
-              <Route path="/dashboard/gpu-health" element={<AdminOnlyGpuHealthRoute />} />
-              <Route path="/dashboard/llm-health" element={<AdminOnlyLlmHealthRoute />} />
+              <Route path="/dashboard/health-engine" element={<HealthEngine />} />
+              <Route path="/dashboard/gpu-health" element={<Navigate to="/dashboard/health-engine" replace />} />
+              <Route path="/dashboard/llm-health" element={<Navigate to="/dashboard/health-engine?tab=llm" replace />} />
               <Route path="/dashboard/customers" element={<CustomerManagement />} />
               <Route path="/dashboard/users" element={<UsersList />} />
               <Route path="/dashboard/users/add" element={<AddUser />} />

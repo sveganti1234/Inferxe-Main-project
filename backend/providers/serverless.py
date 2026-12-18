@@ -13,13 +13,15 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .capabilities import ProviderCapability
-from .registry import ProviderRegistry
 from .types import validate_container_image, validate_env_vars
+
+if TYPE_CHECKING:
+    from .registry import ProviderRegistry
 
 SERVERLESS_CAPABILITIES: tuple[ProviderCapability, ...] = (
     ProviderCapability.SERVERLESS_PROFILES,
@@ -157,28 +159,153 @@ class ServerlessProviderCapabilitiesView(BaseModel):
     status: str
     enabled: bool
     configured: bool
+    is_mock: bool = False
     supports_serverless: bool
     supported_operations: List[str] = Field(default_factory=list)
+    supported_scaling_metrics: List[str] = Field(default_factory=list)
     regions: List[str] = Field(default_factory=list)
+
+
+def normalize_serverless_endpoint_status(
+    raw_status: Any,
+    *,
+    max_workers: int = 1,
+) -> ServerlessEndpointStatus:
+    """Normalize provider-reported endpoint state into canonical ServerlessEndpointStatus."""
+    key = str(raw_status or "").strip().upper()
+    if max_workers <= 0 and key in ("", "READY", "ACTIVE", "IDLE", "RUNNING"):
+        return ServerlessEndpointStatus.PAUSED
+    mapping = {
+        "QUEUED": ServerlessEndpointStatus.QUEUED,
+        "PENDING": ServerlessEndpointStatus.QUEUED,
+        "INITIALIZING": ServerlessEndpointStatus.DEPLOYING,
+        "DEPLOYING": ServerlessEndpointStatus.DEPLOYING,
+        "PROVISIONING": ServerlessEndpointStatus.DEPLOYING,
+        "CREATING": ServerlessEndpointStatus.DEPLOYING,
+        "READY": ServerlessEndpointStatus.ACTIVE,
+        "ACTIVE": ServerlessEndpointStatus.ACTIVE,
+        "RUNNING": ServerlessEndpointStatus.ACTIVE,
+        "IDLE": ServerlessEndpointStatus.ACTIVE,
+        "PAUSED": ServerlessEndpointStatus.PAUSED,
+        "STOPPED": ServerlessEndpointStatus.PAUSED,
+        "SCALING": ServerlessEndpointStatus.SCALING,
+        "THROTTLED": ServerlessEndpointStatus.DEGRADED,
+        "UNHEALTHY": ServerlessEndpointStatus.DEGRADED,
+        "DEGRADED": ServerlessEndpointStatus.DEGRADED,
+        "FAILED": ServerlessEndpointStatus.FAILED,
+        "ERROR": ServerlessEndpointStatus.FAILED,
+        "DELETED": ServerlessEndpointStatus.DELETED,
+        "TERMINATED": ServerlessEndpointStatus.DELETED,
+    }
+    return mapping.get(key, ServerlessEndpointStatus.DEPLOYING)
+
+
+def normalize_serverless_job_status(raw_status: Any) -> ServerlessJobStatus:
+    """Normalize provider-reported job state into canonical ServerlessJobStatus."""
+    key = str(raw_status or "").strip().upper().replace("_", " ")
+    mapping = {
+        "QUEUED": ServerlessJobStatus.QUEUED,
+        "IN QUEUE": ServerlessJobStatus.QUEUED,
+        "PENDING": ServerlessJobStatus.QUEUED,
+        "STARTING": ServerlessJobStatus.STARTING,
+        "INITIALIZING": ServerlessJobStatus.STARTING,
+        "RUNNING": ServerlessJobStatus.RUNNING,
+        "IN PROGRESS": ServerlessJobStatus.RUNNING,
+        "COMPLETED": ServerlessJobStatus.COMPLETED,
+        "SUCCEEDED": ServerlessJobStatus.COMPLETED,
+        "FAILED": ServerlessJobStatus.FAILED,
+        "ERROR": ServerlessJobStatus.FAILED,
+        "TIMED OUT": ServerlessJobStatus.TIMED_OUT,
+        "TIMEOUT": ServerlessJobStatus.TIMED_OUT,
+        "CANCELLED": ServerlessJobStatus.CANCELLED,
+        "CANCELED": ServerlessJobStatus.CANCELLED,
+    }
+    return mapping.get(key, ServerlessJobStatus.QUEUED)
+
+
+def extract_serverless_worker_and_request_counts(
+    remote: Dict[str, Any],
+    *,
+    fallback_active: int = 0,
+    fallback_reqs: int = 0,
+) -> tuple[int, int]:
+    """Extract normalized active worker count and request count from a provider payload."""
+    if not isinstance(remote, dict):
+        return fallback_active, fallback_reqs
+    if "active_workers" in remote or "request_count" in remote:
+        try:
+            active_val = int(remote.get("active_workers")) if remote.get("active_workers") is not None else fallback_active
+        except (TypeError, ValueError):
+            active_val = fallback_active
+        try:
+            req_val = int(remote.get("request_count")) if remote.get("request_count") is not None else fallback_reqs
+        except (TypeError, ValueError):
+            req_val = fallback_reqs
+        return max(0, active_val), max(0, req_val)
+
+    health = remote.get("_health") if isinstance(remote.get("_health"), dict) else {}
+    workers = health.get("workers") if isinstance(health.get("workers"), dict) else {}
+    jobs = health.get("jobs") if isinstance(health.get("jobs"), dict) else {}
+    if workers:
+        active = 0
+        for k in ("running", "ready", "idle", "active"):
+            try:
+                active += int(workers.get(k) or 0)
+            except (TypeError, ValueError):
+                pass
+    else:
+        active = fallback_active
+    if jobs:
+        reqs = 0
+        for k in ("completed", "failed", "inProgress", "inQueue", "total"):
+            if k == "total" and reqs > 0:
+                continue
+            try:
+                reqs += int(jobs.get(k) or 0)
+            except (TypeError, ValueError):
+                pass
+    else:
+        reqs = fallback_reqs
+    return max(0, active), max(0, reqs)
 
 
 def inspect_serverless_providers(registry: ProviderRegistry) -> List[ServerlessProviderCapabilitiesView]:
     """Return sanitized per-provider Serverless capability declarations without exposing credentials."""
+    from providers.registry import _is_production_env
+
+    in_prod = _is_production_env()
     views: List[ServerlessProviderCapabilitiesView] = []
     serverless_set = {cap.value for cap in SERVERLESS_CAPABILITIES}
     for entry in registry.list_provider_statuses():
         provider = registry.get(entry.provider_id)
-        declared = [c for c in (provider.capabilities() if provider else entry.capabilities) if c in serverless_set]
+        is_mock = bool(getattr(provider, "is_mock", False))
+        # Safety: mock providers must never advertise serverless support in production.
+        if in_prod and is_mock:
+            declared: List[str] = []
+            enabled = False
+            configured = False
+        else:
+            declared = [c for c in (provider.capabilities() if provider else entry.capabilities) if c in serverless_set]
+            enabled = bool(entry.enabled)
+            configured = bool(entry.configured)
+        supports = bool(declared) and ProviderCapability.SERVERLESS_ENDPOINTS.value in declared
+        scaling_metrics = (
+            list(getattr(provider, "serverless_scaling_metrics", ()) or [])
+            if (provider is not None and supports)
+            else []
+        )
         views.append(
             ServerlessProviderCapabilitiesView(
                 provider_id=entry.provider_id,
                 display_name=entry.display_name,
                 status=entry.status.value if hasattr(entry.status, "value") else str(entry.status),
-                enabled=bool(entry.enabled),
-                configured=bool(entry.configured),
-                supports_serverless=bool(declared) and ProviderCapability.SERVERLESS_ENDPOINTS.value in declared,
+                enabled=enabled,
+                configured=configured,
+                is_mock=is_mock,
+                supports_serverless=supports,
                 supported_operations=declared,
-                regions=list(getattr(provider, "serverless_regions", []) or []),
+                supported_scaling_metrics=scaling_metrics,
+                regions=list(getattr(provider, "serverless_regions", []) or []) if supports else [],
             )
         )
     return views

@@ -9,6 +9,7 @@ import { extractAdminTokenFromRequest, verifyAdminSession, verifyAdminToken } fr
 import { getSupabaseAdminClient, isLocalMockSupabaseEnabled } from '../lib/supabase.js'
 import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { isTestRun } from '../lib/testSafety.js'
+import { handleAdminConsoleApi } from './adminConsoleApi.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
 import { handleAdminProvidersApi } from './adminProvidersApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
@@ -197,17 +198,36 @@ function invalidateGpuCatalog(supabase) {
   } catch {}
 }
 
+// Customer-visible providers: operationally active, onboarding approved and not archived. Where the onboarding
+// columns do not exist yet (migrations 039/040 not applied), `status = 'active'` alone applies, as before.
+async function selectEligibleGpuProviders(supabase) {
+  const strict = await supabase
+    .from('gpu_providers')
+    .select(WORKSPACE_SELECTS.gpu_providers)
+    .eq('status', 'active')
+    .eq('onboarding_status', 'approved')
+    .is('archived_at', null)
+  if (strict?.error && (strict.error.code === '42703' || strict.error.code === 'PGRST204')) {
+    return supabase.from('gpu_providers').select(WORKSPACE_SELECTS.gpu_providers).eq('status', 'active')
+  }
+  return strict
+}
+
 function getGpuCatalog(supabase) {
   const cached = catalogCache.get(supabase)
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.promise
   const promise = Promise.all([
-    supabase.from('gpu_providers').select(WORKSPACE_SELECTS.gpu_providers).eq('status', 'active'),
+    selectEligibleGpuProviders(supabase),
     supabase.from('gpu_listings').select(WORKSPACE_SELECTS.gpu_listings).eq('status', 'available'),
   ]).then((results) => {
     for (const result of results) {
       if (result?.error && result.error.code !== '42501') throw result.error
     }
-    return results
+    const [providers, listings] = results
+    // A listing is offered only when its provider is eligible; listings without a provider are platform-owned.
+    const eligible = new Set((providers.data || []).map((p) => p.id))
+    const visibleListings = (listings.data || []).filter((l) => !l.provider_id || eligible.has(l.provider_id))
+    return [providers, { ...listings, data: visibleListings }]
   })
   catalogCache.set(supabase, { at: Date.now(), promise })
   promise.catch(() => catalogCache.delete(supabase))  // never keep a failure
@@ -2138,6 +2158,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
 async function handleAdminApi(req, res, path, deps = {}) {
   const isProviderRoute = path === '/api/admin/providers' || path.startsWith('/api/admin/providers/')
+  const isConsoleRoute = path.startsWith('/api/admin/data/console/')
   let admin
   try {
     if (isProviderRoute) {
@@ -2150,6 +2171,8 @@ async function handleAdminApi(req, res, path, deps = {}) {
           supabaseClient: deps.supabase,
         },
       ))
+    } else if (isConsoleRoute) {
+      admin = deps.admin || (await verifyAdminRequest(req, 'dashboard:view', { supabaseClient: deps.supabase }))
     } else {
       const isManageRoute = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE'
       const requiredPermission = isManageRoute ? 'users:manage' : 'users:view'
@@ -2166,7 +2189,14 @@ async function handleAdminApi(req, res, path, deps = {}) {
   try {
     const supabase = deps.supabase || getSupabaseAdminClient()
     if (isProviderRoute) {
-      return await handleAdminProvidersApi(req, res, path, { supabase, admin })
+      const result = await handleAdminProvidersApi(req, res, path, { supabase, admin })
+      // Approval, activation, archival and deletion change which providers customers may see.
+      if ((req.method || 'GET').toUpperCase() !== 'GET') invalidateGpuCatalog(supabase)
+      return result
+    }
+    if (isConsoleRoute) {
+      const queryString = (req.url || '').includes('?') ? (req.url || '').split('?')[1] : ''
+      return await handleAdminConsoleApi(req, res, path, { supabase, queryString })
     }
     if (path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
       return await handleAdminCustomerApi(req, res, path, { supabase, admin })

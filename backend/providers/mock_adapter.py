@@ -12,13 +12,20 @@ import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
 from .base import (
     BaseGpuProvider,
     ProviderCapacityUnavailableError,
+    ProviderError,
     ProviderInstanceNotFoundError,
+    ProviderUnsupportedOperationError,
 )
+from .capabilities import ProviderCapability
+
+if TYPE_CHECKING:
+    from .serverless import ServerlessEndpointCreateRequest, ServerlessEndpointUpdateRequest, ServerlessProfile
 from .types import (
     GpuOffering,
     ProvisionRequest,
@@ -27,6 +34,20 @@ from .types import (
     InstanceStatusEnum,
     PricingTypeEnum,
 )
+
+
+def is_mock_serverless_enabled() -> bool:
+    """Return True only when explicit dev opt-in is active and NOT in production."""
+    from .registry import _is_production_env
+
+    if _is_production_env():
+        return False
+    return os.getenv("GPU_PROVIDER_MOCK_SERVERLESS_ENABLED", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 
 class MockGpuProvider(BaseGpuProvider):
@@ -44,8 +65,10 @@ class MockGpuProvider(BaseGpuProvider):
     is_mock = True
 
     MOCK_PUBLIC_PORT_BASE = 40000
+    serverless_regions = ["in-south-1", "us-east-1", "eu-west-1"]
+    serverless_scaling_metrics = ("queue-depth", "concurrency", "gpu-utilization")
 
-    def __init__(self, state_file: Optional[str] = None):
+    def __init__(self, state_file: Optional[str] = None, serverless_enabled: Optional[bool] = None):
         self._instances: Dict[str, InstanceHandle] = {}
         self._deployment_index: Dict[str, str] = {}
         self._start_times: Dict[str, float] = {}
@@ -53,6 +76,10 @@ class MockGpuProvider(BaseGpuProvider):
         self.authorized_keys: Dict[str, List[str]] = {}
         # The container a real host would run (image, env, published ports); lets tests assert propagation.
         self.containers: Dict[str, Dict] = {}
+        self._serverless_enabled_override = serverless_enabled
+        self._serverless_endpoints: Dict[str, Dict[str, Any]] = {}
+        self._serverless_jobs: Dict[str, Dict[str, Any]] = {}
+        self._serverless_logs: Dict[str, List[str]] = {}
         self._state_lock = threading.Lock()
         if state_file is not None:
             self._state_file: Optional[str] = state_file
@@ -65,6 +92,64 @@ class MockGpuProvider(BaseGpuProvider):
             self._state_file = None if in_test else os.path.join(tempfile.gettempdir(), "inferxe_mock_gpu_instances.json")
         self._load_state()
 
+    def is_serverless_enabled(self) -> bool:
+        """Mock serverless requires explicit dev opt-in and is unconditionally blocked in production."""
+        from .registry import _is_production_env
+
+        if _is_production_env():
+            return False
+        if self._serverless_enabled_override is not None:
+            return bool(self._serverless_enabled_override)
+        return is_mock_serverless_enabled()
+
+    @property
+    def supports_serverless_profiles(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_endpoints(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_create_endpoint(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_update_endpoint(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_delete_endpoint(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_pause_resume_endpoint(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_test_endpoint(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_submit_job(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_job_status(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_cancel_job(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_logs(self) -> bool:
+        return self.is_serverless_enabled()
+
+    @property
+    def supports_serverless_usage(self) -> bool:
+        return self.is_serverless_enabled()
+
     def _load_state(self) -> None:
         if not self._state_file or not os.path.exists(self._state_file):
             return
@@ -76,6 +161,15 @@ class MockGpuProvider(BaseGpuProvider):
                 self._instances[pid] = InstanceHandle.model_validate(h_data)
             self._deployment_index.update({str(k): str(v) for k, v in (raw.get("deployment_index") or {}).items()})
             self._start_times.update({str(k): float(v) for k, v in (raw.get("start_times") or {}).items()})
+            for eid, ep_data in (raw.get("serverless_endpoints") or {}).items():
+                if isinstance(ep_data, dict):
+                    self._serverless_endpoints[str(eid)] = dict(ep_data)
+            for jid, j_data in (raw.get("serverless_jobs") or {}).items():
+                if isinstance(j_data, dict):
+                    self._serverless_jobs[str(jid)] = dict(j_data)
+            for jid, lines in (raw.get("serverless_logs") or {}).items():
+                if isinstance(lines, list):
+                    self._serverless_logs[str(jid)] = [str(line) for line in lines]
         except Exception:
             pass
 
@@ -87,6 +181,9 @@ class MockGpuProvider(BaseGpuProvider):
                 existing_instances: Dict[str, Any] = {}
                 existing_index: Dict[str, str] = {}
                 existing_starts: Dict[str, float] = {}
+                existing_sl_eps: Dict[str, Any] = {}
+                existing_sl_jobs: Dict[str, Any] = {}
+                existing_sl_logs: Dict[str, Any] = {}
                 if os.path.exists(self._state_file):
                     try:
                         with open(self._state_file, "r", encoding="utf-8") as fh:
@@ -94,15 +191,24 @@ class MockGpuProvider(BaseGpuProvider):
                         existing_instances = dict(raw.get("instances") or {})
                         existing_index = dict(raw.get("deployment_index") or {})
                         existing_starts = dict(raw.get("start_times") or {})
+                        existing_sl_eps = dict(raw.get("serverless_endpoints") or {})
+                        existing_sl_jobs = dict(raw.get("serverless_jobs") or {})
+                        existing_sl_logs = dict(raw.get("serverless_logs") or {})
                     except Exception:
                         pass
                 existing_instances.update({pid: h.model_dump(mode="json") for pid, h in self._instances.items()})
                 existing_index.update(dict(self._deployment_index))
                 existing_starts.update(dict(self._start_times))
+                existing_sl_eps.update(dict(self._serverless_endpoints))
+                existing_sl_jobs.update(dict(self._serverless_jobs))
+                existing_sl_logs.update(dict(self._serverless_logs))
                 payload = {
                     "instances": existing_instances,
                     "deployment_index": existing_index,
                     "start_times": existing_starts,
+                    "serverless_endpoints": existing_sl_eps,
+                    "serverless_jobs": existing_sl_jobs,
+                    "serverless_logs": existing_sl_logs,
                 }
                 tmp_path = f"{self._state_file}.tmp"
                 with open(tmp_path, "w", encoding="utf-8") as fh:
@@ -383,3 +489,494 @@ class MockGpuProvider(BaseGpuProvider):
         self._instances[provider_instance_id] = handle.model_copy(update={"status": InstanceStatusEnum.TERMINATED})
         self._persist_state()
         return True
+
+    # --- Opt-in Development Mock Serverless Support (OFF by default, blocked in production) ---
+
+    _MOCK_SERVERLESS_PROFILE_CATALOG = (
+        ("mock-l4::in-south-1", "NVIDIA L4 Tensor Core", "Ada Lovelace", 24, "FP8 485 TFLOPS / 300 GB/s", "in-south-1", 0.015),
+        ("mock-a10g::us-east-1", "NVIDIA A10G", "Ampere", 24, "FP16 125 TFLOPS / 600 GB/s", "us-east-1", 0.022),
+        ("mock-l40s::in-south-1", "NVIDIA L40S", "Ada Lovelace", 48, "FP8 1466 TFLOPS / 864 GB/s", "in-south-1", 0.040),
+        ("mock-h100-sxm::us-east-1", "NVIDIA H100 SXM", "Hopper", 80, "FP8 3958 TFLOPS / 3.35 TB/s", "us-east-1", 0.095),
+        ("mock-l40s::eu-west-1", "NVIDIA L40S", "Ada Lovelace", 48, "FP8 1466 TFLOPS / 864 GB/s", "eu-west-1", 0.042),
+    )
+
+    def _require_mock_serverless(self, operation: str, capability: ProviderCapability) -> None:
+        if not self.is_serverless_enabled():
+            raise ProviderUnsupportedOperationError(
+                operation=operation,
+                provider_id=self.provider_id,
+                message="Mock serverless provider is disabled or blocked in this environment.",
+                capability=capability.value,
+            )
+
+    def _mock_profile_rate(self, profile_id: str) -> tuple[str, float]:
+        for pid, model, _arch, _vram, _specs, _region, rate_inr in self._MOCK_SERVERLESS_PROFILE_CATALOG:
+            if pid == profile_id:
+                return model, rate_inr
+        return "Simulated GPU", 0.02
+
+    def _require_mock_endpoint(self, provider_endpoint_id: str) -> Dict[str, Any]:
+        if provider_endpoint_id not in self._serverless_endpoints:
+            self._load_state()
+        ep = self._serverless_endpoints.get(provider_endpoint_id)
+        if ep is None or ep.get("status") == "DELETED":
+            raise ProviderInstanceNotFoundError(
+                f"Mock serverless endpoint '{provider_endpoint_id}' not found",
+                provider_id=self.provider_id,
+            )
+        return ep
+
+    async def list_serverless_profiles(self) -> List["ServerlessProfile"]:
+        self._require_mock_serverless("list_serverless_profiles", ProviderCapability.SERVERLESS_PROFILES)
+        from .serverless import ServerlessProfile
+
+        caps = self.capabilities()
+        profiles: List[ServerlessProfile] = []
+        for profile_id, gpu_model, arch, vram_gb, compute_specs, region, pps in self._MOCK_SERVERLESS_PROFILE_CATALOG:
+            profiles.append(
+                ServerlessProfile(
+                    profile_id=profile_id,
+                    gpu_model=gpu_model,
+                    manufacturer="NVIDIA",
+                    architecture=arch,
+                    compute_specs=compute_specs,
+                    vram_gb=vram_gb,
+                    provider_id=self.provider_id,
+                    provider_name=self.display_name,
+                    region=region,
+                    currency="INR",
+                    price_per_second=pps,
+                    price_per_hour_equiv=round(pps * 3600.0, 2),
+                    available=True,
+                    availability_note="Simulated mock profile (dev/test only — source: mock)",
+                    capabilities=caps,
+                )
+            )
+        return profiles
+
+    async def create_serverless_endpoint_remote(
+        self,
+        request: "ServerlessEndpointCreateRequest",
+        *,
+        external_name: str,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        self._require_mock_serverless("create_serverless_endpoint", ProviderCapability.SERVERLESS_CREATE_ENDPOINT)
+        if request.autoscaling.metric not in self.serverless_scaling_metrics:
+            raise ProviderError(
+                f"Unsupported autoscaling metric '{request.autoscaling.metric}' for mock provider.",
+                provider_id=self.provider_id,
+                status_code=400,
+            )
+        self._load_state()
+        if idempotency_key:
+            for existing in self._serverless_endpoints.values():
+                if existing.get("idempotency_key") == idempotency_key and existing.get("status") != "DELETED":
+                    return dict(existing)
+
+        ep_id = f"mock-ep-{uuid.uuid4().hex[:10]}"
+        running = min(request.max_workers, max(0, request.min_workers))
+        status = "READY" if request.max_workers > 0 else "PAUSED"
+        record: Dict[str, Any] = {
+            "id": ep_id,
+            "name": external_name,
+            "profile_id": request.gpu_profile_id,
+            "region": request.region,
+            "container_image": request.container_image,
+            "workload_config": request.workload_config,
+            "env_vars": dict(request.env_vars),
+            "workers": {"min": request.min_workers, "max": request.max_workers},
+            "autoscaling": request.autoscaling.model_dump(),
+            "execution_timeout_seconds": request.execution_timeout_seconds,
+            "status": status,
+            "endpoint_url": f"https://mock.serverless.inferxe.local/v1/{ep_id}/run",
+            "idempotency_key": idempotency_key,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "source": "mock",
+            "_health": {
+                "workers": {"running": running, "ready": running, "idle": running},
+                "jobs": {"completed": 0, "failed": 0, "inProgress": 0, "inQueue": 0},
+            },
+        }
+        self._serverless_endpoints[ep_id] = record
+        self._persist_state()
+        return dict(record)
+
+    async def list_serverless_endpoints_remote(self) -> List[Dict[str, Any]]:
+        self._require_mock_serverless("list_serverless_endpoints", ProviderCapability.SERVERLESS_ENDPOINTS)
+        self._load_state()
+        return [dict(ep) for ep in self._serverless_endpoints.values() if ep.get("status") != "DELETED"]
+
+    async def get_serverless_endpoint_remote(
+        self,
+        provider_endpoint_id: str,
+        *,
+        include_health: bool = True,
+    ) -> Dict[str, Any]:
+        self._require_mock_serverless("get_serverless_endpoint", ProviderCapability.SERVERLESS_ENDPOINTS)
+        ep = self._require_mock_endpoint(provider_endpoint_id)
+        payload = dict(ep)
+        if not include_health:
+            payload.pop("_health", None)
+        return payload
+
+    async def update_serverless_endpoint_remote(
+        self,
+        provider_endpoint_id: str,
+        request: "ServerlessEndpointUpdateRequest",
+    ) -> Dict[str, Any]:
+        self._require_mock_serverless("update_serverless_endpoint", ProviderCapability.SERVERLESS_UPDATE_ENDPOINT)
+        ep = self._require_mock_endpoint(provider_endpoint_id)
+        if request.autoscaling is not None and request.autoscaling.metric not in self.serverless_scaling_metrics:
+            raise ProviderError(
+                f"Unsupported autoscaling metric '{request.autoscaling.metric}' for mock provider.",
+                provider_id=self.provider_id,
+                status_code=400,
+            )
+        if request.container_image is not None:
+            ep["container_image"] = request.container_image
+        if request.workload_config is not None:
+            ep["workload_config"] = request.workload_config
+        if request.env_vars is not None:
+            merged_env = dict(ep.get("env_vars") or {})
+            for k, v in request.env_vars.items():
+                merged_env[k] = v
+            ep["env_vars"] = merged_env
+        workers = dict(ep.get("workers") or {"min": 0, "max": 1})
+        if request.min_workers is not None:
+            workers["min"] = request.min_workers
+        if request.max_workers is not None:
+            workers["max"] = request.max_workers
+        ep["workers"] = workers
+        if request.autoscaling is not None:
+            ep["autoscaling"] = request.autoscaling.model_dump()
+        if request.execution_timeout_seconds is not None:
+            ep["execution_timeout_seconds"] = request.execution_timeout_seconds
+        if ep.get("status") != "PAUSED":
+            ep["status"] = "PAUSED" if workers["max"] == 0 else "READY"
+        self._serverless_endpoints[provider_endpoint_id] = ep
+        self._persist_state()
+        return dict(ep)
+
+    async def set_serverless_worker_bounds_remote(
+        self,
+        provider_endpoint_id: str,
+        *,
+        min_workers: int,
+        max_workers: int,
+    ) -> Dict[str, Any]:
+        self._require_mock_serverless(
+            "set_serverless_worker_bounds",
+            ProviderCapability.SERVERLESS_PAUSE_RESUME_ENDPOINT,
+        )
+        ep = self._require_mock_endpoint(provider_endpoint_id)
+        ep["workers"] = {"min": min_workers, "max": max_workers}
+        ep["status"] = "PAUSED" if max_workers == 0 else "READY"
+        health = dict(ep.get("_health") or {})
+        active = min(max_workers, max(0, min_workers))
+        health["workers"] = {"running": active, "ready": active, "idle": active}
+        ep["_health"] = health
+        self._serverless_endpoints[provider_endpoint_id] = ep
+        self._persist_state()
+        return dict(ep)
+
+    async def test_serverless_endpoint_remote(self, provider_endpoint_id: str) -> Dict[str, Any]:
+        self._require_mock_serverless("test_serverless_endpoint", ProviderCapability.SERVERLESS_TEST_ENDPOINT)
+        ep = self._require_mock_endpoint(provider_endpoint_id)
+        health = dict(ep.get("_health") or {"workers": {"running": 1, "ready": 1, "idle": 0}, "jobs": {"completed": 0, "failed": 0, "inProgress": 0, "inQueue": 0}})
+        return {
+            "status": ep.get("status", "READY"),
+            "source": "mock",
+            "workers": dict(health.get("workers") or {}),
+            "jobs": dict(health.get("jobs") or {}),
+        }
+
+    async def delete_serverless_endpoint_remote(self, provider_endpoint_id: str) -> bool:
+        self._require_mock_serverless("delete_serverless_endpoint", ProviderCapability.SERVERLESS_DELETE_ENDPOINT)
+        ep = self._require_mock_endpoint(provider_endpoint_id)
+        ep["status"] = "DELETED"
+        ep["_health"] = {"workers": {"running": 0, "ready": 0, "idle": 0}, "jobs": dict((ep.get("_health") or {}).get("jobs") or {})}
+        self._serverless_endpoints[provider_endpoint_id] = ep
+        self._persist_state()
+        return True
+
+    def _adjust_ep_job_counters(self, provider_endpoint_id: str, old_status: Optional[str], new_status: str) -> None:
+        ep = self._serverless_endpoints.get(provider_endpoint_id)
+        if not ep:
+            return
+        health = dict(ep.get("_health") or {})
+        jobs = dict(health.get("jobs") or {"completed": 0, "failed": 0, "inProgress": 0, "inQueue": 0})
+        if old_status == "IN_QUEUE":
+            jobs["inQueue"] = max(0, int(jobs.get("inQueue", 0)) - 1)
+        elif old_status == "IN_PROGRESS":
+            jobs["inProgress"] = max(0, int(jobs.get("inProgress", 0)) - 1)
+
+        if new_status == "IN_QUEUE":
+            jobs["inQueue"] = int(jobs.get("inQueue", 0)) + 1
+        elif new_status == "IN_PROGRESS":
+            jobs["inProgress"] = int(jobs.get("inProgress", 0)) + 1
+        elif new_status == "COMPLETED":
+            jobs["completed"] = int(jobs.get("completed", 0)) + 1
+        elif new_status in ("FAILED", "TIMED_OUT", "CANCELLED"):
+            jobs["failed"] = int(jobs.get("failed", 0)) + 1
+
+        health["jobs"] = jobs
+        if new_status == "IN_PROGRESS":
+            health["workers"] = {"running": 1, "ready": 1, "idle": 0}
+        elif new_status in ("COMPLETED", "FAILED", "TIMED_OUT", "CANCELLED"):
+            min_w = int((ep.get("workers") or {}).get("min", 0))
+            health["workers"] = {"running": 0, "ready": min_w, "idle": min_w}
+        ep["_health"] = health
+
+    @staticmethod
+    def _extract_simulate_mode(payload: Dict[str, Any]) -> str:
+        raw = payload.get("simulate") or payload.get("mock_outcome")
+        if not raw and isinstance(payload.get("input"), dict):
+            raw = payload["input"].get("simulate") or payload["input"].get("mock_outcome")
+        return str(raw or "").strip().lower()
+
+    def _finalize_mock_job(self, job: Dict[str, Any], outcome: str) -> None:
+        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
+        logs = self._serverless_logs.setdefault(job["id"], [])
+        old_status = job.get("status")
+        if outcome in ("fail", "failed", "error", "async_fail"):
+            job["status"] = "FAILED"
+            job["executionTime"] = 980
+            job["output"] = None
+            job["error"] = "Simulated worker inference failure (source: mock)."
+            logs.append(f"[{now_str}] [mock] [ERROR] Worker raised simulated inference failure.")
+        elif outcome in ("timeout", "timed_out", "async_timeout"):
+            job["status"] = "TIMED_OUT"
+            job["executionTime"] = 30000
+            job["output"] = None
+            job["error"] = "Simulated execution timeout exceeded (source: mock)."
+            logs.append(f"[{now_str}] [mock] [WARN] Worker exceeded execution timeout limit.")
+        else:
+            job["status"] = "COMPLETED"
+            job["executionTime"] = 1240
+            job["error"] = None
+            job["output"] = {
+                "source": "mock",
+                "endpoint_id": job["endpoint_id"],
+                "message": "Simulated serverless inference completed (source: mock).",
+                "echo": job.get("payload"),
+            }
+            logs.append(f"[{now_str}] [mock] [INFO] Job finished cleanly in 1.24s.")
+        self._adjust_ep_job_counters(job["endpoint_id"], old_status, job["status"])
+
+    async def submit_serverless_job_remote(
+        self,
+        provider_endpoint_id: str,
+        payload: Dict[str, Any],
+        *,
+        sync: bool = False,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        self._require_mock_serverless("submit_serverless_job", ProviderCapability.SERVERLESS_SUBMIT_JOB)
+        ep = self._require_mock_endpoint(provider_endpoint_id)
+        if ep.get("status") == "PAUSED":
+            raise ProviderError("Cannot submit job to a paused mock endpoint.", provider_id=self.provider_id, status_code=400)
+
+        if idempotency_key:
+            for existing in self._serverless_jobs.values():
+                if existing.get("idempotency_key") == idempotency_key:
+                    return dict(existing)
+
+        job_id = f"mock-job-{uuid.uuid4().hex[:12]}"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
+        simulate = self._extract_simulate_mode(payload if isinstance(payload, dict) else {})
+        job: Dict[str, Any] = {
+            "id": job_id,
+            "endpoint_id": provider_endpoint_id,
+            "payload": payload,
+            "simulate": simulate,
+            "poll_count": 0,
+            "status": "IN_QUEUE",
+            "executionTime": None,
+            "output": None,
+            "error": None,
+            "idempotency_key": idempotency_key,
+            "submitted_at": now_iso,
+            "source": "mock",
+        }
+        self._serverless_logs[job_id] = [
+            f"[{now_str}] [mock] [INFO] Job {job_id} accepted for endpoint {provider_endpoint_id} (source: mock)."
+        ]
+        self._adjust_ep_job_counters(provider_endpoint_id, None, "IN_QUEUE")
+
+        if simulate in ("fail", "failed", "error"):
+            self._finalize_mock_job(job, "failed")
+        elif simulate in ("timeout", "timed_out"):
+            self._finalize_mock_job(job, "timeout")
+        elif sync or simulate in ("success", "complete", "completed"):
+            self._finalize_mock_job(job, "completed")
+        # Otherwise remains IN_QUEUE and progresses IN_QUEUE -> IN_PROGRESS -> terminal on polls (unless simulate == 'stay_queued').
+
+        self._serverless_jobs[job_id] = job
+        self._persist_state()
+        return dict(job)
+
+    async def get_serverless_job_status_remote(
+        self,
+        provider_endpoint_id: str,
+        provider_job_id: str,
+    ) -> Dict[str, Any]:
+        self._require_mock_serverless("get_serverless_job_status", ProviderCapability.SERVERLESS_JOB_STATUS)
+        self._require_mock_endpoint(provider_endpoint_id)
+        if provider_job_id not in self._serverless_jobs:
+            self._load_state()
+        job = self._serverless_jobs.get(provider_job_id)
+        if job is None:
+            raise ProviderInstanceNotFoundError(
+                f"Mock serverless job '{provider_job_id}' not found",
+                provider_id=self.provider_id,
+            )
+
+        status = job.get("status")
+        simulate = str(job.get("simulate") or "")
+        if status not in ("COMPLETED", "FAILED", "TIMED_OUT", "CANCELLED") and simulate not in ("queued", "hold", "stay_queued"):
+            job["poll_count"] = int(job.get("poll_count") or 0) + 1
+            now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
+            logs = self._serverless_logs.setdefault(provider_job_id, [])
+            if status == "IN_QUEUE":
+                job["status"] = "IN_PROGRESS"
+                self._adjust_ep_job_counters(provider_endpoint_id, "IN_QUEUE", "IN_PROGRESS")
+                logs.append(f"[{now_str}] [mock] [INFO] Worker started executing simulated job.")
+            elif status == "IN_PROGRESS":
+                self._finalize_mock_job(job, simulate or "completed")
+            self._serverless_jobs[provider_job_id] = job
+            self._persist_state()
+        return dict(job)
+
+    async def cancel_serverless_job_remote(
+        self,
+        provider_endpoint_id: str,
+        provider_job_id: str,
+    ) -> Dict[str, Any]:
+        self._require_mock_serverless("cancel_serverless_job", ProviderCapability.SERVERLESS_CANCEL_JOB)
+        self._require_mock_endpoint(provider_endpoint_id)
+        if provider_job_id not in self._serverless_jobs:
+            self._load_state()
+        job = self._serverless_jobs.get(provider_job_id)
+        if job is None:
+            raise ProviderInstanceNotFoundError(
+                f"Mock serverless job '{provider_job_id}' not found",
+                provider_id=self.provider_id,
+            )
+        old_status = job.get("status")
+        if old_status not in ("COMPLETED", "FAILED", "TIMED_OUT", "CANCELLED"):
+            job["status"] = "CANCELLED"
+            self._adjust_ep_job_counters(provider_endpoint_id, old_status, "CANCELLED")
+            now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
+            self._serverless_logs.setdefault(provider_job_id, []).append(
+                f"[{now_str}] [mock] [WARN] Job cancelled by customer."
+            )
+            self._serverless_jobs[provider_job_id] = job
+            self._persist_state()
+        return dict(job)
+
+    async def get_serverless_job_logs(self, *, user_id: str, job_id: str) -> List[str]:
+        self._require_mock_serverless("get_serverless_job_logs", ProviderCapability.SERVERLESS_LOGS)
+        if job_id not in self._serverless_logs:
+            self._load_state()
+        return list(self._serverless_logs.get(job_id) or [])
+
+    async def get_serverless_billing_remote(
+        self,
+        *,
+        owned_endpoints: Mapping[str, Tuple[str, str]],
+        last_n: int = 30,
+    ) -> Dict[str, Any]:
+        self._require_mock_serverless("get_serverless_billing", ProviderCapability.SERVERLESS_USAGE)
+        self._load_state()
+        endpoint_usage: List[Dict[str, Any]] = []
+        billing_history: List[Dict[str, Any]] = []
+        total_gpu_seconds = 0.0
+        total_exec_seconds = 0.0
+        today = datetime.now(timezone.utc)
+
+        for provider_ep_id, (local_ep_id, ep_name) in owned_endpoints.items():
+            ep = self._serverless_endpoints.get(provider_ep_id) or {}
+            profile_id = str(ep.get("profile_id") or "")
+            gpu_model, rate_inr = self._mock_profile_rate(profile_id)
+
+            matching_jobs = [
+                j for j in self._serverless_jobs.values()
+                if j.get("endpoint_id") == provider_ep_id
+            ]
+            ep_exec_sec = sum(
+                float(j.get("executionTime") or 0.0) / 1000.0
+                for j in matching_jobs
+                if j.get("executionTime") is not None
+            )
+            ep_reqs = len(matching_jobs)
+            # When an owned mock endpoint has no jobs yet, provide tiny deterministic dev sample telemetry clearly marked mock.
+            is_sample_baseline = False
+            if ep_reqs == 0 and ep.get("status") != "DELETED":
+                is_sample_baseline = True
+                ep_exec_sec = 42.5
+                ep_reqs = 3
+
+            ep_gpu_sec = round(ep_exec_sec * 1.15, 3)
+            ep_worker_hours = round(ep_gpu_sec / 3600.0, 4)
+            ep_cost = round(ep_gpu_sec * rate_inr, 2)
+
+            total_gpu_seconds += ep_gpu_sec
+            total_exec_seconds += ep_exec_sec
+
+            endpoint_usage.append(
+                {
+                    "record_id": f"mock-usage-{local_ep_id}",
+                    "endpoint_id": local_ep_id,
+                    "endpoint_name": ep_name,
+                    "gpu_profile_id": profile_id or None,
+                    "gpu_model": gpu_model,
+                    "provider_id": self.provider_id,
+                    "provider_name": self.display_name,
+                    "usage_period": today.strftime("%Y-%m-%d"),
+                    "recorded_at": today.isoformat(),
+                    "gpu_consumption_seconds": ep_gpu_sec,
+                    "execution_duration_seconds": round(ep_exec_sec, 3),
+                    "worker_hours": ep_worker_hours,
+                    "requests": ep_reqs,
+                    "cost": ep_cost,
+                    "currency": "INR",
+                    "source": "mock",
+                }
+            )
+
+            split_factors = (0.4, 0.6)
+            for idx, factor in enumerate(split_factors):
+                day_dt = today - timedelta(days=(1 - idx))
+                day_amount = round(ep_cost * factor, 2)
+                billing_history.append(
+                    {
+                        "id": f"mock-bill-{local_ep_id}-{idx}",
+                        "period_label": day_dt.strftime("%Y-%m-%d"),
+                        "endpoint_name": ep_name,
+                        "description": (
+                            f"[MOCK Dev Preview] Simulated serverless compute ({gpu_model})"
+                            + (" — baseline preview" if is_sample_baseline else "")
+                        ),
+                        "amount": day_amount,
+                        "currency": "INR",
+                        "recorded_at": day_dt.isoformat(),
+                        "source": "mock",
+                    }
+                )
+
+        if len(billing_history) > max(1, int(last_n)):
+            billing_history = billing_history[-int(last_n):]
+
+        return {
+            "source": "mock",
+            "gpu_consumption_seconds": round(total_gpu_seconds, 3),
+            "execution_duration_seconds": round(total_exec_seconds, 3),
+            "worker_hours": round(total_gpu_seconds / 3600.0, 4),
+            "storage_charge": 0.0 if endpoint_usage else None,
+            "network_charge": 0.0 if endpoint_usage else None,
+            "currency": "INR" if endpoint_usage else None,
+            "endpoint_usage": endpoint_usage,
+            "billing_history": billing_history,
+        }

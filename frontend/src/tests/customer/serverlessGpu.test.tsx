@@ -2096,4 +2096,203 @@ describe('Serverless GPU Workspace & Hub Removal', () => {
       expect(dialog?.textContent).toContain('Create Serverless Endpoint')
     }
   })
+
+  it('uses provider-neutral cURL preview, filters provider scaling metrics, and preserves blank masked secrets on edit', async () => {
+    const patchBodies: Array<Record<string, unknown>> = []
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = String(input)
+      const path = url.split('?')[0]
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (path === '/api/customer/workspace') return jsonResponse(200, workspaceEnvelope(emptyWorkspace()))
+      if (path === '/api/notifications/unread-count') return jsonResponse(200, { unread_count: 0 })
+      if (path === '/api/v1/health') return jsonResponse(200, { status: 'ok', nvidia_provider: 'configured' })
+      if (path === '/api/v1/serverless/capabilities') {
+        return jsonResponse(200, {
+          success: true,
+          backend_integrated: true,
+          supported_providers: [
+            {
+              provider_id: 'mock',
+              display_name: 'Inferxe Mock Provider',
+              status: 'enabled',
+              enabled: true,
+              configured: true,
+              is_mock: true,
+              supports_serverless: true,
+              supported_operations: [
+                'serverless_profiles',
+                'serverless_endpoints',
+                'serverless_create_endpoint',
+                'serverless_update_endpoint',
+                'serverless_delete_endpoint',
+              ],
+              supported_scaling_metrics: ['queue-depth', 'concurrency'],
+              regions: ['in-south-1'],
+            },
+          ],
+          providers: [
+            {
+              provider_id: 'mock',
+              display_name: 'Inferxe Mock Provider',
+              status: 'enabled',
+              enabled: true,
+              configured: true,
+              is_mock: true,
+              supports_serverless: true,
+              supported_operations: [
+                'serverless_profiles',
+                'serverless_endpoints',
+                'serverless_create_endpoint',
+                'serverless_update_endpoint',
+                'serverless_delete_endpoint',
+              ],
+              supported_scaling_metrics: ['queue-depth', 'concurrency'],
+              regions: ['in-south-1'],
+            },
+          ],
+          profiles: [
+            {
+              profile_id: 'mock-l4::in-south-1',
+              gpu_model: 'NVIDIA L4 Tensor Core',
+              vram_gb: 24,
+              provider_id: 'mock',
+              provider_name: 'Inferxe Mock Provider',
+              region: 'in-south-1',
+              currency: 'INR',
+              price_per_second: 0.015,
+              price_per_hour_equiv: 54.0,
+              available: true,
+              capabilities: ['serverless_profiles', 'serverless_endpoints'],
+            },
+          ],
+        })
+      }
+      if (path === '/api/v1/serverless/endpoints' && method === 'GET') {
+        return jsonResponse(200, {
+          success: true,
+          backend_integrated: true,
+          supported_providers: ['mock'],
+          endpoints: [
+            {
+              id: 'ep-mock-1',
+              provider_endpoint_id: 'mock-ep-1234',
+              name: 'mock-ep',
+              provider_id: 'mock',
+              provider_name: 'Inferxe Mock Provider',
+              region: 'in-south-1',
+              gpu_profile_id: 'mock-l4::in-south-1',
+              gpu_model: 'NVIDIA L4 Tensor Core',
+              endpoint_url: 'https://mock.serverless.inferxe.local/v1/mock-ep-1234/run',
+              status: 'active',
+              active_workers: 1,
+              min_workers: 0,
+              max_workers: 2,
+              request_count: 3,
+              created_at: '2026-12-17T00:00:00Z',
+              container_image: 'ghcr.io/inferxe/worker:v1',
+              workload_config: null,
+              env_var_keys: ['HF_TOKEN', 'MODEL_KEY'],
+              autoscaling: { metric: 'queue-depth', target: 4, idle_timeout_seconds: 60 },
+              execution_timeout_seconds: 300,
+              supported_actions: ['update', 'delete'],
+              recent_events: [],
+            },
+          ],
+        })
+      }
+      if (path === '/api/v1/serverless/endpoints/ep-mock-1' && method === 'GET') {
+        return jsonResponse(200, {
+          success: true,
+          endpoint: {
+            id: 'ep-mock-1',
+            provider_endpoint_id: 'mock-ep-1234',
+            name: 'mock-ep',
+            provider_id: 'mock',
+            provider_name: 'Inferxe Mock Provider',
+            region: 'in-south-1',
+            gpu_profile_id: 'mock-l4::in-south-1',
+            gpu_model: 'NVIDIA L4 Tensor Core',
+            endpoint_url: 'https://mock.serverless.inferxe.local/v1/mock-ep-1234/run',
+            status: 'active',
+            active_workers: 1,
+            min_workers: 0,
+            max_workers: 2,
+            request_count: 3,
+            created_at: '2026-12-17T00:00:00Z',
+            container_image: 'ghcr.io/inferxe/worker:v1',
+            workload_config: null,
+            env_var_keys: ['HF_TOKEN', 'MODEL_KEY'],
+            autoscaling: { metric: 'queue-depth', target: 4, idle_timeout_seconds: 60 },
+            execution_timeout_seconds: 300,
+            supported_actions: ['update', 'delete'],
+            recent_events: [],
+          },
+        })
+      }
+      if (path === '/api/v1/serverless/endpoints/ep-mock-1' && method === 'PATCH') {
+        patchBodies.push(JSON.parse(String(init?.body ?? '{}')))
+        return jsonResponse(200, {
+          success: true,
+          endpoint: {
+            id: 'ep-mock-1',
+            provider_endpoint_id: 'mock-ep-1234',
+            name: 'mock-ep',
+            provider_id: 'mock',
+            provider_name: 'Inferxe Mock Provider',
+            region: 'in-south-1',
+            gpu_profile_id: 'mock-l4::in-south-1',
+            gpu_model: 'NVIDIA L4 Tensor Core',
+            endpoint_url: 'https://mock.serverless.inferxe.local/v1/mock-ep-1234/run',
+            status: 'active',
+            active_workers: 1,
+            min_workers: 0,
+            max_workers: 2,
+            request_count: 3,
+            created_at: '2026-12-17T00:00:00Z',
+            container_image: 'ghcr.io/inferxe/worker:v1',
+            workload_config: null,
+            env_var_keys: ['HF_TOKEN', 'MODEL_KEY'],
+            autoscaling: { metric: 'queue-depth', target: 4, idle_timeout_seconds: 60 },
+            execution_timeout_seconds: 300,
+            supported_actions: ['update', 'delete'],
+            recent_events: [],
+          },
+        })
+      }
+      if (path === '/api/v1/serverless/jobs') return jsonResponse(200, { success: true, backend_integrated: true, jobs: [] })
+      if (path === '/api/v1/serverless/usage') return jsonResponse(200, { success: true, backend_integrated: true, usage: null, endpoint_usage: [], billing_history: [] })
+      return jsonResponse(404, {})
+    })
+
+    await renderServerlessTab('endpoints')
+
+    // 1. Endpoint Details uses provider-neutral <API_KEY> cURL preview for any endpoint URL
+    await clickEl(host.querySelector('button[aria-label="View details for mock-ep"]'))
+    const detailsDialog = host.querySelector('[role="dialog"]')!
+    expect(detailsDialog.textContent).toContain('Authorization: Bearer <API_KEY>')
+    expect(detailsDialog.textContent).not.toContain('RUNPOD_API_KEY')
+
+    // 2. Edit dialog filters scaling metrics per provider & preserves unchanged masked env vars when changing another
+    const editBtn = [...detailsDialog.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Edit Config'),
+    )!
+    await clickEl(editBtn)
+    const editDialog = host.querySelector('[role="dialog"]')!
+    const metricSelect = [...editDialog.querySelectorAll<HTMLSelectElement>('select')].find((s) =>
+      [...s.options].some((o) => o.value === 'queue-depth'),
+    )!
+    const metricValues = [...metricSelect.options].map((o) => o.value)
+    expect(metricValues).toEqual(['queue-depth', 'concurrency'])
+
+    // Change only MODEL_KEY (2nd env var), leave HF_TOKEN (1st) blank
+    const secondValInput = editDialog.querySelector<HTMLInputElement>('input[aria-label="Environment variable 2 value"]')!
+    await setControlValue(secondValInput, 'rotated-model-secret')
+
+    const saveBtn = [...editDialog.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Save Configuration'),
+    )!
+    await clickEl(saveBtn)
+    expect(patchBodies.length).toBe(1)
+    expect(patchBodies[0].env_vars).toEqual({ MODEL_KEY: 'rotated-model-secret' })
+  })
 })
