@@ -112,7 +112,7 @@ async function renderApp(path: string) {
     })
     if (
       i >= 6 &&
-      (host.querySelector('.cx-account__trigger') || (host.textContent ?? '').includes('Sign in to Inferxe'))
+      (host.querySelector('.cx-account__trigger') || (document.body.textContent ?? '').includes('Sign in to Inferxe'))
     ) {
       break
     }
@@ -168,7 +168,7 @@ describe('admin sign-out', () => {
     expect(isSessionVerifiedRecently(token)).toBe(false)
     expect(replaceSpy).toHaveBeenCalledTimes(1)
     expect(replaceSpy).toHaveBeenCalledWith('/')
-    expect(host.textContent ?? '').not.toContain('Sign in to Inferxe')
+    expect(document.body.textContent ?? '').not.toContain('Sign in to Inferxe')
   })
 
   it('redirects superadmin sign-out to the main website landing page (/)', async () => {
@@ -213,7 +213,7 @@ describe('admin sign-out', () => {
 
     for (const path of ['/dashboard', '/dashboard/users', '/dashboard/super-admin']) {
       await renderApp(path)
-      expect(host.textContent ?? '', path).toContain('Sign in to Inferxe')
+      expect(document.body.textContent ?? '', path).toContain('Sign in to Inferxe')
       expect(host.querySelector('.cx-account__trigger'), path).toBeNull()
       act(() => root!.unmount())
       root = null
@@ -270,7 +270,7 @@ describe('admin sign-out', () => {
       window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
       await new Promise((r) => setTimeout(r, 50))
     })
-    expect(host.textContent ?? '').toContain('Sign in to Inferxe')
+    expect(document.body.textContent ?? '').toContain('Sign in to Inferxe')
     expect(host.querySelector('.cx-account__trigger')).toBeNull()
   })
 })

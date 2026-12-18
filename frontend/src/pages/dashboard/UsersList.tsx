@@ -2,15 +2,17 @@ import { useState, useEffect } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react'
 import { DashboardLayout } from '../../components/dashboard/DashboardLayout'
+import { EditLimitsModal } from '../../components/dashboard/EditLimitsModal'
 import { Tilt } from '../../components/ui/Tilt'
 import { Counter } from '../../components/ui/Counter'
-import { loadUsers, deleteUser, ROLE_DEFINITIONS } from '../../lib/userStore'
+import { loadUsers, setUserStatus, NO_RATE_LIMIT, ROLE_DEFINITIONS } from '../../lib/userStore'
 import type { UserRecord, UserRecordStatus } from '../../types/dashboard'
 import { usePageMeta } from '../../lib/hooks'
 
@@ -29,6 +31,7 @@ export default function UsersList() {
   }, [searchParams])
   const [roleFilter, setRoleFilter] = useState<string>('all')
   const [selectedUser, setSelectedUser] = useState<UserRecord | null>(null)
+  const [editingUser, setEditingUser] = useState<UserRecord | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const statusLabels: Record<UserRecordStatus, string> = {
     active: 'Active',
@@ -51,19 +54,32 @@ export default function UsersList() {
     }
   }, [])
 
-  const handleDelete = async (id: string, name: string) => {
-    if (window.confirm(`Are you sure you want to revoke marketplace access for ${name}?`)) {
+  const handleStatusChange = async (id: string, name: string, status: 'active' | 'inactive') => {
+    const question = status === 'active'
+      ? `Restore marketplace access for ${name}?`
+      : `Are you sure you want to revoke marketplace access for ${name}?`
+    if (window.confirm(question)) {
       try {
-        await deleteUser(id)
+        await setUserStatus(id, status)
         const records = await loadUsers()
         setUsers(records)
         setLoadError(null)
         if (selectedUser?.id === id) setSelectedUser(null)
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unable to revoke customer access.'
+        const message = error instanceof Error ? error.message : 'Unable to update customer access.'
         setLoadError(message)
         window.alert(message)
       }
+    }
+  }
+
+  const handleLimitsSaved = async () => {
+    setEditingUser(null)
+    try {
+      setUsers(await loadUsers())
+      setLoadError(null)
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to load users.')
     }
   }
 
@@ -338,7 +354,7 @@ export default function UsersList() {
 
                       <td>
                         <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: 'var(--ink-3)' }}>
-                          {u.rateLimit.split(' ')[0]} {u.rateLimit.split(' ')[1]}
+                          {u.rateLimit === NO_RATE_LIMIT ? 'No limit' : u.rateLimit.split(' ').slice(0, 2).join(' ')}
                         </span>
                       </td>
 
@@ -356,15 +372,41 @@ export default function UsersList() {
                           >
                             Details
                           </button>
-                          <button
-                            type="button"
-                            className="dash-icon-btn"
-                            style={{ width: '28px', height: '28px' }}
-                            title="Revoke access"
-                            onClick={() => handleDelete(u.id, u.fullName)}
-                          >
-                            <Trash2 size={13} style={{ color: 'var(--ink-4)' }} />
-                          </button>
+                          {u.role !== 'admin' && (
+                            <button
+                              type="button"
+                              className="dash-btn-ghost"
+                              style={{ padding: '5px 9px', fontSize: '0.76rem', whiteSpace: 'nowrap' }}
+                              aria-label={`Edit limits for ${u.fullName}`}
+                              onClick={() => setEditingUser(u)}
+                            >
+                              Edit limits
+                            </button>
+                          )}
+                          {/* Administrators sign in through admin_users, so this profile status does not affect them. */}
+                          {u.role === 'admin' ? null : u.status === 'inactive' || u.status === 'suspended' ? (
+                            <button
+                              type="button"
+                              className="dash-icon-btn"
+                              style={{ width: '28px', height: '28px' }}
+                              title="Reactivate access"
+                              aria-label={`Reactivate access for ${u.fullName}`}
+                              onClick={() => handleStatusChange(u.id, u.fullName, 'active')}
+                            >
+                              <RotateCcw size={13} style={{ color: 'var(--ink-4)' }} />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="dash-icon-btn"
+                              style={{ width: '28px', height: '28px' }}
+                              title="Revoke access"
+                              aria-label={`Revoke access for ${u.fullName}`}
+                              onClick={() => handleStatusChange(u.id, u.fullName, 'inactive')}
+                            >
+                              <Trash2 size={13} style={{ color: 'var(--ink-4)' }} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -441,7 +483,14 @@ export default function UsersList() {
               <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-2)', border: '1px solid var(--line)' }}>
                 <span className="readout-label">Rate Limit</span>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--ink-2)' }}>
-                  {selectedUser.rateLimit}
+                  {selectedUser.rateLimit === NO_RATE_LIMIT ? 'No limit' : selectedUser.rateLimit}
+                </div>
+              </div>
+
+              <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-2)', border: '1px solid var(--line)' }}>
+                <span className="readout-label">Monthly Spend Limit</span>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--ink-2)' }}>
+                  {selectedUser.monthlySpendLimit === null ? 'No limit' : `₹${selectedUser.monthlySpendLimit.toLocaleString('en-IN')}`}
                 </div>
               </div>
             </div>
@@ -486,6 +535,7 @@ export default function UsersList() {
           </div>
         </div>
       )}
+      {editingUser && <EditLimitsModal user={editingUser} onClose={() => setEditingUser(null)} onSaved={handleLimitsSaved} />}
     </DashboardLayout>
   )
 }

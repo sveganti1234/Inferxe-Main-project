@@ -55,8 +55,7 @@ const AdminPermissions = lazy(() => import('./pages/dashboard/AdminPermissions')
 const AdminActivity = lazy(() => import('./pages/dashboard/AdminActivity'))
 const AdminAudit = lazy(() => import('./pages/dashboard/AdminAudit'))
 const SuperAdminFutureModule = lazy(() => import('./pages/dashboard/SuperAdminFutureModule'))
-const GpuHealthDashboard = lazy(() => import('./pages/dashboard/GpuHealthDashboard'))
-const LlmHealthDashboard = lazy(() => import('./pages/dashboard/LlmHealthDashboard'))
+const HealthEngine = lazy(() => import('./pages/dashboard/HealthEngine'))
 import { CustomerHeartbeat } from './components/dashboard/CustomerHeartbeat'
 // Admin-only chrome: kept out of the public entry bundle (rendered inside the route Suspense boundary).
 const AdminShell = lazy(() => import('./components/dashboard/AdminShell').then((m) => ({ default: m.AdminShell })))
@@ -65,14 +64,6 @@ const Login = lazy(loadLogin)
 import { AdminGuard } from './components/auth/AdminGuard'
 import { SuperadminGuard } from './components/auth/SuperadminGuard'
 import { CustomerGuard } from './components/auth/CustomerGuard'
-
-function AdminOnlyGpuHealthRoute() {
-  return <GpuHealthDashboard />
-}
-
-function AdminOnlyLlmHealthRoute() {
-  return <LlmHealthDashboard />
-}
 
 /** Scroll to top on route change, or to the #hash target when present. */
 function ScrollManager({ at }: { at?: Location }) {
@@ -104,6 +95,9 @@ function PageFallback() {
   )
 }
 
+/** Shown behind the sign-in popup when the visitor did not come from a public page. */
+const HOME_LOCATION: Location = { pathname: '/', search: '', hash: '', state: null, key: 'default' }
+
 export default function App() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -112,12 +106,12 @@ export default function App() {
   // /login/callback: Cognito hosted-UI return URL (Login finishes the sign-in from ?code=); an alias of /login
   const isAuth = location.pathname === '/login' || location.pathname === '/login/callback' || location.pathname === '/signup' || location.pathname === '/forgot-password'
 
-  // Sign-in, sign-up and reset open as a popup over the public page the visitor came from.
-  // A direct visit, a refresh, or a redirect from a protected dashboard page has no such page, so it gets the full screen.
+  // Sign-in, sign-up and reset always open as a popup, over the public page the visitor came from.
+  // A direct visit, a refresh, or a redirect from a protected dashboard page has no such page, so it opens over the homepage.
   const lastPublicPage = useRef<Location | null>(null)
   if (isDashboard || isLlmPortal) lastPublicPage.current = null
   else if (!isAuth) lastPublicPage.current = location
-  const background = isAuth ? lastPublicPage.current : null
+  const background = isAuth ? lastPublicPage.current ?? HOME_LOCATION : null
   const closeAuthModal = useCallback(() => {
     if (background) navigate(`${background.pathname}${background.search}${background.hash}`)
   }, [background, navigate])
@@ -217,8 +211,9 @@ export default function App() {
 
               <Route path="/dashboard" element={<DashboardOverview />} />
               <Route path="/dashboard/notifications" element={<AdminNotificationsPage />} />
-              <Route path="/dashboard/gpu-health" element={<AdminOnlyGpuHealthRoute />} />
-              <Route path="/dashboard/llm-health" element={<AdminOnlyLlmHealthRoute />} />
+              <Route path="/dashboard/health-engine" element={<HealthEngine />} />
+              <Route path="/dashboard/gpu-health" element={<Navigate to="/dashboard/health-engine" replace />} />
+              <Route path="/dashboard/llm-health" element={<Navigate to="/dashboard/health-engine?tab=llm" replace />} />
               <Route path="/dashboard/customers" element={<CustomerManagement />} />
               <Route path="/dashboard/users" element={<UsersList />} />
               <Route path="/dashboard/users/add" element={<AddUser />} />
@@ -295,26 +290,6 @@ export default function App() {
     )
   }
 
-  if (isAuth && !background) {
-    return (
-      <MotionConfig reducedMotion="user">
-        <ScrollManager />
-        <Suspense fallback={<PageFallback />}>
-          <Routes location={location}>
-            <Route path="/login" element={<Login />} />
-            <Route path="/login/callback" element={<Login />} />
-            <Route path="/signup" element={<Login initialMode="signup" />} />
-            <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
-          </Routes>
-        </Suspense>
-        <CustomerHeartbeat />
-        <Suspense fallback={null}>
-          <GlobalBotCompanion />
-        </Suspense>
-      </MotionConfig>
-    )
-  }
-
   const page = background ?? location
 
   return (
@@ -360,10 +335,6 @@ export default function App() {
               <Route path="/roadmap" element={<Roadmap />} />
               <Route path="/docs" element={<Docs />} />
               <Route path="/docs/:slug" element={<Docs />} />
-              <Route path="/login" element={<Login />} />
-              <Route path="/login/callback" element={<Login />} />
-              <Route path="/signup" element={<Login initialMode="signup" />} />
-              <Route path="/forgot-password" element={<Login initialMode="forgot" />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
           </Suspense>

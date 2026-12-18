@@ -665,6 +665,24 @@ class TestGpuPrepaidBillingFlow(unittest.TestCase):
             )
         self.assertEqual(self.repo.get("alice", created["id"])["status"], "running")
 
+        # Opening the deployment through another machine's backend must not terminate it or touch its hold either
+        with patch.dict(os.environ, {"INFERXE_MOCK_OWNER_ID": "remote-host"}):
+            self.assertEqual(remote_service.get("alice", created["id"])["status"], "running")
+        self.assertGreater(self.wallet.balance_summary("alice")["held_amount_inr"], Decimal("0.00"))
+
+    def test_vanished_instance_releases_the_wallet_hold(self):
+        created = self.service.create(
+            user_id="alice", name="vanished", model_name="m", gpu_id="l4",
+            provider_id="mock", region="in-south-1", duration_hours=4,
+        )
+        self.assertGreater(self.wallet.balance_summary("alice")["held_amount_inr"], Decimal("0.00"))
+        _mock(self.registry)._instances.clear()  # gone on the machine that owns it
+
+        self.assertEqual(self.service.get("alice", created["id"])["status"], "terminated")
+        summary = self.wallet.balance_summary("alice")
+        self.assertEqual(summary["held_amount_inr"], Decimal("0.00"))
+        self.assertEqual(summary["balance_inr"], Decimal("10000.00"))  # released, not charged
+
 
 if __name__ == "__main__":
     unittest.main()

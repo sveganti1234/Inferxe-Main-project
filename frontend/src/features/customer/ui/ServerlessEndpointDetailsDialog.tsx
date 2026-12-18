@@ -28,10 +28,10 @@ function endpointStatusTone(status: string): PillTone {
 }
 
 function buildKnownExampleCurl(endpoint: ServerlessEndpoint): string | null {
-  if (!endpoint.endpoint_url || endpoint.provider_id.toLowerCase() !== 'runpod') return null
+  if (!endpoint.endpoint_url) return null
   return [
     `curl -X POST "${endpoint.endpoint_url}" \\`,
-    `  -H "Authorization: Bearer <RUNPOD_API_KEY>" \\`,
+    `  -H "Authorization: Bearer <API_KEY>" \\`,
     `  -H "Content-Type: application/json" \\`,
     `  -d '{"input": {"prompt": "Hello from Inferxe"}}'`,
   ].join('\n')

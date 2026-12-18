@@ -268,10 +268,7 @@ export default function LlmHealthDashboard() {
   return (
     <DashboardLayout
       pageTitle="LLM Health & Diagnostic Engine"
-      breadcrumb={[
-        { label: 'Platform Administration', to: '/dashboard' },
-        { label: 'LLM Health Engine' },
-      ]}
+      breadcrumb={[]}
     >
       <div style={{ maxWidth: '1440px', margin: '0 auto', width: '100%', paddingBottom: '48px' }}>
         {/* Top Header Bar */}

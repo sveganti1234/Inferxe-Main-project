@@ -32,6 +32,10 @@ class InsufficientAvailableBalanceError(ReservationError):
     """Raised when wallets.balance minus active holds is insufficient (IXW01 -> HTTP 402)."""
 
 
+class SpendLimitReachedError(ReservationError):
+    """Raised when a hold would exceed the customer's monthly spending limit (IXW07 -> HTTP 402)."""
+
+
 class ReservationNotFoundError(ReservationError):
     """Raised when a wallet reservation cannot be found for the user (IXW02 -> HTTP 404)."""
 
@@ -2438,6 +2442,8 @@ class NotificationService:
                                 raise InsufficientAvailableBalanceError("Insufficient available wallet balance for reservation") from None
                             if retry_code == "IXW05":
                                 raise ReservationConflictError("Reference was already reserved with different terms") from None
+                            if retry_code == "IXW07":
+                                raise SpendLimitReachedError("Monthly spending limit reached") from None
                             raise ValueError("Invalid wallet reservation parameters") from None
                     else:
                         conn.rollback()
@@ -2448,6 +2454,9 @@ class NotificationService:
                 elif pgcode == "IXW02":
                     conn.rollback()
                     raise ReservationNotFoundError("Wallet not found for reservation") from None
+                elif pgcode == "IXW07":
+                    conn.rollback()
+                    raise SpendLimitReachedError("Monthly spending limit reached") from None
                 else:
                     conn.rollback()
                     raise ValueError("Invalid wallet reservation request") from None

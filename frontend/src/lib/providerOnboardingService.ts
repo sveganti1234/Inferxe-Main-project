@@ -217,6 +217,20 @@ export async function approveProvider(providerId: string): Promise<ProviderProfi
   return res.provider
 }
 
+export type SettableOperationalStatus = Exclude<OperationalStatus, 'pending'>
+
+/** Super Admin only. Changes operational status; onboarding status is never touched. */
+export async function setProviderOperationalStatus(
+  providerId: string,
+  status: SettableOperationalStatus,
+): Promise<ProviderProfile> {
+  const res = await providerRequest<{ ok: boolean; provider: ProviderProfile }>(
+    `/api/admin/providers/${encodeURIComponent(providerId)}/operational-status`,
+    { method: 'POST', body: JSON.stringify({ status }) },
+  )
+  return res.provider
+}
+
 export async function rejectProvider(providerId: string, rejectionReason: string): Promise<ProviderProfile> {
   const res = await providerRequest<{ ok: boolean; provider: ProviderProfile }>(
     `/api/admin/providers/${encodeURIComponent(providerId)}/reject`,

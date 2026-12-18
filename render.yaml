@@ -49,6 +49,15 @@ services:
         value: "nvidia/nemotron-3.5-bolt-e4b"
       - key: ADMIN_SESSION_SECRET
         generateValue: true
+      # RAG chat session tokens (backend/rag/session_token.py); required when INFERXE_ENV=production.
+      - key: CHAT_SESSION_SECRET
+        generateValue: true
+      # Notifications worker pool: keep headroom under Supabase session-mode pool_size (often 15) with inference SQLAlchemy pools.
+      - key: DB_POOL_SIZE
+        value: "3"
+      # Deploy readiness: /healthz may pass while Python workers finish importing after a large merge (e.g. PR #59).
+      - key: INFERXE_HEALTH_GRACE_MS
+        value: "180000"
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY

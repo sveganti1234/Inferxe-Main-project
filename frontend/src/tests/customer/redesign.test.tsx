@@ -96,17 +96,17 @@ describe('Overview composition (original layout, real data only)', () => {
     expect(text()).toContain('No GPUs running right now')
     expect(text()).toContain('₹1,250.50')
     expect(text()).toContain('0 of 0')
-    expect(text()).toContain('Nothing deployed yet')
-    expect(text()).toContain('No orders yet')
-    expect(text()).toContain('You are all caught up')
-    const trial = [...document.querySelectorAll('.cx-card')].find((c) => /Free trial/.test(c.textContent ?? ''))
-    expect(trial?.textContent).toContain('No trial on this account')
+    expect(text()).not.toContain('Your GPUs & models')
+    expect(text()).not.toContain('Recent orders')
+    expect(text()).not.toContain('No orders yet')
+    expect(text()).not.toContain('You are all caught up')
+    expect([...document.querySelectorAll('.cx-stat__label')].some((el) => el.textContent === 'Free trial')).toBe(false)
     // nothing from the old hardcoded demo identity or stale instance names; Overview now includes Usage & Analytics
     expect(text()).not.toMatch(/qwen-chat-staging|llama-support-api|blackwell|novatech|62\.5|sahith|verdelo/i)
     expect(text()).toContain('Usage & Analytics')
-    expect(text()).toContain('Request Throughput Profile')
-    expect(text()).toContain('Workload Breakdown')
-    expect(text()).toContain('GPU usage - last 24h')
+    expect(text()).toContain('Current burn')
+    expect(text()).toContain('GPUs by type')
+    expect(text()).not.toMatch(/Your GPU fleet|Total Requests|Tokens Processed|Request Throughput|Prompt Input Tokens|Qwen2\.5|nemotron/i)
     expect(document.querySelector('.cx-announce')).toBeNull()
   })
 
@@ -127,7 +127,7 @@ describe('Overview composition (original layout, real data only)', () => {
     expect(mockFetch.mock.calls.some(([u, i]) => String(u).includes('/api/notifications/a1/read') && (i as RequestInit | undefined)?.method === 'PATCH')).toBe(true)
   })
 
-  it('shows real burn, hours left, per-GPU rates, trial and tier once records carry them', async () => {
+  it('shows real burn, hours left and running-GPU counts once records carry them', async () => {
     const dep = (id: string, name: string, status: string, rate: number, currency: string | null) => ({ id, user_id: 'u', organization_id: null, listing_id: null, name, model_name: 'Llama 3.1 8B', gpu_model: 'L40S', region: 'Mumbai, IN', status, hourly_rate: rate, currency, endpoint_url: null, started_at: null, stopped_at: null, metadata: null, created_at: ago(3_600_000), updated_at: null })
     const ws = emptyWorkspace({
       deployments: [dep('d1', 'support-api', 'running', 100, 'INR'), dep('d2', 'chat', 'running', 60, 'INR'), dep('d3', 'eval', 'provisioning', 100, 'INR')],
@@ -140,9 +140,9 @@ describe('Overview composition (original layout, real data only)', () => {
     expect(text()).toContain('≈ 62.5 hrs left at current usage')
     expect(text()).toContain('₹160.00/hr current burn')
     expect(text()).toContain('2 of 3')
-    expect(text()).toContain('₹100.00/hr')
-    const trial = [...document.querySelectorAll('.cx-card')].find((c) => /Free trial/.test(c.textContent ?? ''))
-    expect(trial?.textContent).toMatch(/Active.*Ends/)
+    expect(text()).not.toContain('Your GPUs & models')
+    expect(text()).not.toContain('Recent orders')
+    expect([...document.querySelectorAll('.cx-stat__label')].some((el) => el.textContent === 'Free trial')).toBe(false)
     expect(document.querySelector('.cx-quota')).toBeNull()
   })
 

@@ -22,6 +22,17 @@ export const AVAILABLE_PROVIDERS = [
   { id: 'oracle-hyd', name: 'Oracle Sovereign OCI', region: 'Hyderabad, India', latency: '12 ms', tier: 'Gov-Approved' },
 ]
 
+/** The saved rate limit text that means no limit; the backend reads the number before "RPM" in the others. */
+export const NO_RATE_LIMIT = 'Standard'
+
+export const RATE_LIMIT_PRESETS = [
+  '60 RPM (Standard Developer)',
+  '120 RPM (Production Microservice)',
+  '300 RPM (High-Throughput Workload)',
+  '600 RPM (Large Scale Cluster)',
+  '1,200 RPM (Enterprise Dedicated)',
+]
+
 export const ROLE_DEFINITIONS: Record<
   UserRole,
   {
@@ -178,7 +189,7 @@ function toUserRecord(value: unknown): UserRecord {
     monthlySpendLimit,
     totalRequests,
     successRate,
-    rateLimit: typeof policy.rate_limit === 'string' ? policy.rate_limit : 'Standard',
+    rateLimit: typeof policy.rate_limit === 'string' ? policy.rate_limit : NO_RATE_LIMIT,
     internalNote: typeof policy.internal_note === 'string' ? policy.internal_note : '',
     createdAt: row.created_at,
     lastActive: lastActive && !Number.isNaN(lastActive.getTime()) ? lastActive.toLocaleString() : 'Never',
@@ -231,9 +242,16 @@ export async function createUser(
   }
 }
 
-export async function deleteUser(id: string): Promise<void> {
+export async function setUserLimits(id: string, limits: { monthlySpendLimit?: number | null; rateLimit?: string }): Promise<void> {
   await adminRequest(`/users/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    body: JSON.stringify({ status: 'inactive' }),
+    body: JSON.stringify({ monthly_spend_limit: limits.monthlySpendLimit, rate_limit: limits.rateLimit }),
+  })
+}
+
+export async function setUserStatus(id: string, status: 'active' | 'inactive'): Promise<void> {
+  await adminRequest(`/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
   })
 }

@@ -76,10 +76,10 @@ async function renderApp(path: string) {
   })
   for (let i = 0; i < 100; i++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
-    if (i >= 9 && (host.querySelector('.cx-app') || (host.textContent ?? '').includes('Sign in to Inferxe'))) break
+    if (i >= 9 && (host.querySelector('.cx-app') || (document.body.textContent ?? '').includes('Sign in to Inferxe'))) break
   }
 }
-const text = () => host.textContent ?? ''
+const text = () => document.body.textContent ?? ''
 
 describe('console sign-out', () => {
   it('runs the real Cognito sign-out, destroys the stored session and sends the browser home', async () => {
@@ -99,6 +99,16 @@ describe('console sign-out', () => {
     expect(replaceSpy).toHaveBeenCalledTimes(1)
     expect(replaceSpy).toHaveBeenCalledWith('/') // home: sign-in is only via Get started
     expect(text()).not.toContain('Sign in to Inferxe') // guard does not mount /login before window.location.replace('/') runs
+  })
+
+  it('tells the server this tab has left, with the token of the session being closed', async () => {
+    storeCustomerSession()
+    const { token } = getSession()!
+    sessionStorage.setItem('inferxe_client_session_id', 'sess_tab')
+    await signOutCurrentUser()
+    const [, init] = mockFetch.mock.calls.find(([url]) => url === '/api/customer/logout')!
+    expect(init).toMatchObject({ method: 'POST', keepalive: true, headers: { Authorization: `Bearer ${token}` } })
+    expect(JSON.parse(String(init!.body))).toEqual({ session_id: 'sess_tab' })
   })
 
   it('makes the protected console inaccessible afterwards and does not restore a session on its own', async () => {

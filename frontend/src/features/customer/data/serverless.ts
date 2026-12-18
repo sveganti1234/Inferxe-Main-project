@@ -49,8 +49,10 @@ export interface ServerlessProviderCapability {
   status: string
   enabled: boolean
   configured: boolean
+  is_mock?: boolean
   supports_serverless: boolean
   supported_operations: string[]
+  supported_scaling_metrics?: string[]
   regions: string[]
 }
 
@@ -363,11 +365,16 @@ export function validateEndpointDraft(
   return errors
 }
 
-export function buildEnvMap(rows: EnvVarEntry[]): Record<string, string> {
+export function buildEnvMap(
+  rows: EnvVarEntry[],
+  opts: { omitEmptyValues?: boolean } = {},
+): Record<string, string> {
   const env: Record<string, string> = {}
   for (const row of rows) {
     const key = row.key.trim()
-    if (key) env[key] = row.value
+    if (!key) continue
+    if (opts.omitEmptyValues && row.value === '') continue
+    env[key] = row.value
   }
   return env
 }
@@ -506,7 +513,8 @@ export async function updateServerlessEndpoint(
   providerId: string,
   draft: CreateEndpointDraft,
 ): Promise<ServerlessEndpoint> {
-  const envVars = buildEnvMap(draft.envVars)
+  // Omit blank masked password rows so unedited secrets remain untouched at the provider.
+  const envVars = buildEnvMap(draft.envVars, { omitEmptyValues: true })
   const body = await customerRequest<{ endpoint?: ServerlessEndpoint }>(
     `/api/v1/serverless/endpoints/${encodeURIComponent(endpointId)}`,
     {

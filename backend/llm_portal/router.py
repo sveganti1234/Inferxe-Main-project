@@ -6,7 +6,7 @@ LLM portal chat API (signed-in customers only).
 
 Both endpoints need a verified Cognito sign-in (llm_portal.auth.require_user); anonymous callers get HTTP 401.
 Every request is bounded: at most CHAT_MAX_TOKENS output tokens, a capped conversation size (schemas.py), a
-process-wide budget of LLM_PORTAL_PER_MINUTE calls, and LLM_PORTAL_MAX_CONCURRENCY simultaneous model calls.
+process-wide budget of LLM_PORTAL_PER_MINUTE calls, the customer's own rate limit (inference/user_limits.py), and LLM_PORTAL_MAX_CONCURRENCY simultaneous model calls.
 No conversation is stored. Each answered or failed model call is recorded in inference_requests (tokens, latency,
 cost, status; never the messages), like the inference API's calls; demo replies are not recorded.
 """
@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, RateLimitError
 from starlette.concurrency import run_in_threadpool
 
+from inference.user_limits import enforce_rate_limit
 from llm_portal import config
 from llm_portal.config import configured_models
 from llm_portal.auth import require_user
@@ -85,6 +86,7 @@ async def chat(http_request: Request, request: ChatRequest, user_id: str = Depen
     if request.model is not None and request.model not in configured_models()[1]:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="That model is not available on this portal.")
 
+    await run_in_threadpool(enforce_rate_limit, user_id)
     wait = _budget.acquire(config.per_minute_budget())
     if wait:
         raise HTTPException(

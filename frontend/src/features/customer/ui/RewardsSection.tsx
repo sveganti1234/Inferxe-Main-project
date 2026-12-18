@@ -1,6 +1,6 @@
 /**
  * Rewards & Discounts section — Referral discounts, coupon codes and creator trial codes.
- * Embedded inside Billing & Wallet (/dashboard/app/billing#rewards-discounts).
+ * Shown on the Rewards & Discounts page (/dashboard/app/rewards).
  */
 import { useId, useMemo, useState } from 'react'
 import { Check, Copy, Gift, Share2, Tag, Youtube } from 'lucide-react'

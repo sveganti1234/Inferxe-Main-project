@@ -21,6 +21,7 @@ from .auth import (
 )
 from .service import (
     InsufficientAvailableBalanceError,
+    SpendLimitReachedError,
     NotificationService,
     ProfileConflictError,
     ReservationConflictError,
@@ -732,6 +733,8 @@ def internal_wallet_reserve(req: InternalWalletReserveRequest):
             ttl_seconds=req.ttl_seconds,
             metadata=req.metadata,
         )
+    except SpendLimitReachedError:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail="monthly_spend_limit_reached")
     except InsufficientAvailableBalanceError as exc:
         raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc))
     except ReservationConflictError as exc:
