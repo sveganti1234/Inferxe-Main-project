@@ -464,16 +464,19 @@ export async function fetchGpuDeploymentEvents(
 
 /* ── Orders & Purchase History (Customer API) ── */
 
-export interface CreateOrderPayload {
+/** Retired: POST /api/customer/orders answers 410 (GPU checkout is the Deployments page); kept for the admin workspace's message. */
+export interface CheckoutSelection {
+  listing_id: string
+  duration_hours: number
+  coupon_code?: string | null
+}
+
+export interface CreateOrderPayload extends CheckoutSelection {
+  payment_method: 'wallet' | 'card'
   order_number?: string
-  item_name: string
-  provider_name: string
-  duration_minutes?: number
-  total_cost?: number
-  currency?: string
-  status?: 'running' | 'completed' | 'cancelled' | 'archived'
   deployment_id?: string
-  details?: Record<string, unknown>
+  /** Descriptive fields only (workload, datacenter, specs, start_date, end_date, duration). */
+  details?: Record<string, string>
 }
 
 export async function createOrder(payload: CreateOrderPayload): Promise<Record<string, unknown> | undefined> {
@@ -490,13 +493,22 @@ export async function createOrder(payload: CreateOrderPayload): Promise<Record<s
   return body.order
 }
 
+/** What the server did with the wallet charge when a wallet order was cancelled. */
+export interface OrderRefundResult {
+  refunded: boolean
+  amount: number
+  transaction_id: string | null
+  /** Why nothing was refunded: reservation_started | no_wallet_charge | already_refunded | already_cancelled. */
+  reason: string | null
+}
+
 export async function updateOrderStatus(
   id: string,
   status: 'running' | 'completed' | 'cancelled' | 'archived',
   details?: Record<string, unknown>,
-): Promise<void> {
+): Promise<OrderRefundResult | null> {
   if (!id) throw new CustomerApiError('bad_request', 'Order ID is required.')
-  const body = await customerRequest<{ ok?: boolean; order?: Record<string, unknown> }>(
+  const body = await customerRequest<{ ok?: boolean; order?: Record<string, unknown>; refund?: OrderRefundResult }>(
     `/api/customer/orders/${encodeURIComponent(id)}`,
     {
       method: 'PATCH',
@@ -506,6 +518,7 @@ export async function updateOrderStatus(
   if (!body?.ok) {
     throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   }
+  return body.refund ?? null
 }
 
 /* ── Workspace Storage APIs ── */

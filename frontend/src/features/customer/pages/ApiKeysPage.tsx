@@ -130,7 +130,7 @@ export default function ApiKeysPage() {
       announceNotificationsChanged()
       keysResource.refresh()
       refreshWorkspace()
-      setFeedback({ tone: 'success', text: `Demo API key "${result.key.name}" generated successfully.` })
+      setFeedback({ tone: 'success', text: `API key "${result.key.name}" generated successfully.` })
     } catch (err) {
       setCreateError(errorMessage(err, 'The API key could not be created.'))
     } finally {
@@ -143,21 +143,9 @@ export default function ApiKeysPage() {
     setAcknowledged(false)
   }
 
-  const handleCopyKey = async (k: ApiKeyView) => {
-    // The secret is only returned once, at creation; copying an invented string made every pasted key fail with 401.
-    if (!k.secretToken) {
-      setFeedback({ tone: 'error', text: `The secret for "${k.name}" is only shown once, when the key is created. Create a new key if you no longer have it.` })
-      return
-    }
-    const tokenToCopy = k.secretToken
-    try {
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(tokenToCopy)
-      }
-      setFeedback({ tone: 'success', text: `API key token for "${k.name}" copied to clipboard.` })
-    } catch {
-      setFeedback({ tone: 'error', text: 'Could not copy to clipboard.' })
-    }
+  const handleCopyKey = (k: ApiKeyView) => {
+    // The backend returns the secret once, at creation, and stores only its hash, so it cannot be copied later.
+    setFeedback({ tone: 'error', text: `The secret for "${k.name}" is only shown once, when the key is created. Create a new key if you no longer have it.` })
   }
 
   const confirmRevoke = async () => {
@@ -193,7 +181,7 @@ export default function ApiKeysPage() {
         <div className="cx-page-header__main">
           <h1>API Keys &amp; JWT Tokens</h1>
           <p className="cx-page-header__desc">
-            Create and manage demo API keys and inspect simulated JWT bearer tokens.
+            Create and manage API keys for the inference API and OpenAI SDK callers.
           </p>
         </div>
         <div className="cx-page-header__actions">
@@ -212,7 +200,7 @@ export default function ApiKeysPage() {
         <div className="cx-api-toolbar-actions">
           {keysResource.state.status === 'loading' && <span className="cx-muted cx-api-syncing">Syncing...</span>}
           <Button variant="primary" size="sm" onClick={openCreate} className="cx-add-key-btn">
-            <Plus size={15} /> Create Demo Key<span className="cx-sr-only"> Create API key</span>
+            <Plus size={15} /> Create API key
           </Button>
         </div>
       </div>
@@ -264,7 +252,7 @@ export default function ApiKeysPage() {
               <KeyRound size={28} />
             </div>
             <h4>No API keys yet</h4>
-            <p>Generate a demo key to start authenticating inference API and OpenAI SDK calls.</p>
+            <p>Generate a key to start authenticating inference API and OpenAI SDK calls.</p>
             <Button variant="primary" size="sm" onClick={openCreate} className="cx-add-key-btn">
               <Plus size={15} /> Create API key
             </Button>
@@ -390,10 +378,10 @@ export default function ApiKeysPage() {
         </Card>
       </section>
 
-      {/* ── Create Demo Key Dialog ── */}
+      {/* ── Create Key Dialog ── */}
       <Dialog
         open={createOpen}
-        title="Create Demo Key"
+        title="Create API key"
         description="Name the key after where it will be used, for example “Production Backend API”."
         onClose={() => setCreateOpen(false)}
         dismissible={!creating}
@@ -421,12 +409,12 @@ export default function ApiKeysPage() {
               value={environment}
               onChange={setEnvironment}
               options={[
-                { value: 'live', label: 'Live (inf_demo_live_)' },
-                { value: 'test', label: 'Test (inf_demo_test_)' },
+                { value: 'live', label: 'Live (inf_live_)' },
+                { value: 'test', label: 'Test (inf_test_)' },
               ]}
             />
             <p className="cx-field__hint">
-              Live and test keys share the same demo inference API; the environment labels the key prefix.
+              Live and test keys use the same inference API; the environment labels the key prefix.
             </p>
           </div>
           {createError ? (

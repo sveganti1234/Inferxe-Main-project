@@ -20,16 +20,16 @@ import {
   Receipt,
   RefreshCw,
   Search,
+  XCircle,
 } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import {
   filterOrders,
   getOrderCounts,
-  SAMPLE_ORDERS,
   selectOrders,
   type OrderView,
 } from '../data/marketplace'
-import { updateOrderStatus } from '../data/serviceClients'
+import { updateOrderStatus, type OrderRefundResult } from '../data/serviceClients'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
 import { ConfirmDialog, Dialog } from '../ui/Dialog'
@@ -69,6 +69,37 @@ function triggerBlobDownload(content: string, mimeType: string, filename: string
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+const formatInr = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+/** What cancelling will do, from the server-recorded start time (the server decides again when it cancels). */
+export function cancelPolicyText(order: OrderView, now: Date = new Date()): string {
+  if (order.details?.payment_method !== 'wallet') {
+    return 'This order was not paid from your wallet (simulated card), so nothing is refunded.'
+  }
+  const startsAt = Date.parse(String(order.details?.reservation_starts_at ?? ''))
+  if (Number.isFinite(startsAt) && now.getTime() < startsAt) {
+    const until = new Date(startsAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+    return `Cancelling before ${until} refunds the full amount charged (${order.actualCost}, GST included) to your wallet.`
+  }
+  return 'This reservation has already started, so cancelling now does not refund the wallet charge.'
+}
+
+/** Status label: a completed deployment order whose reserved time ran out reads "Ended". */
+export function orderStatusLabel(order: OrderView): string {
+  if (order.ended) return 'Ended'
+  return order.status.charAt(0).toUpperCase() + order.status.slice(1)
+}
+
+/** The confirmation shown after the server cancelled the order. */
+export function cancelOutcomeMessage(order: OrderView, refund: OrderRefundResult | null): string {
+  const base = `Order ${order.orderNumber} cancelled.`
+  if (!refund) return base
+  if (refund.refunded) return `${base} ${formatInr(refund.amount)} refunded to your wallet.`
+  if (refund.reason === 'reservation_started') return `${base} No refund: the reservation had already started.`
+  if (refund.reason === 'already_refunded') return `${base} Its wallet charge was already refunded.`
+  return base
+}
+
 export default function OrdersPage() {
   const section = getSection('orders')
   usePageMeta(section.label, section.description)
@@ -77,9 +108,7 @@ export default function OrdersPage() {
   // Selected records
   const allOrders = useMemo(() => {
     if (!workspace) return []
-    const live = selectOrders(workspace)
-    // If the workspace has orders, use them; if empty in dev mode, provide SAMPLE_ORDERS
-    return live.length > 0 ? live : SAMPLE_ORDERS
+    return selectOrders(workspace)
   }, [workspace])
 
   // Filter & Search states
@@ -91,6 +120,7 @@ export default function OrdersPage() {
   const [invoiceOrder, setInvoiceOrder] = useState<OrderView | null>(null)
   const [archiveTarget, setArchiveTarget] = useState<OrderView | null>(null)
   const [unarchiveTarget, setUnarchiveTarget] = useState<OrderView | null>(null)
+  const [cancelTarget, setCancelTarget] = useState<OrderView | null>(null)
   const [copiedText, setCopiedText] = useState<string | null>(null)
   const [isUpdating, setIsUpdating] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -191,17 +221,39 @@ export default function OrdersPage() {
     }
   }
 
-  // Handle Unarchive Order
-  const handleUnarchive = async (order: OrderView) => {
+  // Handle Cancel Order: the server refunds a wallet charge in full before the reservation starts.
+  const handleCancel = async (order: OrderView) => {
     setIsUpdating(true)
     setActionError(null)
     setActionSuccess(null)
     try {
-      await updateOrderStatus(order.id, 'completed')
+      const refund = await updateOrderStatus(order.id, 'cancelled')
+      setActionSuccess(cancelOutcomeMessage(order, refund))
+      setCancelTarget(null)
+      if (selectedOrder?.id === order.id) {
+        setSelectedOrder({ ...selectedOrder, status: 'cancelled' })
+      }
+      refresh()
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to cancel order. Please try again.')
+    } finally {
+      setIsUpdating(false)
+    }
+  }
+
+  // Handle Unarchive Order (a cancelled order goes back to Cancelled, never to Completed)
+  const handleUnarchive = async (order: OrderView) => {
+    setIsUpdating(true)
+    setActionError(null)
+    setActionSuccess(null)
+    // A cancelled order (or a deployment hold that was released) goes back to Cancelled, never to Completed.
+    const restoredStatus = order.details?.cancelled_at || order.details?.release_reason ? 'cancelled' : 'completed'
+    try {
+      await updateOrderStatus(order.id, restoredStatus)
       setActionSuccess(`Order ${order.orderNumber} restored to history.`)
       setUnarchiveTarget(null)
       if (selectedOrder?.id === order.id) {
-        setSelectedOrder({ ...selectedOrder, status: 'completed' })
+        setSelectedOrder({ ...selectedOrder, status: restoredStatus })
       }
       refresh()
     } catch (err: any) {
@@ -441,13 +493,7 @@ export default function OrdersPage() {
 
                       <td data-label="Status">
                         <StatusPill tone={tone} dot={order.status === 'running'}>
-                          {order.status === 'running'
-                            ? 'Running'
-                            : order.status === 'completed'
-                              ? 'Completed'
-                              : order.status === 'cancelled'
-                                ? 'Cancelled'
-                                : 'Archived'}
+                          {orderStatusLabel(order)}
                         </StatusPill>
                       </td>
 
@@ -508,7 +554,7 @@ export default function OrdersPage() {
                 }
                 dot={selectedOrder.status === 'running'}
               >
-                {selectedOrder.status.charAt(0).toUpperCase() + selectedOrder.status.slice(1)}
+                {orderStatusLabel(selectedOrder)}
               </StatusPill>
             </div>
 
@@ -535,7 +581,9 @@ export default function OrdersPage() {
                   <span className="cx-order-status-text">
                     {selectedOrder.status === 'running'
                       ? 'Active instance reservation'
-                      : selectedOrder.status === 'completed'
+                      : selectedOrder.ended
+                        ? 'Reserved time ended; the deployment was stopped and settled'
+                        : selectedOrder.status === 'completed'
                         ? 'Workload completed successfully'
                         : selectedOrder.status === 'cancelled'
                           ? 'Cancelled before completion'
@@ -639,6 +687,25 @@ export default function OrdersPage() {
                   >
                     <Archive size={15} /> Archive Order
                   </Button>
+                ) : null}
+
+                {selectedOrder.status === 'running' && !selectedOrder.deploymentManaged ? (
+                  <Button
+                    variant="secondary"
+                    onClick={() => setCancelTarget(selectedOrder)}
+                    disabled={isUpdating}
+                  >
+                    <XCircle size={15} /> Cancel Order
+                  </Button>
+                ) : null}
+
+                {selectedOrder.status === 'running' && selectedOrder.deploymentManaged ? (
+                  <ButtonLink
+                    to={`/dashboard/app/deployments?id=${encodeURIComponent(selectedOrder.deploymentId ?? '')}`}
+                    variant="secondary"
+                  >
+                    <ExternalLink size={15} /> Manage deployment
+                  </ButtonLink>
                 ) : null}
 
                 {selectedOrder.status === 'archived' ? (
@@ -786,6 +853,19 @@ export default function OrdersPage() {
           busy={isUpdating}
           onConfirm={() => handleArchive(archiveTarget)}
           onCancel={() => setArchiveTarget(null)}
+        />
+      ) : null}
+
+      {/* ── Confirm Cancel Dialog ── */}
+      {cancelTarget ? (
+        <ConfirmDialog
+          open={Boolean(cancelTarget)}
+          title={`Cancel compute order ${cancelTarget.orderNumber}?`}
+          description={cancelPolicyText(cancelTarget)}
+          confirmLabel="Cancel order"
+          busy={isUpdating}
+          onConfirm={() => handleCancel(cancelTarget)}
+          onCancel={() => setCancelTarget(null)}
         />
       ) : null}
 

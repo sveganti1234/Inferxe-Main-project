@@ -20,6 +20,7 @@ import {
   revokeBackendApiKey,
 } from '../../lib/apiKeyService'
 import { fetchWalletBalance, fetchWalletTransactionHistory, topUpWallet } from '../../lib/walletService'
+import { createOrder } from '../../features/customer/data/serviceClients'
 import { runInference } from '../../lib/inferenceService'
 import {
   fetchBackendSshKeys,
@@ -1016,8 +1017,26 @@ type ToastNotice = {
       flash('This top-up was already processed. Your balance was not charged twice.')
     }
 
-    // Re-read balance and history from the backend instead of computing them locally.
-    let newBalance = typeof result.result.new_balance === 'number' ? result.result.new_balance : walletBalance
+    const newBalance = await syncWalletFromBackend(typeof result.result.new_balance === 'number' ? result.result.new_balance : walletBalance)
+
+    if (result.result.status === 'skipped') {
+      setShowTopUpModal(false)
+      return
+    }
+
+    const txId = result.result.transaction_id
+    setShowTopUpModal(false)
+    addNotification({
+      title: `Wallet Credited: +₹${amountNum.toLocaleString('en-IN')}`,
+      detail: `₹${amountNum.toLocaleString('en-IN')} successfully credited to compute wallet. Transaction ${txId} confirmed.`,
+      type: 'Billing',
+    })
+    flash(`₹${amountNum.toLocaleString('en-IN')} added to your wallet! Balance is now ${money(newBalance)}.`)
+  }
+
+  // Re-read balance and history from the backend instead of computing them locally.
+  const syncWalletFromBackend = async (fallbackBalance: number | null) => {
+    let newBalance = fallbackBalance
     const balRes = await fetchWalletBalance()
     if (balRes.ok && balRes.balance) {
       newBalance = balRes.balance.balance
@@ -1045,21 +1064,6 @@ type ToastNotice = {
       setWalletBalanceError(null)
       saveStore(walletStorageKey, newBalance)  // same Cognito-scoped key the dashboard and bot read
     }
-
-    if (result.result.status === 'skipped') {
-      setShowTopUpModal(false)
-      return
-    }
-
-    const txId = result.result.transaction_id
-    setShowTopUpModal(false)
-    addNotification({
-      title: `Wallet Credited: +₹${amountNum.toLocaleString('en-IN')}`,
-      detail: `₹${amountNum.toLocaleString('en-IN')} successfully credited to compute wallet. Transaction ${txId} confirmed.`,
-      type: 'Billing',
-    })
-    flash(`₹${amountNum.toLocaleString('en-IN')} added to your wallet! Balance is now ${money(newBalance)}.`)
-
     try {
       window.dispatchEvent(new CustomEvent('inferxe_wallet_change', { detail: newBalance }))
       window.dispatchEvent(new Event('inferxe_wallet_change'))
@@ -1067,6 +1071,7 @@ type ToastNotice = {
     } catch {
       /* ignore */
     }
+    return newBalance
   }
 
   const handleAddSshKey = async (e: FormEvent) => {
@@ -1136,7 +1141,7 @@ type ToastNotice = {
     }
   }
 
-  const handleSimulatePayment = () => {
+  const handleSimulatePayment = async () => {
     const selectedGpu = listings.find((l) => l.id === checkoutGpuId) || listings[0]
     const baseCost = selectedGpu.price * checkoutDuration
     let discount = 0
@@ -1155,57 +1160,65 @@ type ToastNotice = {
       return
     }
 
+    // The server prices and charges the order; nothing local changes unless it confirms.
     setCheckoutState('processing')
-    setTimeout(() => {
-      const orderId = `ORD-${Math.floor(1000 + Math.random() * 9000)}`
-      const newOrder: OrderItem = {
-        id: orderId,
-        modelOrGpu: `Dedicated ${selectedGpu.name} (${selectedGpu.vram})`,
-        provider: selectedGpu.region,
-        date: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
-        duration: `${checkoutDuration} hours`,
-        cost: total,
-        status: 'Running',
-        details: `Provisioned on ${selectedGpu.region} via ${checkoutPaymentMethod.toUpperCase()} (Simulated). Coupon: ${appliedCoupon?.code || 'None'}`,
-      }
-      setOrders((prev) => [newOrder, ...prev])
-
-      if (checkoutPaymentMethod === 'wallet') {
-        // shortcut: simulated order, the backend wallet is not charged; reloads show the backend balance again.
-        setWalletBalance((prev) => (prev === null ? prev : Math.max(0, prev - total)))
-        setTransactions((prev) => [
-          {
-            id: `TX-${Math.floor(1000 + Math.random() * 9000)}`,
-            desc: `Compute order ${orderId} (${selectedGpu.name})`,
-            date: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
-            amount: total,
-            isCredit: false,
-            status: 'Completed',
-          },
-          ...prev,
-        ])
-      }
-
-      setCheckoutReceipt({
-        orderId,
-        gpu: selectedGpu.name,
-        vram: selectedGpu.vram,
-        region: selectedGpu.region,
-        duration: checkoutDuration,
-        baseCost,
-        discount,
-        tax,
-        total,
-        method: checkoutPaymentMethod,
+    let order: Record<string, unknown> | undefined
+    try {
+      order = await createOrder({
+        listing_id: selectedGpu.id,
+        duration_hours: checkoutDuration,
+        coupon_code: appliedCoupon?.code ?? null,
+        payment_method: checkoutPaymentMethod === 'wallet' ? 'wallet' : 'card',
+        details: { datacenter: selectedGpu.region, duration: `${checkoutDuration} hours` },
       })
-      setCheckoutState('success')
-      addNotification({
-        title: `GPU Instance Provisioned: ${selectedGpu.name}`,
-        detail: `Order ${orderId} activated for ${checkoutDuration}h in ${selectedGpu.region}. Cost: ₹${total.toLocaleString('en-IN')}.`,
-        type: 'Order',
-      })
-      flash(`Order ${orderId} successfully provisioned! GPU ${selectedGpu.name} running.`)
-    }, 1200)
+    } catch (err) {
+      setCheckoutState('idle')
+      if (checkoutPaymentMethod === 'wallet') void syncWalletFromBackend(walletBalance)
+      flash(err instanceof Error && err.message ? err.message : 'The order could not be placed.')
+      return
+    }
+    if (checkoutPaymentMethod === 'wallet') await syncWalletFromBackend(walletBalance)
+
+    let quote: Partial<Record<'base_cost' | 'discount' | 'tax' | 'total', number>> = {}
+    try {
+      const raw = order?.details
+      quote = (typeof raw === 'string' ? JSON.parse(raw) : (raw as Record<string, unknown> | undefined))?.quote ?? {}
+    } catch {
+      /* fall back to the estimate below */
+    }
+    const serverTotal = typeof order?.total_cost === 'number' ? order.total_cost : Number(order?.total_cost ?? quote.total ?? total)
+    const orderId = String(order?.order_number ?? order?.id ?? '')
+    const newOrder: OrderItem = {
+      id: orderId,
+      modelOrGpu: String(order?.item_name ?? `Dedicated ${selectedGpu.name} (${selectedGpu.vram})`),
+      provider: selectedGpu.region,
+      date: new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
+      duration: `${checkoutDuration} hours`,
+      cost: serverTotal,
+      status: 'Running',
+      details: `Placed on ${selectedGpu.region} via ${checkoutPaymentMethod.toUpperCase()}${checkoutPaymentMethod === 'wallet' ? '' : ' (simulated, no payment collected)'}. Coupon: ${appliedCoupon?.code || 'None'}`,
+    }
+    setOrders((prev) => [newOrder, ...prev])
+
+    setCheckoutReceipt({
+      orderId,
+      gpu: selectedGpu.name,
+      vram: selectedGpu.vram,
+      region: selectedGpu.region,
+      duration: checkoutDuration,
+      baseCost: quote.base_cost ?? baseCost,
+      discount: quote.discount ?? discount,
+      tax: quote.tax ?? tax,
+      total: serverTotal,
+      method: checkoutPaymentMethod,
+    })
+    setCheckoutState('success')
+    addNotification({
+      title: `GPU Order Placed: ${selectedGpu.name}`,
+      detail: `Order ${orderId} for ${checkoutDuration}h in ${selectedGpu.region}. Cost: ₹${serverTotal.toLocaleString('en-IN')}.`,
+      type: 'Order',
+    })
+    flash(`Order ${orderId} placed for ${selectedGpu.name}.`)
   }
 
   const handleConfirmDeleteNotification = () => {
@@ -3966,7 +3979,7 @@ type ToastNotice = {
 
                       <div className="mw-info-box" style={{ marginBottom: 16 }}>
                         <ShieldCheck size={16} />
-                        <span>Simulated checkout. No real currency is transferred. Order will be recorded to your demo Orders ledger.</span>
+                        <span>Demo checkout: the server prices the order and charges your prepaid wallet. The card option is simulated and collects no payment.</span>
                       </div>
 
                       <button
