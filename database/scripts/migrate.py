@@ -162,6 +162,11 @@ PENDING = {
         ["024_wallet_balance_floor_and_append_only_ledger.sql", "025_wallet_reservations.sql",
          "027_gpu_usage_billing.sql", "032_wallet_hold_protection.sql"],
         "Prepaid GPU Billing"),
+    "041_serverless_endpoints_and_jobs.sql": (
+        "select to_regclass('public.serverless_endpoints') is not null "
+        "and to_regclass('public.serverless_jobs') is not null "
+        "and to_regclass('public.serverless_endpoint_events') is not null",
+        [], "Pending local/dev approval"),
 }
 NEEDED_BY = {
     "009_deployment_provider_instances.sql": "GPU provider deployment lifecycle (deployment events and provider instance tracking)",
@@ -213,6 +218,7 @@ NEEDED_BY = {
     "038_saved_llm_models.sql": "persistent account-scoped LLM model wishlist",
     "038_gpu_prepaid_billing_and_coupons.sql": "prepaid GPU wallet holds with runtime TTL up to 8 days, "
                                                "promotional coupons, and gpu_settle/gpu_release reservation helpers",
+    "041_serverless_endpoints_and_jobs.sql": "Serverless GPU endpoint, job, and event persistence (serverless routes fail with 503 without it)",
 }
 
 

@@ -24,8 +24,7 @@ from providers.base import (
     ProviderUnsupportedOperationError,
 )
 from providers.capabilities import ProviderCapability
-from providers.registry import ProviderRegistry, get_registry
-from providers.runpod.serverless import map_runpod_endpoint_status, map_runpod_job_status
+from providers.registry import ProviderRegistry, _is_production_env, get_registry
 from providers.serverless import (
     ServerlessAutoscalingConfig,
     ServerlessEndpointCreateRequest,
@@ -36,7 +35,10 @@ from providers.serverless import (
     ServerlessJobRecord,
     ServerlessJobStatus,
     ServerlessJobSubmitRequest,
+    extract_serverless_worker_and_request_counts,
     inspect_serverless_providers,
+    normalize_serverless_endpoint_status,
+    normalize_serverless_job_status,
 )
 
 from inference.supabase_serverless import (
@@ -208,24 +210,56 @@ def _row_to_job_record(
     )
 
 
-def _extract_worker_and_request_counts(remote: Dict[str, Any], fallback_active: int = 0, fallback_reqs: int = 0) -> Tuple[int, int]:
-    health = remote.get("_health") if isinstance(remote.get("_health"), dict) else {}
-    workers = health.get("workers") if isinstance(health.get("workers"), dict) else {}
-    jobs = health.get("jobs") if isinstance(health.get("jobs"), dict) else {}
-    if workers:
-        active = _to_int_or(workers.get("running"), 0) + _to_int_or(workers.get("ready"), 0) + _to_int_or(workers.get("idle"), 0)
-    else:
-        active = fallback_active
-    if jobs:
-        reqs = (
-            _to_int_or(jobs.get("completed"), 0)
-            + _to_int_or(jobs.get("failed"), 0)
-            + _to_int_or(jobs.get("inProgress"), 0)
-            + _to_int_or(jobs.get("inQueue"), 0)
+def _extract_worker_and_request_counts(
+    provider: Optional[BaseGpuProvider],
+    remote: Dict[str, Any],
+    fallback_active: int = 0,
+    fallback_reqs: int = 0,
+) -> Tuple[int, int]:
+    if provider is not None:
+        return provider.extract_serverless_worker_and_request_counts(
+            remote,
+            fallback_active=fallback_active,
+            fallback_reqs=fallback_reqs,
         )
-    else:
-        reqs = fallback_reqs
-    return active, reqs
+    return extract_serverless_worker_and_request_counts(
+        remote,
+        fallback_active=fallback_active,
+        fallback_reqs=fallback_reqs,
+    )
+
+
+def _normalize_endpoint_status(
+    provider: Optional[BaseGpuProvider],
+    raw_status: Any,
+    *,
+    max_workers: int = 1,
+) -> ServerlessEndpointStatus:
+    if provider is not None:
+        return provider.normalize_serverless_endpoint_status(raw_status, max_workers=max_workers)
+    return normalize_serverless_endpoint_status(raw_status, max_workers=max_workers)
+
+
+def _normalize_job_status(
+    provider: Optional[BaseGpuProvider],
+    raw_status: Any,
+) -> ServerlessJobStatus:
+    if provider is not None:
+        return provider.normalize_serverless_job_status(raw_status)
+    return normalize_serverless_job_status(raw_status)
+
+
+def _resolve_endpoint_url(
+    provider: Optional[BaseGpuProvider],
+    remote: Dict[str, Any],
+    provider_endpoint_id: str,
+) -> Optional[str]:
+    if provider is not None:
+        return provider.resolve_serverless_endpoint_url(remote, provider_endpoint_id)
+    if isinstance(remote, dict):
+        url = remote.get("endpoint_url") or remote.get("url")
+        return str(url) if url else None
+    return None
 
 
 def _make_external_name(user_id: str, name: str) -> str:
@@ -263,14 +297,24 @@ class ServerlessService:
                 provider_id=provider.provider_id,
                 status_code=503,
             )
+        if _is_production_env() and getattr(provider, "is_mock", False):
+            raise ProviderUnsupportedOperationError(
+                operation=operation,
+                provider_id=provider.provider_id,
+                message="Mock serverless provider is blocked in production environments.",
+                capability=capability.value,
+            )
         provider.require_capability(capability, operation=operation)
         return provider
 
     def _safe_provider(self, provider_id: str) -> Optional[BaseGpuProvider]:
         try:
-            return self.registry.get(provider_id)
+            provider = self.registry.get(provider_id)
         except ProviderError:
             return None
+        if _is_production_env() and getattr(provider, "is_mock", False):
+            return None
+        return provider
 
     async def get_capabilities(self) -> Dict[str, Any]:
         providers = inspect_serverless_providers(self.registry)
@@ -331,15 +375,14 @@ class ServerlessService:
             provider = self._safe_provider(p_view.provider_id)
             if provider is None or not provider.supports_capability(ProviderCapability.SERVERLESS_ENDPOINTS):
                 continue
-            if callable(getattr(provider, "create_serverless_endpoint_remote", None)):
-                seen_remote_providers.add(p_view.provider_id)
-            else:
+            direct_loader = getattr(provider, "list_serverless_endpoints", None)
+            if callable(direct_loader):
                 # Backward-compatible hook for in-memory contract mock providers
-                direct_loader = getattr(provider, "list_serverless_endpoints", None)
-                if callable(direct_loader):
-                    rows = await _maybe_await(direct_loader(user_id=user_id))
-                    for row in rows or []:
-                        endpoints.append(row.model_dump(mode="json") if hasattr(row, "model_dump") else dict(row))
+                rows = await _maybe_await(direct_loader(user_id=user_id))
+                for row in rows or []:
+                    endpoints.append(row.model_dump(mode="json") if hasattr(row, "model_dump") else dict(row))
+            elif callable(getattr(provider, "create_serverless_endpoint_remote", None)):
+                seen_remote_providers.add(p_view.provider_id)
 
         if seen_remote_providers:
             db_rows = self.repo.list_endpoints(user_id, include_deleted=False)
@@ -365,11 +408,10 @@ class ServerlessService:
                 if remote:
                     w_cfg = remote.get("workers") if isinstance(remote.get("workers"), dict) else {}
                     max_w = _to_int_or(w_cfg.get("max"), _to_int_or(row.get("max_workers"), 1))
-                    synced_status = map_runpod_endpoint_status(remote.get("status"), max_workers=max_w)
+                    synced_status = _normalize_endpoint_status(provider, remote.get("status"), max_workers=max_w)
                     # Preserve local 'paused' status when upstream reports max=0
                     new_status_str = "paused" if row.get("status") == "paused" and max_w == 0 else synced_status.value
-                    resolve_url = getattr(getattr(provider, "serverless", None), "resolve_endpoint_url", None)
-                    ep_url = resolve_url(remote, str(rp_id)) if callable(resolve_url) else row.get("endpoint_url")
+                    ep_url = _resolve_endpoint_url(provider, remote, str(rp_id)) or row.get("endpoint_url")
                     if new_status_str != row.get("status") or (ep_url and ep_url != row.get("endpoint_url")):
                         updated = self.repo.update_endpoint(
                             user_id,
@@ -403,16 +445,16 @@ class ServerlessService:
                 remote = await _maybe_await(provider.get_serverless_endpoint_remote(str(rp_id), include_health=True))
                 w_cfg = remote.get("workers") if isinstance(remote.get("workers"), dict) else {}
                 max_w = _to_int_or(w_cfg.get("max"), _to_int_or(row.get("max_workers"), 1))
-                synced_status = map_runpod_endpoint_status(remote.get("status"), max_workers=max_w).value
+                synced_status = _normalize_endpoint_status(provider, remote.get("status"), max_workers=max_w).value
                 if row.get("status") == "paused" and max_w == 0:
                     synced_status = "paused"
                 active_w, req_cnt = _extract_worker_and_request_counts(
+                    provider,
                     remote,
                     fallback_active=_to_int_or(row.get("active_workers"), 0),
                     fallback_reqs=_to_int_or(row.get("request_count"), 0),
                 )
-                resolve_url = getattr(getattr(provider, "serverless", None), "resolve_endpoint_url", None)
-                ep_url = resolve_url(remote, str(rp_id)) if callable(resolve_url) else row.get("endpoint_url")
+                ep_url = _resolve_endpoint_url(provider, remote, str(rp_id)) or row.get("endpoint_url")
                 updated = self.repo.update_endpoint(
                     user_id,
                     row["id"],
@@ -547,9 +589,8 @@ class ServerlessService:
             raise
 
         rp_id = str(remote["id"])
-        resolve_url = getattr(getattr(provider, "serverless", None), "resolve_endpoint_url", None)
-        ep_url = resolve_url(remote, rp_id) if callable(resolve_url) else None
-        status_enum = map_runpod_endpoint_status(remote.get("status"), max_workers=request.max_workers)
+        ep_url = _resolve_endpoint_url(provider, remote, rp_id)
+        status_enum = _normalize_endpoint_status(provider, remote.get("status"), max_workers=request.max_workers)
         updated = self.repo.update_endpoint(
             user_id,
             row["id"],
@@ -606,7 +647,8 @@ class ServerlessService:
         if request.workload_config is not None:
             fields["workload_config"] = request.workload_config
         if request.env_vars is not None:
-            fields["env_var_keys"] = sorted(request.env_vars.keys())
+            existing_keys = {str(k) for k in (row.get("env_var_keys") or []) if k}
+            fields["env_var_keys"] = sorted(existing_keys | {str(k) for k in request.env_vars.keys() if k})
         if request.min_workers is not None:
             fields["min_workers"] = request.min_workers
             fields["saved_min_workers"] = request.min_workers
@@ -618,7 +660,7 @@ class ServerlessService:
         if request.execution_timeout_seconds is not None:
             fields["execution_timeout_seconds"] = request.execution_timeout_seconds
         if isinstance(remote, dict) and remote.get("status"):
-            fields["status"] = map_runpod_endpoint_status(remote.get("status"), max_workers=effective_max).value
+            fields["status"] = _normalize_endpoint_status(provider, remote.get("status"), max_workers=effective_max).value
 
         updated = self.repo.update_endpoint(user_id, row["id"], fields) or row
         self.repo.record_event(user_id, row["id"], "updated", "Updated serverless endpoint configuration.")
@@ -652,6 +694,7 @@ class ServerlessService:
                 raise ProviderUnsupportedOperationError(operation=op, provider_id=provider_id, capability=cap.value)
             health = await _maybe_await(tester(str(rp_id)))
             active_w, req_cnt = _extract_worker_and_request_counts(
+                provider,
                 {"_health": health},
                 fallback_active=_to_int_or(row.get("active_workers"), 0),
                 fallback_reqs=_to_int_or(row.get("request_count"), 0),
@@ -721,12 +764,12 @@ class ServerlessService:
             ProviderCapability.SERVERLESS_DELETE_ENDPOINT,
             "delete_serverless_endpoint",
         )
+        direct_del = getattr(provider, "delete_serverless_endpoint", None)
+        if callable(direct_del):
+            await _maybe_await(direct_del(user_id=user_id, endpoint_id=endpoint_id))
+            return
         deleter = getattr(provider, "delete_serverless_endpoint_remote", None)
         if not callable(deleter):
-            direct_del = getattr(provider, "delete_serverless_endpoint", None)
-            if callable(direct_del):
-                await _maybe_await(direct_del(user_id=user_id, endpoint_id=endpoint_id))
-                return
             raise ProviderUnsupportedOperationError(
                 operation="delete_serverless_endpoint",
                 provider_id=provider_id,
@@ -772,7 +815,7 @@ class ServerlessService:
             logger.warning("Job status sync skipped for %s: %s", row.get("provider_job_id"), err.message)
             return row
 
-        mapped_status = map_runpod_job_status(remote.get("status")).value
+        mapped_status = _normalize_job_status(provider, remote.get("status")).value
         exec_ms = _to_float_or_none(remote.get("executionTime"))
         duration = round(exec_ms / 1000.0, 3) if exec_ms is not None else _to_float_or_none(row.get("duration_seconds"))
         updates: Dict[str, Any] = {"status": mapped_status}
@@ -796,14 +839,13 @@ class ServerlessService:
             provider = self._safe_provider(p_view.provider_id)
             if provider is None or not provider.supports_capability(ProviderCapability.SERVERLESS_JOB_STATUS):
                 continue
-            if callable(getattr(provider, "submit_serverless_job_remote", None)):
+            direct_loader = getattr(provider, "list_serverless_jobs", None)
+            if callable(direct_loader):
+                rows = await _maybe_await(direct_loader(user_id=user_id, endpoint_id=endpoint_id))
+                for row in rows or []:
+                    jobs.append(row.model_dump(mode="json") if hasattr(row, "model_dump") else dict(row))
+            elif callable(getattr(provider, "submit_serverless_job_remote", None)):
                 has_remote = True
-            else:
-                direct_loader = getattr(provider, "list_serverless_jobs", None)
-                if callable(direct_loader):
-                    rows = await _maybe_await(direct_loader(user_id=user_id, endpoint_id=endpoint_id))
-                    for row in rows or []:
-                        jobs.append(row.model_dump(mode="json") if hasattr(row, "model_dump") else dict(row))
 
         if has_remote:
             if endpoint_id:
@@ -886,7 +928,7 @@ class ServerlessService:
                 "provider_endpoint_id": str(ep["provider_endpoint_id"]),
                 "provider_job_id": str(remote["id"]),
                 "endpoint_name": ep["name"],
-                "status": map_runpod_job_status(remote.get("status")).value,
+                "status": _normalize_job_status(provider, remote.get("status")).value,
                 "submitted_at": now_iso,
                 "duration_seconds": round(exec_ms / 1000.0, 3) if exec_ms is not None else None,
                 "result": remote.get("output"),
@@ -939,7 +981,7 @@ class ServerlessService:
         row = self.repo.get_job(user_id, job_id)
         if row is None or row["provider_id"] != provider_id:
             raise ServerlessNotFoundError("Serverless job not found.")
-        logs = await _maybe_await(fetcher(user_id=user_id, job_id=job_id))
+        logs = await _maybe_await(fetcher(user_id=user_id, job_id=str(row.get("provider_job_id") or job_id)))
         return list(logs or [])
 
     async def get_usage(self, user_id: str) -> Dict[str, Any]:
@@ -974,8 +1016,11 @@ class ServerlessService:
             if provider is None:
                 continue
 
+            direct_fetcher = getattr(provider, "get_serverless_usage", None)
             remote_billing = getattr(provider, "get_serverless_billing_remote", None)
-            if callable(remote_billing):
+            if callable(direct_fetcher):
+                report = await _maybe_await(direct_fetcher(user_id=user_id))
+            elif callable(remote_billing):
                 if all_user_endpoints is None:
                     all_user_endpoints = self.repo.list_endpoints(user_id, include_deleted=True)
                 owned_map = {
@@ -985,10 +1030,7 @@ class ServerlessService:
                 }
                 report = await _maybe_await(remote_billing(owned_endpoints=owned_map))
             else:
-                direct_fetcher = getattr(provider, "get_serverless_usage", None)
-                if not callable(direct_fetcher):
-                    continue
-                report = await _maybe_await(direct_fetcher(user_id=user_id))
+                continue
 
             if not isinstance(report, dict):
                 continue
