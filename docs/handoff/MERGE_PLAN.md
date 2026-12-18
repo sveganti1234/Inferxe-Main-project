@@ -67,7 +67,7 @@ Fixes 1 and 2 are `docs/handoff/patches/post-merge-frontend.patch` (checked agai
   1. `git diff HEAD > ../Inferxe_Local_Backups/pre-merge-<date>/working-tree.patch`.
   2. Copy every untracked file listed by `git status --porcelain` into the same folder.
   3. Record `sha256sum` of the three leftover files and `git stash list`.
-- **B. Commit local work on `development` (approval).** Suggested commits: (1) migrations 042–045 and `MIGRATIONS.md`, `migrate.py`, `test_migrations.py`, 021; (2) backend and notifications; (3) frontend; (4) docs and handoff. Use explicit paths, never `git add -A`. **Exclude:**
+- **B. Commit local work on `development` (approval).** *Done for the database part on 2026-12-17: `369c4dc` (migrations, registry, docs, handoff). Still uncommitted: the app changes (backend order/refund and checkout retirement, frontend checkout/orders/API keys/MarketplaceWorkspace, their tests, `.env.example`, `docs/WALLET_ORDERS_AND_REFUNDS.md`). Git refuses the merge while uncommitted files overlap upstream changes, so they need their own commit approval before step D.* Suggested commits: (1) migrations 042–045 and `MIGRATIONS.md`, `migrate.py`, `test_migrations.py`, 021; (2) backend and notifications; (3) frontend; (4) docs and handoff. Use explicit paths, never `git add -A`. **Exclude:**
   - `.rej` files, `conflict-supabaseApi.txt`;
   - `.claude/`, `.agents/`, `skills-lock.json`;
   - `backend/api/checkoutPricing.js` (nothing imports it since checkout was retired).

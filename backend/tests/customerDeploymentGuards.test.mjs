@@ -4,12 +4,14 @@ import crypto from 'node:crypto'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 
-// Provider-backed GPU deployments change state only through the provider; orders record that no payment was collected.
+// Provider-backed GPU deployments change state only through the provider; orders are priced by the server, never the client.
 process.env.SUPABASE_URL = 'http://127.0.0.1:9'
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-only-service-key'
 const { createSupabaseApiMiddleware, hashApiKeySecret } = await import('../api/supabaseApi.js')
 
-function fakeSupabase() {
+const LISTING_ID = '00000000-0000-4000-8000-0000000000a1'
+
+function fakeSupabase(hourlyPrice = 1000) {
   const deployments = [
     { id: 'dep-gpu', user_id: 'sub-a', status: 'running', provider_id: 'runpod', name: 'g', gpu_model: 'L4' },
     { id: 'dep-sim', user_id: 'sub-a', status: 'running', provider_id: null, name: 's', gpu_model: 'L4' },
@@ -21,6 +23,7 @@ function fakeSupabase() {
     from(table) {
       const st = { filters: {}, payload: null, op: 'select' }
       const run = async () => {
+        if (table === 'gpu_listings') return { data: { id: LISTING_ID, name: 'NVIDIA L4', vram: '24GB', gpu_model: 'L4', region: 'Mumbai', hourly_price: hourlyPrice, currency: 'INR', status: 'available' }, error: null }
         if (table === 'profiles') return { data: { user_id: 'sub-a', status: 'active', role: 'customer', organization_id: null }, error: null }
         if (table === 'deployments') {
           const hit = deployments.find((d) => Object.entries(st.filters).every(([f, v]) => d[f] === v))
@@ -91,22 +94,15 @@ test('restarting a deployment starts a new run: started_at is set and the old st
   assert.equal(dep.stopped_at, null)
 })
 
-test('an order records that the price is a client quote and no payment was collected', async () => {
+test('gateway GPU orders are retired: client totals and payment claims create nothing (410)', async () => {
   const supabase = fakeSupabase()
   const r = await call(supabase, 'POST', '/api/customer/orders', {
-    item_name: 'GPU', total_cost: 1180, details: { payment_status: 'Paid & Settled', transaction_id: 'TX-1234', gpu_model: 'L4' },
+    listing_id: LISTING_ID, duration_hours: 1, payment_method: 'card',
+    item_name: 'GPU', total_cost: 1, details: { payment_status: 'Paid & Settled', transaction_id: 'TX-1234', gpu_model: 'H100' },
   })
-  assert.equal(r.status, 201)
-  const { details } = supabase.writes[0].payload
-  assert.deepEqual([details.payment_status, details.transaction_id, details.price_source, details.gpu_model],
-    ['Not collected', null, 'client_quote', 'L4'])
-})
-
-test('an order total beyond numeric(14,2) is refused with 400 before any insert', async () => {
-  const supabase = fakeSupabase()
-  assert.equal((await call(supabase, 'POST', '/api/customer/orders', { item_name: 'GPU', total_cost: 1e15 })).status, 400)
-  assert.equal((await call(supabase, 'POST', '/api/customer/orders', { item_name: 'GPU', total_cost: 999999999999.99 })).status, 201)
-  assert.equal(supabase.writes.length, 1)
+  assert.equal(r.status, 410)
+  assert.equal(r.body.code, 'gpu_checkout_retired')
+  assert.deepEqual(supabase.writes, [])
 })
 
 test('API key hashes match the Python verifier: SHA-256 without a server secret, HMAC-SHA256 with one', () => {

@@ -14,6 +14,7 @@ The local branch `development` is 38 commits behind `origin/development` (`99651
 | `database/migrations/045_coupon_reserve.sql` | DB | atomic coupon reservation + attach/release (needs 038 GPU prepaid) |
 | `DATABASE_STATUS.md` | Anjana | what is done locally, tested, verified on throwaway PostgreSQL, and not yet verified on dev; blockers and owners |
 | `MERGE_PLAN.md` | Anjana | Gate 1: per-file conflict resolution, the three leftover files, steps and approvals, scratch verification |
+| `DEV_SQL_EDITOR_BATCHES.sql` | Anjana | the same checks as single-statement batches for the Supabase SQL Editor, plus who holds the pooler slots; tested locally |
 | `DEV_READONLY_VERIFICATION.sql` | Anjana | read-only dev checks before 038/042–045 (not run; tried on a local restore of the dev schema dump) |
 | `patches/post-merge-frontend.patch` | Anjana | after the merge: Rewards coupon list back in `marketplace.ts`, Rewards test updated for the Checkout notice |
 | `patches/post-merge-registry.patch` | Anjana | `migrate.py` entries for 038 GPU prepaid, 039–045 with dependencies (and a self-check that every dependency is registered); the 022 marker fix now comes from the local `migrate.py` change, not this patch; `test_migrations.py` lists, counts and the new §1j checks; `MIGRATIONS.md` rows and the corrected 038 "applied to dev" note |

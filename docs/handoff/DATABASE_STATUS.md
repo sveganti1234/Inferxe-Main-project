@@ -58,9 +58,55 @@ Apply order on dev: 038 GPU prepaid (if absent), 045, 044, 042 together with Diy
 
 ## 4. Development Supabase verification: NOT DONE
 
-Attempted 2026-12-17 with one guarded read-only session. The guard confirmed the target is project `iohvfpiadlonhyvkoohz`, not a listed production host. Four attempts over about 5 minutes were refused with `EMAXCONNSESSION` (session pooler `pool_size: 15` full). This machine held 3 of the 15 connections, from two local backend workers (uvicorn, started 13:28 and 13:55). No connection was made, no SQL ran, and no setting was changed.
+Attempted 2026-12-17 with one guarded read-only session. The guard confirmed the target is project `iohvfpiadlonhyvkoohz`, not a listed production host. Four attempts over about 5 minutes were refused with `EMAXCONNSESSION` (session pooler `pool_size: 15` full). This machine held 3 of the 15 connections, from two local backend workers (uvicorn, started 13:28 and 13:55). No connection was made, no SQL ran, and no setting was changed. A single re-check after the database commit (`369c4dc`) was refused the same way. This machine's 3 connections are your local dev servers: notifications (`uvicorn backend.notifications.main:app --port 8002 --reload`, 2 connections) and inference (`uvicorn inference.main:app --port 8001 --reload`, 1 connection). The other 12 are held elsewhere (teammates or deployed services).
 
-To unblock: when the pool has room (for example, stop the local backend workers yourself), set `MIGRATION_DATABASE_URL` by hand for one shell session, pointing at the development project. Then run `py -3.12 database/scripts/migrate.py status`, which uses a read-only session, and `psql -X -v ON_ERROR_STOP=0 -f docs/handoff/DEV_READONLY_VERIFICATION.sql`, which forces read-only. Before the merge, `migrate.py status` on this branch knows no 038–041 markers; query 1 of the SQL file covers them.
+**Attempt 3 (2026-12-17, with the whole local `npm run dev` stack stopped by Anjana):** this machine held **0** pooler connections (ports 8001/8002/8003 closed). The guard again confirmed project `iohvfpiadlonhyvkoohz`. The single connection was refused: `FATAL: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15`. All 15 session-mode slots are held by clients outside this machine. No SQL ran, so `migrate.py status` and `DEV_READONLY_VERIFICATION.sql` have **no results**, and whether 038 is present on dev is **still unknown**. Last evidence: the 2026-12-16 schema dump had no `coupons`, `coupon_redemptions` or `gpu_settle_reservation`.
+
+**Attempt 4 (2026-12-17, right after notifications briefly reconnected):** refused the same way within seconds. A slot frees only briefly before another client takes it. No further pooler attempts.
+
+**Next step: the Supabase Dashboard SQL Editor** (it doesn't use the session pooler). Run `docs/handoff/DEV_SQL_EDITOR_BATCHES.sql` one batch at a time:
+
+| Batch | What it answers |
+|---|---|
+| 0, 0b | who holds the 15 slots (`pg_stat_activity` by user, application, client, state, age) and the server's connection limits |
+| 1 | every migration's marker, as `migrate.py status` (+038–045) would report |
+| 2 | which 038–045 objects exist; **this is where 038 is confirmed or ruled out** |
+| 3 | 20 integrity, refund, wallet, security and admin checks, each with its expected value |
+| 4, 5 | providers, listings, orders, deployments, reservations and transactions snapshots |
+| 6 | coupons and redemptions (only if batch 2 shows `coupons`) |
+| 7 | names behind any non-zero security row |
+| 8 | admin roles, permissions per role, live sessions, audit actions in the last 30 days |
+
+Each batch is a single SELECT, ASCII only, and was tested on a local restore of the 12-16 dev schema, both as dumped and with 038 + 045 + 044 + 042 + 043 applied. Every batch ran (batch 6 fails without 038, by design). Paste the results back to complete this section.
+
+### 4a. Notifications `database_connected: false`: root cause
+
+- **Exact exception**, reproduced once with the service's own `get_connection_params()`: `OperationalError: connection to server at "aws-1-ap-northeast-1.pooler.supabase.com" (18.176.230.146), port 5432 failed: FATAL: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15`.
+- **Path:** notifications resolves `SUPABASE_DATABASE_URL` from `backend/.env` (no `NOTIFICATIONS_DATABASE_URL` or `DATABASE_URL` set). That is the development session pooler, port 5432, user `postgres.iohvfpiadlonhyvkoohz`, `sslmode=require`.
+- **Ruled out:** credentials and tenant (the pooler accepted them, then refused a slot), TLS, network, and our configuration.
+- **Why `database_pool_saturated` was false:** that flag only means our own in-process pool timed out. Any other error is swallowed, so the health payload can't name the cause.
+- **Affected while the pool is full:** everything on the notifications pool. That covers wallet balance and history, top-ups and payments, orders cancel/refund, notifications, RAG customer data, and the inference process's API-key auth lookups and notification writes. Also inference's SQLAlchemy store (GPU deployments, `deployment_events`, reconciler, GPU health history). Inference's health reports `ok` because it only probes Supabase REST. The Node gateway (`supabaseApi.js`) uses Supabase REST and is not affected.
+- **Leaks:** none found. Every checkout is a context manager that always returns the connection, and double or foreign returns are refused.
+- **Our contributing defect (fixed 2026-12-17, uncommitted):** the notifications pool kept every returned connection open indefinitely, up to `DB_POOL_SIZE` = 5 per process. The inference process carries a second copy of that pool, plus its own SQLAlchemy pool (1 + 2 overflow). One local stack could pin up to **13 of the 15** session slots while idle. The fix is in `backend/notifications/db.py`:
+  - keep at most `DB_POOL_MAX_IDLE` (default **1**) idle connections and close the rest on return; concurrency stays capped by `DB_POOL_SIZE`;
+  - tag connections `application_name = 'inferxe-notifications-db'`, so batch 0 can attribute slots.
+  - Tests: `test_db_pool.py` 61 passed (2 new tests, and the concurrency test now asserts simultaneous connections instead of total ever created). Notifications suite 403 passed. Inference tests using the pool: 13 passed.
+- **Not changed (teammate file):** `backend/inference/database.py` keeps one idle SQLAlchemy connection (`pool_size=1`). That is acceptable, and its owners can tag it with `application_name` too.
+
+### 4b. Session pooler investigation
+
+- **Capacity:** session-mode `pool_size` 15 (from the error). Server `max_connections` will show in batch 0b.
+- **Holders:** with the whole local stack stopped, all 15 were held externally, and a freed slot was re-taken within seconds. Batch 0 shows who. Likely candidates: teammates' local stacks running against the dev project (before this fix, up to 13 slots each), and any deployed backend whose `SUPABASE_DATABASE_URL` points at dev. `render.yaml` deploys `inferxe-backend` from `main`, and its URL is set in the Render dashboard, so check which project it uses.
+- **Transaction mode (port 6543):** the code already supports it. `db.py` skips its session `SET statement_timeout`, so set the timeout with `ALTER ROLE` instead. psycopg2 uses no server-side prepared statements, and the only advisory lock is `pg_advisory_xact_lock` (transaction-scoped). So the notifications and inference code are compatible. It is not a workaround while session clients pin all 15 server connections, though, because both modes draw on the same pool.
+- **Is a pool change necessary?** Not before batch 0. If the holders are stale, ending those sessions (your decision) is enough. If they are legitimate (several dev stacks, a deployed service), the options are:
+  - after this fix, each stack holds at most about 3 idle connections;
+  - move dev services to the transaction pooler (an env change per developer);
+  - raise the pool size (a settings change, bounded by the compute tier; your approval).
+
+### 4c. Drift found from the schema dump (confirm live with batch 7)
+
+`wallet_subpaisa_entries_wallet_tx_fkey` has no supporting index on dev. Migration 037 defines `wallet_subpaisa_entries_wallet_tx_idx`, but dev doesn't have it (037 was applied outside the rehearsal process, apparently from an earlier version). The fix, after approval, is one statement, and it changes no data:
+`CREATE INDEX CONCURRENTLY IF NOT EXISTS wallet_subpaisa_entries_wallet_tx_idx ON public.wallet_subpaisa_entries USING btree (wallet_transaction_id);`
 
 ## 5. Review findings
 
@@ -96,22 +142,34 @@ Remaining LLM items:
 3. `api_keys` has no per-key quota or spend limit (product decision; `rate_limit_counters` is generic).
 4. `llm_health_check_history` has no retention job (Sathvik's area; question only).
 
-## 6. Blockers and owners
+## 6. Business decisions (not decided here; nothing invented)
+
+1. Usage limits for INFERXE10, FRIEND15 and LAUNCH50: `max_uses`, `per_user_limit`, `valid_until`. Currently all are unlimited.
+2. Whether a failed launch leaves a visible `cancelled` order (Python follow-up 1).
+3. GPU listing quantity reservation: whether `quantity` is decremented per running deployment, and how capacity is released.
+4. Per-API-key quotas or spend limits (`api_keys` has none; `rate_limit_counters` is generic).
+5. Admin vs Super Admin boundaries and audit coverage. Which admin actions must write `audit_logs` beyond administrator wallet credits, and which provider/listing actions are Super Admin only. Upstream gates provider writes to `superadmin`.
+
+## 7. Blockers and owners
 
 | Blocker | Owner | Action |
 |---|---|---|
 | 038–041 and the registry exist only upstream | Anjana | approve Gate 1: commit local work, merge `origin/development` per `MERGE_PLAN.md` |
-| Dev read-only verification | Anjana / whoever holds pool connections | free pool slots, then approve or run the read-only check |
+| Dev read-only verification | Anjana (dashboard access) | run `DEV_SQL_EDITOR_BATCHES.sql` batches 0–8 in the SQL Editor and paste the results |
+| Session pooler full (all 15 slots external) | Anjana | read batch 0; end stale sessions or ask their owners (teammates, Render) to stop; decide on transaction mode or pool size only if holders are legitimate |
+| Notifications pool idle-slot fix | Anjana | commit `backend/notifications/db.py` + `test_db_pool.py` (tested, uncommitted) |
+| 037 index missing on dev (`wallet_subpaisa_entries_wallet_tx_idx`) | Anjana; tell the 037 author (diyal05) | confirm with batch 7, then approve the one `CREATE INDEX CONCURRENTLY` in §4c |
 | 038 GPU prepaid possibly absent on dev despite `MIGRATIONS.md` | Prepaid GPU billing owner + Anjana | confirm with the read-only check; apply 038 on dev if absent (approval) |
 | 042 needs the provider archive route to write `operational_status` | Diya | agree to and ship `DIYA_PROVIDER_STATUS_CHANGE_REQUEST.md` with 042 |
 | Coupon fail-closed in Python | Python prepaid owners | agree to `patches/python-coupon-fail-closed.patch`; deploy after 045 |
 | Coupon limits; visible `cancelled` orders for failed launches; listing quantity reservation | Business | decide values / policy |
 | Catalogue read switched to `customer_gpu_catalog` | Anjana | small gateway change after 043 is on dev |
 
-## 7. Ready for final integration?
+## 8. Ready for final integration?
 
 **No, not yet.** The local database work is implemented and passes every local and throwaway-PostgreSQL test. Final integration still needs:
 - the Gate 1 merge;
-- the dev read-only verification;
+- the dev read-only verification (SQL Editor batches), including whether 038 is applied;
+- a free session-pooler slot for the local services (notifications and inference's Postgres store fail while it is full);
 - the dev migration applications, each approved separately;
 - Diya's and the Python owners' changes.
