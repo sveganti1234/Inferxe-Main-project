@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Activity,
   AlertCircle,
+  Bot,
   Building2,
   Check,
   ChevronLeft,
@@ -27,6 +28,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
+import {
+  LlmProvidersDashboard,
+  useLlmProviderOverview,
+} from './LlmProviderOverviewWorkspace'
 import {
   approveProvider,
   deleteProvider,
@@ -403,6 +408,19 @@ export default function ProviderOverviewSection({
   const rangeStart = totalFiltered === 0 ? 0 : pageOffset + 1
   const rangeEnd = Math.min(pageOffset + providers.length, totalFiltered)
 
+  const [searchParams, setSearchParams] = useSearchParams()
+  const rawSection = (searchParams.get('tab') || searchParams.get('section') || '').trim().toLowerCase()
+  const activeSection: 'gpu' | 'llm' = rawSection === 'llm' ? 'llm' : 'gpu'
+
+  const handleSectionSwitch = (nextSection: 'gpu' | 'llm') => {
+    const next = new URLSearchParams(searchParams)
+    next.delete('section')
+    if (nextSection === 'gpu') next.delete('tab')
+    else next.set('tab', 'llm')
+    setSearchParams(next, { replace: true })
+  }
+
+  const llmOverview = useLlmProviderOverview({ enabled: activeSection === 'llm' })
   const totalListingsGpus = listings.reduce((sum, l) => sum + l.quantity, 0)
   const availableListings = listings.filter((l) => l.status === 'Available')
   const availableListingsGpus = availableListings.reduce((sum, l) => sum + l.quantity, 0)
@@ -413,57 +431,93 @@ export default function ProviderOverviewSection({
 
   return (
     <>
-      <div className="mw-toolbar">
-        <div>
-          <h2>GPU Provider Workspace</h2>
-          <p>Manage hardware supply, monitor workload allocations, and review earnings across Indian clusters.</p>
-        </div>
-        {isSuperAdmin && (
-          <Link
-            className="dash-btn-primary mw-primary"
-            to="/dashboard/provider/onboarding"
-            style={{ padding: '10px 18px', fontSize: '0.86rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}
+      <div className="mw-provider-tab-bar">
+        <div className="dash-console-tabs mw-provider-tabs" role="tablist" aria-label="Provider Categories">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'gpu'}
+            className={`dash-console-tab ${activeSection === 'gpu' ? 'is-active' : ''}`}
+            onClick={() => handleSectionSwitch('gpu')}
           >
-            <Plus size={16} />
-            <span>Onboard Datacenter</span>
-          </Link>
-        )}
+            <Cpu size={15} />
+            <span>GPU Providers</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'llm'}
+            className={`dash-console-tab ${activeSection === 'llm' ? 'is-active' : ''}`}
+            onClick={() => handleSectionSwitch('llm')}
+          >
+            <Bot size={15} />
+            <span>LLM Providers</span>
+          </button>
+        </div>
       </div>
 
-      <div className="mw-stat-grid">
-        <div className="mw-metric">
-          <div className="mw-metric-top">
-            <span>Listed Nodes</span>
-            <span className="mw-icon-box"><Cpu /></span>
+      {activeSection === 'llm' ? (
+        <LlmProvidersDashboard
+          model={llmOverview.model}
+          loading={llmOverview.loading}
+          runningCheck={llmOverview.runningCheck}
+          actionFeedback={llmOverview.actionFeedback}
+          onRefresh={llmOverview.refresh}
+          onRunHealthCheck={() => void llmOverview.triggerHealthCheck()}
+        />
+      ) : (
+        <div className="mw-provider-tab-panel" role="tabpanel" aria-label="GPU Providers Dashboard">
+          <div className="mw-toolbar">
+            <div>
+              <h2>GPU Provider Workspace</h2>
+              <p>Manage hardware supply, monitor workload allocations, and review earnings across Indian clusters.</p>
+            </div>
+            {isSuperAdmin && (
+              <Link
+                className="dash-btn-primary mw-primary"
+                to="/dashboard/provider/onboarding"
+                style={{ padding: '10px 18px', fontSize: '0.86rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}
+              >
+                <Plus size={16} />
+                <span>Onboard Datacenter</span>
+              </Link>
+            )}
           </div>
-          <strong>{listings.length}</strong>
-          <small>{totalListingsGpus} total GPUs</small>
-        </div>
-        <div className="mw-metric">
-          <div className="mw-metric-top">
-            <span>Available GPUs</span>
-            <span className="mw-icon-box"><Server /></span>
+
+          <div className="mw-stat-grid">
+            <div className="mw-metric">
+              <div className="mw-metric-top">
+                <span>Listed Nodes</span>
+                <span className="mw-icon-box"><Cpu /></span>
+              </div>
+              <strong>{listings.length}</strong>
+              <small>{totalListingsGpus} total GPUs</small>
+            </div>
+            <div className="mw-metric">
+              <div className="mw-metric-top">
+                <span>Available GPUs</span>
+                <span className="mw-icon-box"><Server /></span>
+              </div>
+              <strong>{availableListingsGpus}</strong>
+              <small style={{ color: 'var(--brand-hi)' }}>Live for placement</small>
+            </div>
+            <div className="mw-metric">
+              <div className="mw-metric-top">
+                <span>Monthly Gross (Est.)</span>
+                <span className="mw-icon-box"><CircleDollarSign /></span>
+              </div>
+              <strong>{money(monthlyGrossEstimate)}</strong>
+              <small>8h/day utilization assumption</small>
+            </div>
+            <div className="mw-metric">
+              <div className="mw-metric-top">
+                <span>Integration State</span>
+                <span className="mw-icon-box"><ShieldCheck /></span>
+              </div>
+              <strong>Demo Mode</strong>
+              <small>Adapter contract verified</small>
+            </div>
           </div>
-          <strong>{availableListingsGpus}</strong>
-          <small style={{ color: 'var(--brand-hi)' }}>Live for placement</small>
-        </div>
-        <div className="mw-metric">
-          <div className="mw-metric-top">
-            <span>Monthly Gross (Est.)</span>
-            <span className="mw-icon-box"><CircleDollarSign /></span>
-          </div>
-          <strong>{money(monthlyGrossEstimate)}</strong>
-          <small>8h/day utilization assumption</small>
-        </div>
-        <div className="mw-metric">
-          <div className="mw-metric-top">
-            <span>Integration State</span>
-            <span className="mw-icon-box"><ShieldCheck /></span>
-          </div>
-          <strong>Demo Mode</strong>
-          <small>Adapter contract verified</small>
-        </div>
-      </div>
 
       <div className="mw-toolbar mw-provider-page-header" style={{ marginTop: 8 }}>
         <div>
@@ -716,6 +770,8 @@ export default function ProviderOverviewSection({
           </div>
         </div>
       </div>
+        </div>
+      )}
 
       {/* Large Centered Provider Details Modal (also hosts integrated Edit transition) */}
       {selectedProvider && (() => {

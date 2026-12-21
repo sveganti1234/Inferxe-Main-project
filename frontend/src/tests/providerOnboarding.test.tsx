@@ -1656,4 +1656,339 @@ describe('ProviderOnboardingForm Auto-Save', () => {
     expect(host.querySelectorAll('.mw-field-error')).toHaveLength(0)
     expect(host.querySelector('[role="alert"]')).toBeNull()
   })
+
+  it('switches cleanly between GPU Providers and LLM Providers tabs without showing both dashboards simultaneously', async () => {
+    localStorage.setItem(
+      'inferxe_auth_session',
+      JSON.stringify({
+        token: 'admin-cookie-session',
+        expiresAt: Date.now() + 3600_000,
+        user: {
+          id: 'super-1',
+          fullName: 'Super Admin',
+          email: 'super@inferxe.com',
+          username: 'super',
+          role: 'superadmin',
+        },
+      }),
+    )
+
+    let healthCheckPostCount = 0
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.startsWith('/api/admin/providers?')) {
+        return jsonResponse(200, {
+          ok: true,
+          providers: [sampleProvider],
+          total: 1,
+          counts: { total: 1, draft: 1, submitted: 0, under_review: 0, approved: 0, rejected: 0 },
+          pagination: { limit: 10, offset: 0, total: 1 },
+        })
+      }
+      if (url.startsWith('/api/admin/data/console/llm')) {
+        return jsonResponse(200, {
+          ok: true,
+          range: '24H',
+          generated_at: '2026-12-18T10:00:00Z',
+          kpis: {
+            active_models: 3,
+            catalog_models: 5,
+            total_models: 5,
+            total_requests: 1284,
+            raw_requests: 1284,
+            success_requests: 1260,
+            failed_requests: 24,
+            success_rate_pct: 98.1,
+            failure_rate_pct: 1.9,
+            total_input_tokens: 45000,
+            total_output_tokens: 32000,
+            total_tokens: 77000,
+            avg_latency_ms: 412,
+            p95_latency_ms: 890,
+            avg_throughput_tok_s: 84.5,
+            total_llm_cost: 42.5,
+          },
+          telemetry_points: [],
+          providers: [
+            {
+              provider_id: 'nvidia',
+              display_name: 'NVIDIA NIM',
+              configured: true,
+              in_catalog: true,
+              requests: 1000,
+              success_requests: 995,
+              failed_requests: 5,
+              success_rate_pct: 99.5,
+              avg_latency_ms: 380,
+              p95_latency_ms: 720,
+              throughput_tok_s: 92,
+              input_tokens: 30000,
+              output_tokens: 22000,
+              total_cost: 30,
+            },
+            {
+              provider_id: 'groq',
+              display_name: 'Groq Cloud',
+              configured: true,
+              in_catalog: true,
+              requests: 284,
+              success_requests: 265,
+              failed_requests: 19,
+              success_rate_pct: 93.3,
+              avg_latency_ms: 520,
+              p95_latency_ms: 1120,
+              throughput_tok_s: 110,
+              input_tokens: 15000,
+              output_tokens: 10000,
+              total_cost: 12.5,
+            },
+            {
+              provider_id: 'cerebras',
+              display_name: 'Cerebras',
+              configured: false,
+              in_catalog: true,
+              requests: 0,
+              success_requests: 0,
+              failed_requests: 0,
+              success_rate_pct: null,
+              avg_latency_ms: null,
+              p95_latency_ms: null,
+              throughput_tok_s: null,
+              input_tokens: 0,
+              output_tokens: 0,
+              total_cost: 0,
+            },
+          ],
+          models: [
+            { id: 'nvidia/llama-3.3-70b', provider: 'nvidia', enabled: true, in_catalog: true, requests: 600, success_requests: 598, failed_requests: 2, success_rate_pct: 99.7, avg_latency_ms: 350, total_tokens: 30000, cost: 18 },
+            { id: 'nvidia/mixtral-8x22b', provider: 'nvidia', enabled: true, in_catalog: true, requests: 400, success_requests: 397, failed_requests: 3, success_rate_pct: 99.3, avg_latency_ms: 410, total_tokens: 22000, cost: 12 },
+            { id: 'groq/llama-3.1-8b', provider: 'groq', enabled: true, in_catalog: true, requests: 284, success_requests: 265, failed_requests: 19, success_rate_pct: 93.3, avg_latency_ms: 520, total_tokens: 25000, cost: 12.5 },
+            { id: 'cerebras/llama-3.1-70b', provider: 'cerebras', enabled: false, in_catalog: true, requests: 0, success_requests: 0, failed_requests: 0, success_rate_pct: null, avg_latency_ms: null, total_tokens: 0, cost: 0 },
+            { id: 'cerebras/qwen-2.5-32b', provider: 'cerebras', enabled: false, in_catalog: true, requests: 0, success_requests: 0, failed_requests: 0, success_rate_pct: null, avg_latency_ms: null, total_tokens: 0, cost: 0 },
+          ],
+          recent_requests: [],
+          warnings: [],
+        })
+      }
+      if (url === '/api/v1/llm/health/') {
+        return jsonResponse(200, {
+          overall_status: 'degraded',
+          total_providers: 3,
+          healthy_count: 1,
+          degraded_count: 0,
+          unhealthy_count: 1,
+          unknown_count: 1,
+          providers: [
+            {
+              provider_id: 'nvidia',
+              display_name: 'NVIDIA NIM',
+              status: 'healthy',
+              score: 99,
+              latency_ms: 340,
+              configured: true,
+              enabled: true,
+              check_results: [],
+              errors: [],
+              checked_at: '2026-12-18T09:59:00Z',
+            },
+            {
+              provider_id: 'groq',
+              display_name: 'Groq Cloud',
+              status: 'unhealthy',
+              score: 30,
+              latency_ms: 910,
+              configured: true,
+              enabled: true,
+              check_results: [],
+              errors: ['Upstream HTTP 503'],
+              checked_at: '2026-12-18T09:59:00Z',
+            },
+            {
+              provider_id: 'openai_compatible',
+              display_name: 'OpenAI Compatible',
+              status: 'unknown',
+              score: null,
+              latency_ms: null,
+              configured: true,
+              enabled: false,
+              check_results: [],
+              errors: [],
+              checked_at: '2026-12-18T09:59:00Z',
+            },
+          ],
+        })
+      }
+      if (url === '/api/v1/llm/health/providers/nvidia') {
+        return jsonResponse(200, {
+          provider_id: 'nvidia',
+          display_name: 'NVIDIA NIM',
+          status: 'healthy',
+          score: 99,
+          latency_ms: 340,
+          configured: true,
+          enabled: true,
+          check_results: [{ check_name: 'models_endpoint', status: 'healthy', message: 'HTTP 200 OK', latency_ms: 340 }],
+          errors: [],
+          checked_at: '2026-12-18T09:59:00Z',
+        })
+      }
+      if (url === '/api/v1/llm/health/check' && method === 'POST') {
+        healthCheckPostCount += 1
+        return jsonResponse(200, {
+          overall_status: 'healthy',
+          total_providers: 3,
+          healthy_count: 3,
+          degraded_count: 0,
+          unhealthy_count: 0,
+          unknown_count: 0,
+          providers: [],
+        })
+      }
+      return jsonResponse(404, { ok: false })
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/dashboard/provider']}>
+          <ProviderOverviewSection
+            listings={[{ id: 'l1', name: 'NVIDIA H100', vram: '80 GB', region: 'Mumbai', quantity: 4, price: 220, status: 'Available' }]}
+            money={(v) => `₹${v ?? 0}`}
+            flash={vi.fn()}
+            isSuperAdmin={true}
+          />
+        </MemoryRouter>,
+      )
+    })
+    await flushUi()
+
+    // No side-by-side workspace grid; top-level segmented tabs shown instead
+    expect(host.querySelector('.mw-provider-workspaces-grid')).toBeNull()
+    const tablist = host.querySelector('[role="tablist"][aria-label="Provider Categories"]')!
+    expect(tablist).toBeTruthy()
+    const gpuTab = [...tablist.querySelectorAll('button')].find((b) => b.textContent?.includes('GPU Providers'))!
+    const llmTab = [...tablist.querySelectorAll('button')].find((b) => b.textContent?.includes('LLM Providers'))!
+    expect(gpuTab.getAttribute('aria-selected')).toBe('true')
+    expect(llmTab.getAttribute('aria-selected')).toBe('false')
+
+    // GPU tab active -> ONLY full GPU dashboard visible, NO LLM dashboard visible simultaneously
+    expect(host.querySelector('[role="tabpanel"][aria-label="GPU Providers Dashboard"]')).toBeTruthy()
+    expect(host.querySelector('[role="tabpanel"][aria-label="LLM Providers Dashboard"]')).toBeNull()
+    expect(host.textContent).toContain('GPU Provider Workspace')
+    expect(host.textContent).toContain('Datacenter Providers')
+    expect(host.textContent).toContain('GPU Inventory Summary')
+    expect(host.textContent).toContain('Provider Operations')
+
+    // Switch to LLM Providers tab
+    await act(async () => {
+      llmTab.click()
+    })
+    await flushUi()
+
+    expect(gpuTab.getAttribute('aria-selected')).toBe('false')
+    expect(llmTab.getAttribute('aria-selected')).toBe('true')
+    expect(host.querySelector('[role="tabpanel"][aria-label="GPU Providers Dashboard"]')).toBeNull()
+    const llmDashboard = host.querySelector('[role="tabpanel"][aria-label="LLM Providers Dashboard"]')!
+    expect(llmDashboard).toBeTruthy()
+
+    // Dedicated LLM Provider Management dashboard metrics, telemetry strip, providers & catalogue
+    expect(llmDashboard.textContent).toContain('LLM Provider Workspace')
+    expect(llmDashboard.textContent).toContain('Configured Providers')
+    expect(llmDashboard.textContent).toContain('1 disabled · 1 failed health')
+    expect(llmDashboard.textContent).toContain('5 catalog · 5 observed')
+    expect(llmDashboard.textContent).toContain('1,284')
+    expect(llmDashboard.textContent).toContain('77.0K') // total tokens
+    expect(llmDashboard.textContent).toContain('412 ms')
+    expect(llmDashboard.textContent).toContain('84.5 tok/s')
+    expect(llmDashboard.textContent).toContain('NVIDIA NIM')
+    expect(llmDashboard.textContent).toContain('Groq Cloud')
+    expect(llmDashboard.textContent).toContain('Failed Health Check')
+    expect(llmDashboard.textContent).toContain('OpenAI Compatible')
+    expect(llmDashboard.textContent).toContain('Cerebras')
+    expect(llmDashboard.textContent).toContain('Available Model Catalogue')
+    expect(llmDashboard.textContent).toContain('nvidia/llama-3.3-70b')
+
+    // Click Inspect on NVIDIA NIM -> opens LLM Provider Details modal with probe checks & models
+    const nvidiaInspect = [...llmDashboard.querySelectorAll('.mw-llm-row button')][0] as HTMLButtonElement
+    await act(async () => {
+      nvidiaInspect.click()
+    })
+    await flushUi()
+    const detailDialog = host.querySelector('[role="dialog"][aria-label="LLM Provider Details"]')!
+    expect(detailDialog).toBeTruthy()
+    expect(detailDialog.textContent).toContain('models_endpoint')
+    expect(detailDialog.textContent).toContain('nvidia/mixtral-8x22b')
+
+    const closeBtn = detailDialog.querySelector('button[aria-label="Close provider details"]') as HTMLButtonElement
+    await act(async () => {
+      closeBtn.click()
+    })
+    await flushUi()
+
+    // Run Health Check triggers real POST /api/v1/llm/health/check
+    const checkBtn = [...llmDashboard.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Run Health Check'),
+    ) as HTMLButtonElement
+    await act(async () => {
+      checkBtn.click()
+    })
+    await flushUi()
+    expect(healthCheckPostCount).toBe(1)
+    expect(llmDashboard.textContent).toContain('Health check complete: 3 healthy')
+
+    // Switch back to GPU Providers tab -> restores full GPU dashboard without LLM dashboard
+    await act(async () => {
+      gpuTab.click()
+    })
+    await flushUi()
+    expect(host.querySelector('[role="tabpanel"][aria-label="GPU Providers Dashboard"]')).toBeTruthy()
+    expect(host.querySelector('[role="tabpanel"][aria-label="LLM Providers Dashboard"]')).toBeNull()
+  })
+
+  it('shows honest unavailable state when LLM Providers tab endpoints fail without breaking GPU Providers', async () => {
+    mockFetch.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.startsWith('/api/admin/providers?')) {
+        return jsonResponse(200, {
+          ok: true,
+          providers: [sampleProvider],
+          total: 1,
+          counts: { total: 1, draft: 1, submitted: 0, under_review: 0, approved: 0, rejected: 0 },
+          pagination: { limit: 10, offset: 0, total: 1 },
+        })
+      }
+      return jsonResponse(503, { ok: false, error: 'Service unavailable' })
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/dashboard/provider?tab=llm']}>
+          <ProviderOverviewSection
+            listings={[{ id: 'l1', name: 'NVIDIA H100', vram: '80 GB', region: 'Mumbai', quantity: 4, price: 220, status: 'Available' }]}
+            money={(v) => `₹${v ?? 0}`}
+            flash={vi.fn()}
+            isSuperAdmin={false}
+          />
+        </MemoryRouter>,
+      )
+    })
+    await flushUi()
+
+    const llmDashboard = host.querySelector('[role="tabpanel"][aria-label="LLM Providers Dashboard"]')!
+    expect(llmDashboard).toBeTruthy()
+    expect(llmDashboard.textContent).toContain('Registry unavailable')
+    expect(llmDashboard.textContent).toContain('Catalogue unavailable')
+    expect(llmDashboard.textContent).toContain('LLM Provider Data Unavailable')
+    expect(llmDashboard.textContent).toContain('Model Catalogue Unavailable')
+
+    // Switching back to GPU Providers still renders GPU supply intact
+    const gpuTab = [...host.querySelectorAll('[role="tablist"] button')].find((b) =>
+      b.textContent?.includes('GPU Providers'),
+    ) as HTMLButtonElement
+    await act(async () => {
+      gpuTab.click()
+    })
+    await flushUi()
+    expect(host.querySelector('[role="tabpanel"][aria-label="GPU Providers Dashboard"]')?.textContent).toContain('4 total GPUs')
+  })
 })

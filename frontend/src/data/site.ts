@@ -111,7 +111,7 @@ export const PAGE_INDEX = [
   { to: '/dashboard/app/settings', title: 'Settings · Dashboard', kw: 'settings account profile password quotas budget preferences workspace organization' },
   { to: '/dashboard/users', title: 'Users Directory · Dashboard', kw: 'dashboard users list directory accounts members' },
   { to: '/dashboard/provider', title: 'Provider Management · Admin Portal', kw: 'provider management supply hardware listings admin' },
-  { to: '/dashboard/provider/listings', title: 'GPU Inventory & Listings', kw: 'provider gpu listings hardware sell supply' },
+  { to: '/dashboard/provider/listings', title: 'Listings', kw: 'provider gpu llm listings models hardware sell supply' },
   { to: '/dashboard/provider/capacity', title: 'Capacity & Health', kw: 'provider capacity health maintenance nodes' },
   { to: '/dashboard/provider/earnings', title: 'Earnings & Payouts', kw: 'provider earnings payouts revenue gross net' },
   { to: '/login', title: 'Sign In · Console Authentication', kw: 'sign in login account authentication console session' },

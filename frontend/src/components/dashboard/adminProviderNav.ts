@@ -5,7 +5,7 @@
  */
 export const ADMIN_PROVIDER_NAV = [
   { label: 'Provider Overview', to: '/dashboard/provider' },
-  { label: 'GPU Listings', to: '/dashboard/provider/listings' },
+  { label: 'Listings', to: '/dashboard/provider/listings' },
   { label: 'Workloads', to: '/dashboard/provider/workloads' },
   { label: 'Provider Analytics', to: '/dashboard/provider/analytics' },
   { label: 'Earnings & Payouts', to: '/dashboard/provider/earnings' },

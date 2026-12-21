@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ProviderAnalyticsView } from '../../components/dashboard/ProviderAnalyticsView'
-import { useLocation, Link, useNavigate } from 'react-router-dom'
+import { useLocation, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
-  Activity, Archive, ArrowDownToLine, ArrowUpDown, Bell, Check, ChevronDown, ChevronRight,
+  Activity, Archive, ArrowDownToLine, ArrowUpDown, Bell, Bot, Check, ChevronDown, ChevronRight,
   CircleDollarSign, Copy, Cpu, Download, Eye, EyeOff, FileText,
   Heart, Info, KeyRound, LayoutGrid, List, Lock, MapPin, Play, Plus,
   Search, Server, Share2, ShieldCheck, Terminal,
@@ -33,6 +33,7 @@ import { SovereignNodesMap } from '../../components/dashboard/SovereignNodesMap'
 import { InteractivePriceHistoryChart, type PriceHistoryRange, type GpuModel } from '../../components/dashboard/InteractivePriceHistoryChart'
 import ProviderOverviewSection from '../../components/dashboard/ProviderOverviewSection'
 import ProviderOnboardingForm from '../../components/dashboard/ProviderOnboardingForm'
+import LlmListingsWorkspace from '../../components/dashboard/LlmListingsWorkspace'
 
 type Listing = {
   id: string
@@ -276,9 +277,9 @@ const pageInfo: Record<string, { title: string; description: string; group: 'cus
   reviews: { title: 'Reviews & Notes', description: 'Rate completed orders and keep private notes about GPUs and providers.', group: 'customer' },
   rewards: { title: 'Rewards & Discounts', description: 'Referral discounts, coupon codes and creator trial codes.', group: 'customer' },
   faq: { title: 'FAQ & Support Hub', description: 'Frequently asked questions, architecture guidelines, and support.', group: 'customer' },
-  provider: { title: 'Provider Overview', description: 'Review datacenter provider applications, onboarding status, and operational supply.', group: 'admin' },
+  provider: { title: 'Provider Overview', description: 'Monitor GPU datacenter supply and LLM inference providers, onboarding status, and gateway health.', group: 'admin' },
   'provider/onboarding': { title: 'Provider Onboarding', description: 'Create, edit, and submit datacenter provider profiles persisted in Supabase.', group: 'admin' },
-  'provider/listings': { title: 'GPU Listings', description: 'Add, edit, pause or remove GPU listings in demo mode.', group: 'admin' },
+  'provider/listings': { title: 'Listings', description: 'Manage GPU hardware listings and inspect LLM gateway model listings.', group: 'admin' },
   'provider/capacity': { title: 'Capacity & Health', description: 'Review sample capacity, availability and maintenance status.', group: 'admin' },
   'provider/workloads': { title: 'Workloads', description: 'Review example workloads allocated to your listed GPUs.', group: 'admin' },
   'provider/analytics': { title: 'Provider Analytics', description: 'Inspect illustrative utilization, uptime and workload performance.', group: 'admin' },
@@ -290,8 +291,18 @@ const pageInfo: Record<string, { title: string; description: string; group: 'cus
 export default function MarketplaceWorkspace() {
   const location = useLocation()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const rawRoute = location.pathname.replace('/dashboard/', '').replace(/^\/+|\/+$/g, '') || 'customer'
   const route = rawRoute === 'overview' ? 'customer' : rawRoute
+  const rawListingsTab = (searchParams.get('tab') || searchParams.get('section') || '').trim().toLowerCase()
+  const activeListingsTab: 'gpu' | 'llm' = rawListingsTab === 'llm' ? 'llm' : 'gpu'
+  const handleListingsTabSwitch = (nextTab: 'gpu' | 'llm') => {
+    const next = new URLSearchParams(searchParams)
+    next.delete('section')
+    if (nextTab === 'gpu') next.delete('tab')
+    else next.set('tab', 'llm')
+    setSearchParams(next, { replace: true })
+  }
   const onboardingProviderId = useMemo(
     () => new URLSearchParams(location.search).get('id'),
     [location.search],
@@ -2578,10 +2589,39 @@ type ToastNotice = {
         )}
 
         {/* ───────────────────────────────────────────────────────────
-            12. PROVIDER GPU LISTINGS (route === 'provider/listings')
+            12. PROVIDER LISTINGS (route === 'provider/listings')
             ─────────────────────────────────────────────────────────── */}
         {route === 'provider/listings' && (
           <>
+            <div className="mw-provider-tab-bar">
+              <div className="dash-console-tabs mw-provider-tabs" role="tablist" aria-label="Listing Categories">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeListingsTab === 'gpu'}
+                  className={`dash-console-tab ${activeListingsTab === 'gpu' ? 'is-active' : ''}`}
+                  onClick={() => handleListingsTabSwitch('gpu')}
+                >
+                  <Cpu size={15} />
+                  <span>GPU Listings</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeListingsTab === 'llm'}
+                  className={`dash-console-tab ${activeListingsTab === 'llm' ? 'is-active' : ''}`}
+                  onClick={() => handleListingsTabSwitch('llm')}
+                >
+                  <Bot size={15} />
+                  <span>LLM Listings</span>
+                </button>
+              </div>
+            </div>
+
+            {activeListingsTab === 'llm' ? (
+              <LlmListingsWorkspace />
+            ) : (
+              <div className="mw-provider-tab-panel" role="tabpanel" aria-label="GPU Listings Workspace">
             <div className="mw-toolbar">
               <div>
                 <h2>GPU Inventory & Listings</h2>
@@ -2757,6 +2797,8 @@ type ToastNotice = {
                 </table>
               </div>
             </div>
+              </div>
+            )}
           </>
         )}
 
