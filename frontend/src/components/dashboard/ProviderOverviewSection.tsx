@@ -54,6 +54,54 @@ import {
   ACTIVE_PROVIDER_DRAFT_ID_KEY,
   PROVIDER_DRAFT_BACKUP_KEY,
 } from './ProviderOnboardingForm'
+import { fetchGpuProviders, type GpuProviderStatus } from '../../features/customer/data/serviceClients'
+
+type IntegrationTone = 'ok' | 'warn' | 'error' | 'muted'
+const INTEGRATION_TONE_COLOR: Record<IntegrationTone, string | undefined> = {
+  ok: 'var(--brand-hi)',
+  warn: 'var(--amber)',
+  error: 'var(--red)',
+  muted: undefined,
+}
+
+const PROVIDER_PROBLEM_TEXT: Record<string, string> = {
+  missing_credentials: 'credentials missing',
+  disabled: 'disabled',
+  unavailable: 'unreachable',
+  initialization_failed: 'failed to load',
+}
+
+/**
+ * Card-level Integration State from /api/v1/gpu/providers. "Ready" means enabled + configured;
+ * that endpoint does not probe connectivity (/gpu/providers/health does, on demand).
+ */
+export function summarizeGpuIntegrations(providers: GpuProviderStatus[]): {
+  label: string
+  detail: string
+  tone: IntegrationTone
+} {
+  const enabledReal = providers.filter((p) => p.enabled && !p.is_mock)
+  const ready = enabledReal.filter((p) => p.configured && (p.status === 'enabled' || p.status === 'connected'))
+  const problems = enabledReal.filter((p) => !ready.includes(p))
+  const readyText = `${ready.length} of ${enabledReal.length} provider${enabledReal.length === 1 ? '' : 's'} ready`
+
+  if (enabledReal.length > 0 && problems.length === 0) {
+    return { label: 'Live', detail: readyText, tone: 'ok' }
+  }
+  if (problems.length > 0) {
+    const first = problems[0]
+    const why = PROVIDER_PROBLEM_TEXT[first.status] ?? (first.configured ? first.status : 'credentials missing')
+    return {
+      label: 'Degraded',
+      detail: `${readyText} · ${first.display_name || first.provider_id}: ${why}`,
+      tone: ready.length > 0 ? 'warn' : 'error',
+    }
+  }
+  if (providers.some((p) => p.enabled && p.is_mock)) {
+    return { label: 'Mock Only', detail: 'No real GPU provider configured', tone: 'warn' }
+  }
+  return { label: 'Not Configured', detail: 'No GPU provider adapter enabled', tone: 'muted' }
+}
 
 interface ListingSummary {
   id: string
@@ -421,6 +469,33 @@ export default function ProviderOverviewSection({
   }
 
   const llmOverview = useLlmProviderOverview({ enabled: activeSection === 'llm' })
+
+  const [gpuProviderState, setGpuProviderState] = useState<
+    { status: 'loading' } | { status: 'ready'; providers: GpuProviderStatus[] } | { status: 'error'; message: string }
+  >({ status: 'loading' })
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetchGpuProviders(controller.signal)
+      .then((providers) => {
+        if (!controller.signal.aborted) setGpuProviderState({ status: 'ready', providers })
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return
+        setGpuProviderState({
+          status: 'error',
+          message: err instanceof Error && err.message ? err.message : 'Could not load provider status',
+        })
+      })
+    return () => controller.abort()
+  }, [])
+
+  const integration =
+    gpuProviderState.status === 'loading'
+      ? { label: 'Checking…', detail: 'Loading GPU provider status', tone: 'muted' as const }
+      : gpuProviderState.status === 'error'
+        ? { label: 'Status Unavailable', detail: gpuProviderState.message, tone: 'error' as const }
+        : summarizeGpuIntegrations(gpuProviderState.providers)
   const totalListingsGpus = listings.reduce((sum, l) => sum + l.quantity, 0)
   const availableListings = listings.filter((l) => l.status === 'Available')
   const availableListingsGpus = availableListings.reduce((sum, l) => sum + l.quantity, 0)
@@ -491,7 +566,7 @@ export default function ProviderOverviewSection({
                 <span className="mw-icon-box"><Cpu /></span>
               </div>
               <strong>{listings.length}</strong>
-              <small>{totalListingsGpus} total GPUs</small>
+              <small>{totalListingsGpus} total GPUs · demo data</small>
             </div>
             <div className="mw-metric">
               <div className="mw-metric-top">
@@ -499,7 +574,7 @@ export default function ProviderOverviewSection({
                 <span className="mw-icon-box"><Server /></span>
               </div>
               <strong>{availableListingsGpus}</strong>
-              <small style={{ color: 'var(--brand-hi)' }}>Live for placement</small>
+              <small>Sample listings · demo data</small>
             </div>
             <div className="mw-metric">
               <div className="mw-metric-top">
@@ -514,8 +589,8 @@ export default function ProviderOverviewSection({
                 <span>Integration State</span>
                 <span className="mw-icon-box"><ShieldCheck /></span>
               </div>
-              <strong>Demo Mode</strong>
-              <small>Adapter contract verified</small>
+              <strong aria-live="polite">{integration.label}</strong>
+              <small style={{ color: INTEGRATION_TONE_COLOR[integration.tone] }}>{integration.detail}</small>
             </div>
           </div>
 

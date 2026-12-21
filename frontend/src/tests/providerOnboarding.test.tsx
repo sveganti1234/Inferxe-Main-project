@@ -9,7 +9,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import ProviderOnboardingForm from '../components/dashboard/ProviderOnboardingForm'
-import ProviderOverviewSection from '../components/dashboard/ProviderOverviewSection'
+import ProviderOverviewSection, { summarizeGpuIntegrations } from '../components/dashboard/ProviderOverviewSection'
+import type { GpuProviderStatus } from '../features/customer/data/serviceClients'
 import { jsonResponse } from './customer/fixtures'
 
 const mockFetch = vi.mocked(globalThis.fetch)
@@ -374,7 +375,9 @@ describe('ProviderOverviewSection', () => {
     expect(statGrid?.textContent).toContain('Available GPUs')
     expect(statGrid?.textContent).toContain('Monthly Gross (Est.)')
     expect(statGrid?.textContent).toContain('Integration State')
-    expect(statGrid?.textContent).toContain('Demo Mode')
+    // This test does not mock /api/v1/gpu/providers, so the card must report it honestly.
+    expect(statGrid?.textContent).toContain('Status Unavailable')
+    expect(statGrid?.textContent).not.toContain('Demo Mode')
     expect(host.textContent).toContain('Datacenter Providers')
     expect(host.textContent).toContain('11 Total')
     expect(host.textContent).toContain('All (11)')
@@ -1990,5 +1993,105 @@ describe('ProviderOnboardingForm Auto-Save', () => {
     })
     await flushUi()
     expect(host.querySelector('[role="tabpanel"][aria-label="GPU Providers Dashboard"]')?.textContent).toContain('4 total GPUs')
+  })
+})
+
+describe('Integration State card', () => {
+  const p = (over: Partial<GpuProviderStatus>): GpuProviderStatus => ({
+    provider_id: 'runpod',
+    display_name: 'RunPod',
+    status: 'enabled',
+    enabled: true,
+    configured: true,
+    is_mock: false,
+    ...over,
+  })
+  const mock = p({ provider_id: 'mock', display_name: 'Mock', is_mock: true })
+
+  it('derives Live, Degraded, Mock Only and Not Configured from provider statuses', () => {
+    expect(summarizeGpuIntegrations([p({}), mock])).toMatchObject({ label: 'Live', detail: '1 of 1 provider ready' })
+    expect(
+      summarizeGpuIntegrations([p({}), p({ provider_id: 'jarvislabs', display_name: 'JarvisLabs', status: 'missing_credentials', configured: false })]),
+    ).toMatchObject({ label: 'Degraded', detail: '1 of 2 providers ready · JarvisLabs: credentials missing', tone: 'warn' })
+    expect(summarizeGpuIntegrations([p({ status: 'missing_credentials', configured: false })])).toMatchObject({
+      label: 'Degraded',
+      tone: 'error',
+    })
+    expect(summarizeGpuIntegrations([mock, p({ enabled: false, status: 'disabled' })])).toMatchObject({ label: 'Mock Only' })
+    expect(summarizeGpuIntegrations([p({ enabled: false, status: 'disabled' })])).toMatchObject({ label: 'Not Configured' })
+    expect(summarizeGpuIntegrations([])).toMatchObject({ label: 'Not Configured' })
+  })
+
+  describe('rendering', () => {
+    let host: HTMLDivElement
+    let root: Root
+
+    beforeEach(() => {
+      localStorage.clear()
+      storeSuperAdminSession()
+      mockFetch.mockReset()
+      host = document.createElement('div')
+      document.body.appendChild(host)
+      root = createRoot(host)
+    })
+
+    afterEach(async () => {
+      await act(async () => root.unmount())
+      document.body.replaceChildren()
+    })
+
+    async function renderCard(gpuProvidersResponse: () => Promise<Response>) {
+      mockFetch.mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : (input as Request).url
+        if (url.includes('/api/v1/gpu/providers')) return gpuProvidersResponse()
+        return jsonResponse(200, {
+          ok: true,
+          providers: [],
+          total: 0,
+          counts: { total: 0, draft: 0, submitted: 0, under_review: 0, approved: 0, rejected: 0 },
+          pagination: { limit: 10, offset: 0, total: 0 },
+        })
+      })
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard/provider']}>
+            <ProviderOverviewSection
+              listings={[{ id: 'l1', name: 'NVIDIA H100', vram: '80 GB', region: 'Mumbai', quantity: 4, price: 220, status: 'Available' }]}
+              money={(v) => `₹${v ?? 0}`}
+              flash={vi.fn()}
+              isSuperAdmin={false}
+            />
+          </MemoryRouter>,
+        )
+      })
+    }
+
+    const cardText = (host: HTMLElement, title: string) =>
+      [...host.querySelectorAll('.mw-metric')].find((el) => el.textContent?.includes(title))?.textContent ?? ''
+
+    it('shows live provider status and labels listing cards as demo data', async () => {
+      await renderCard(async () => jsonResponse(200, { success: true, count: 2, providers: [p({}), mock] }))
+      await flushUi()
+
+      const integration = cardText(host, 'Integration State')
+      expect(integration).toContain('Live')
+      expect(integration).toContain('1 of 1 provider ready')
+      expect(integration).not.toContain('Demo Mode')
+      expect(integration).not.toContain('Adapter contract verified')
+      expect(cardText(host, 'Listed Nodes')).toContain('demo data')
+      expect(cardText(host, 'Available GPUs')).toContain('demo data')
+      expect(host.textContent).not.toContain('Live for placement')
+    })
+
+    it('shows Status Unavailable when the provider endpoint fails, and Checking while loading', async () => {
+      let resolve!: (r: Response) => void
+      await renderCard(() => new Promise<Response>((r) => (resolve = r)))
+      await flushUi(2)
+      expect(cardText(host, 'Integration State')).toContain('Checking…')
+
+      await act(async () => resolve(jsonResponse(503, { detail: 'Service unavailable' })))
+      await flushUi()
+      expect(cardText(host, 'Integration State')).toContain('Status Unavailable')
+    })
   })
 })
