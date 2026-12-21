@@ -9,7 +9,9 @@
  *   POST /api/admin/providers/:id/review     transition submitted -> under_review (superadmin)
  *   POST /api/admin/providers/:id/approve    approve application without changing operational status (superadmin)
  *   POST /api/admin/providers/:id/reject     reject application with required rejection reason (superadmin)
- *   POST /api/admin/providers/:id/operational-status  set operational status {status: active|inactive|maintenance}
+ *   POST /api/admin/providers/:id/operational-status  set operational status
+ *                                            {status: active|suspended|inactive|maintenance}; inactive (Deactivate)
+ *                                            is stored as suspended - only archiving sets inactive
  *                                            (superadmin; `active` only for approved, non-archived providers;
  *                                            onboarding_status is never changed)
  *
@@ -30,7 +32,9 @@ export const ONBOARDING_STATUSES = Object.freeze([
 
 const ONBOARDING_STATUS_SET = new Set(ONBOARDING_STATUSES)
 // Operational statuses an admin may set; 'pending' is only the initial state of a new provider.
-export const SETTABLE_OPERATIONAL_STATUSES = Object.freeze(['active', 'inactive', 'maintenance'])
+// 'suspended' needs migration 042 (the legacy status CHECK lacks it before then). Deactivate means Suspend: 'inactive'
+// is accepted from the admin UI's Deactivate button and stored as 'suspended'; only archiving makes a provider inactive.
+export const SETTABLE_OPERATIONAL_STATUSES = Object.freeze(['active', 'suspended', 'inactive', 'maintenance'])
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 
@@ -83,6 +87,22 @@ function httpError(statusCode, message, code) {
   error.statusCode = statusCode
   if (code) error.code = code
   return error
+}
+
+/**
+ * Sets a provider's operational status. Migration 042 makes gpu_providers.status a read-only mirror of
+ * operational_status (writing status alone fails with IXP01), so both are sent with the same value, which 042
+ * accepts. Before 042 the operational_status column does not exist; then status alone is written.
+ * `buildUpdate(patch)` must return the awaited Supabase update result.
+ */
+async function updateProviderOperationalStatus(buildUpdate, status, extra = {}) {
+  const result = await buildUpdate({ ...extra, status, operational_status: status })
+  const err = result.error
+  // shortcut: pre-042 fallback; delete it once 042 is applied on every environment.
+  if (err && (err.code === 'PGRST204' || err.code === '42703') && /operational_status/.test(err.message || '')) {
+    return buildUpdate({ ...extra, status })
+  }
+  return result
 }
 
 function cleanText(value, maxLen) {
@@ -737,14 +757,15 @@ export async function handleAdminProvidersApi(req, res, rawPath, { supabase, adm
       if (extraKeys.length > 0) {
         throw httpError(400, `Unexpected fields: ${extraKeys.join(', ')}. Only "status" may be sent.`, 'INVALID_FIELDS')
       }
-      const nextStatus = typeof body?.status === 'string' ? body.status.trim().toLowerCase() : ''
-      if (!SETTABLE_OPERATIONAL_STATUSES.includes(nextStatus)) {
+      const requestedStatus = typeof body?.status === 'string' ? body.status.trim().toLowerCase() : ''
+      if (!SETTABLE_OPERATIONAL_STATUSES.includes(requestedStatus)) {
         throw httpError(
           400,
           `Invalid operational status. Expected one of: ${SETTABLE_OPERATIONAL_STATUSES.join(', ')}.`,
           'INVALID_OPERATIONAL_STATUS',
         )
       }
+      const nextStatus = requestedStatus === 'inactive' ? 'suspended' : requestedStatus
 
       const existing = await getProviderRowOrThrow(supabase, providerId)
       if (existing.archived_at) {
@@ -764,13 +785,15 @@ export async function handleAdminProvidersApi(req, res, rawPath, { supabase, adm
       }
 
       // Conditional on the state just read, so a concurrent change or archival is refused rather than overwritten.
-      let updateQuery = supabase
-        .from('gpu_providers')
-        .update({ status: nextStatus, updated_at: new Date(now).toISOString() })
-        .eq('id', providerId)
-        .is('archived_at', null)
-      updateQuery = existing.status == null ? updateQuery.is('status', null) : updateQuery.eq('status', existing.status)
-      const updateResult = await updateQuery.select(PROVIDER_SELECT).maybeSingle()
+      const updateResult = await updateProviderOperationalStatus((patch) => {
+        const q = supabase.from('gpu_providers').update(patch).eq('id', providerId).is('archived_at', null)
+        return (existing.status == null ? q.is('status', null) : q.eq('status', existing.status))
+          .select(PROVIDER_SELECT)
+          .maybeSingle()
+      }, nextStatus, { updated_at: new Date(now).toISOString() })
+      if (updateResult.error?.code === '23514' && nextStatus === 'suspended') {
+        throw httpError(409, 'Suspending (deactivating) a provider needs database migration 042.', 'MIGRATION_042_REQUIRED')
+      }
       if (updateResult.error) throw updateResult.error
       if (!updateResult.data) {
         throw httpError(409, 'Provider changed while updating; reload and try again.', 'CONCURRENT_UPDATE')
@@ -786,6 +809,7 @@ export async function handleAdminProvidersApi(req, res, rawPath, { supabase, adm
           company_name: provider.company_name || provider.name || null,
           previous_operational_status: previousStatus,
           operational_status: nextStatus,
+          requested_status: requestedStatus,
           onboarding_status: onboardingStatus,
         },
       })
@@ -1029,17 +1053,11 @@ export async function handleAdminProvidersApi(req, res, rawPath, { supabase, adm
         const nowIso = new Date(now).toISOString()
 
         if (archiveReasons.length > 0) {
-          const archiveResult = await supabase
-            .from('gpu_providers')
-            .update({
-              archived_at: nowIso,
-              archived_by: admin?.id || null,
-              status: 'inactive',
-              updated_at: nowIso,
-            })
-            .eq('id', providerId)
-            .select(PROVIDER_SELECT)
-            .single()
+          const archiveResult = await updateProviderOperationalStatus(
+            (patch) => supabase.from('gpu_providers').update(patch).eq('id', providerId).select(PROVIDER_SELECT).single(),
+            'inactive',
+            { archived_at: nowIso, archived_by: admin?.id || null, updated_at: nowIso },
+          )
           if (archiveResult.error) throw archiveResult.error
 
           const reviewerEmails = await resolveReviewerEmails(supabase, [archiveResult.data])

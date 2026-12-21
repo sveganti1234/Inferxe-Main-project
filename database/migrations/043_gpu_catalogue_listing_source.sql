@@ -13,12 +13,14 @@
 --        - a new provider listing always starts 'paused' (an admin activates it);
 --        - listing_source never changes (SQLSTATE IXP02);
 --        - a provider listing never moves to another provider (SQLSTATE IXP03).
---   5. View customer_gpu_catalog (security_invoker, service_role SELECT only): the single eligibility rule for the
---      customer catalogue (curated allowlist). A listing is eligible when it is 'available', has quantity > 0 and a
---      price > 0, and
---        - provider listing: its provider is onboarding-approved, operationally active and not archived;
---        - platform listing: no hosting provider, or its hosting provider is operationally active and not archived
---          (platform listings do not need onboarding approval).
+--   5. gpu_listings.catalogue_activated_at (timestamptz, NULL = hidden from customers). It has no default and no
+--      existing row gets a value, so every listing that exists today (the 11 provider-less listings on dev included)
+--      stays in the table, unchanged, but is hidden until an admin activates it (the admin listing routes set it).
+--      A row inserted any other way (SQL editor, scripts) is hidden too.
+--   6. View customer_gpu_catalog (security_invoker, service_role SELECT only): the single eligibility rule for the
+--      customer catalogue (curated allowlist). A listing is eligible when an admin activated it, it is 'available',
+--      has quantity > 0 and a price > 0, and its provider (if it names one) is onboarding-approved, operationally
+--      active and not archived. A platform listing without a provider needs only the admin activation.
 --      Only provider id, name, slug and region are exposed; no onboarding, owner or status fields.
 --
 -- Idempotency: guarded ADD COLUMN / ADD CONSTRAINT; the FK is swapped only while it is not RESTRICT;
@@ -28,8 +30,12 @@
 -- Locks: ACCESS EXCLUSIVE on gpu_listings while the column is added; SHARE ROW EXCLUSIVE on gpu_providers for the
 -- FK swap; NOT VALID + VALIDATE keeps the scan outside the strongest lock where PostgreSQL allows it.
 --
--- Rollback (listing_source information is lost once provider listings exist):
+-- Pre-check (read-only): the listings that will be hidden until an admin activates them (today: all of them).
+--   SELECT l.id, l.name, l.status, l.provider_id FROM public.gpu_listings l ORDER BY l.created_at;
+--
+-- Rollback (listing_source and activation information is lost; export them first if provider listings exist):
 --   DROP VIEW IF EXISTS public.customer_gpu_catalog;
+--   ALTER TABLE public.gpu_listings DROP COLUMN IF EXISTS catalogue_activated_at;
 --   DROP TRIGGER IF EXISTS gpu_listings_guard ON public.gpu_listings;
 --   DROP FUNCTION IF EXISTS public.gpu_listings_guard();
 --   ALTER TABLE public.gpu_listings DROP CONSTRAINT IF EXISTS gpu_listings_provider_id_fkey;
@@ -51,6 +57,11 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
                  AND table_name = 'gpu_listings' AND column_name = 'listing_source') THEN
     ALTER TABLE public.gpu_listings ADD COLUMN listing_source text NOT NULL DEFAULT 'platform';
+  END IF;
+  -- No default: existing rows stay NULL (hidden) until an admin activates them.
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                 AND table_name = 'gpu_listings' AND column_name = 'catalogue_activated_at') THEN
+    ALTER TABLE public.gpu_listings ADD COLUMN catalogue_activated_at timestamptz;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.gpu_listings'::regclass
                  AND conname = 'gpu_listings_listing_source_valid') THEN
@@ -114,14 +125,16 @@ SELECT l.id, l.provider_id, l.listing_source, l.name, l.gpu_model, l.vram, l.arc
        p.name AS provider_name, p.slug AS provider_slug, p.region AS provider_region
   FROM public.gpu_listings l
   LEFT JOIN public.gpu_providers p ON p.id = l.provider_id
- WHERE l.status = 'available'
+ WHERE l.catalogue_activated_at IS NOT NULL
+   AND l.status = 'available'
    AND l.quantity > 0
    AND l.hourly_price > 0
    AND COALESCE(CASE l.listing_source
          WHEN 'provider' THEN p.id IS NOT NULL AND p.onboarding_status = 'approved'
                               AND p.operational_status = 'active' AND p.archived_at IS NULL
          WHEN 'platform' THEN l.provider_id IS NULL
-                              OR (p.operational_status = 'active' AND p.archived_at IS NULL)
+                              OR (p.onboarding_status = 'approved' AND p.operational_status = 'active'
+                                  AND p.archived_at IS NULL)
        END, false);
 
 REVOKE ALL ON TABLE public.customer_gpu_catalog FROM PUBLIC;

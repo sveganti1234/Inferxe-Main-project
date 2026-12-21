@@ -192,6 +192,10 @@ async function getRows(supabase, table, columnList, field, value, { newestFirst 
 const CATALOG_TTL_MS = 30_000
 const catalogCache = new WeakMap()
 
+function isMissingColumnError(error, column) {
+  return Boolean(error && (error.code === 'PGRST204' || error.code === '42703') && String(error.message || '').includes(column))
+}
+
 function invalidateGpuCatalog(supabase) {
   try {
     catalogCache.delete(supabase)
@@ -213,12 +217,23 @@ async function selectEligibleGpuProviders(supabase) {
   return strict
 }
 
+// Migration 043's customer_gpu_catalog view is the one customer visibility rule: admin-activated, available,
+// priced, in stock, and an eligible provider when there is one. Listings never activated stay hidden.
+async function selectCatalogueListings(supabase) {
+  const view = await supabase.from('customer_gpu_catalog').select(WORKSPACE_SELECTS.gpu_listings)
+  // shortcut: pre-043 fallback (view missing) to every available listing; delete once 043 is applied everywhere.
+  if (view?.error && (view.error.code === 'PGRST205' || view.error.code === '42P01')) {
+    return supabase.from('gpu_listings').select(WORKSPACE_SELECTS.gpu_listings).eq('status', 'available')
+  }
+  return view
+}
+
 function getGpuCatalog(supabase) {
   const cached = catalogCache.get(supabase)
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.promise
   const promise = Promise.all([
     selectEligibleGpuProviders(supabase),
-    supabase.from('gpu_listings').select(WORKSPACE_SELECTS.gpu_listings).eq('status', 'available'),
+    selectCatalogueListings(supabase),
   ]).then((results) => {
     for (const result of results) {
       if (result?.error && result.error.code !== '42501') throw result.error
@@ -2309,23 +2324,30 @@ async function handleAdminApi(req, res, path, deps = {}) {
         return sendJson(res, 400, { ok: false, error: 'Rate per hour must be a valid number greater than 0.' })
       }
 
-      let providerId = typeof body.provider_id === 'string' && body.provider_id.trim() ? body.provider_id.trim() : null
-      if (!providerId) {
-        const providers = await supabase
-          .from('gpu_providers')
-          .select('id')
-          .eq('status', 'active')
-          .limit(1)
-        if (providers.error && providers.error.code !== '42501') throw providers.error
-        providerId = providers.data?.[0]?.id || null
+      // Admins create platform listings only; provider listings come from the provider's own (Cognito) API.
+      if (body.listing_source != null && body.listing_source !== 'platform') {
+        return sendJson(res, 422, { ok: false, code: 'platform_listing_only', error: 'Admins create platform listings only; providers add their own listings.' })
       }
-      // provider_id is uuid FK — drop non-UUID values so insert does not 503
-      if (providerId && !uuidRe.test(providerId)) providerId = null
+      // A platform listing names a hosting provider only when one is given explicitly: never "the first active provider".
+      const requestedProviderId = typeof body.provider_id === 'string' ? body.provider_id.trim() : ''
+      let providerId = null
+      if (requestedProviderId) {
+        if (!uuidRe.test(requestedProviderId)) {
+          return sendJson(res, 422, { ok: false, code: 'invalid_provider', error: 'provider_id must be a provider id (UUID).' })
+        }
+        const provider = await supabase.from('gpu_providers').select('id, archived_at').eq('id', requestedProviderId).maybeSingle()
+        if (provider.error) throw provider.error
+        if (!provider.data || provider.data.archived_at) {
+          return sendJson(res, 422, { ok: false, code: 'invalid_provider', error: 'The hosting provider does not exist or is archived.' })
+        }
+        providerId = provider.data.id
+      }
 
       const now = new Date().toISOString()
       const row = {
         id: listingId,
         provider_id: providerId,
+        listing_source: 'platform',  // 043 column, like catalogue_activated_at below
         name,
         gpu_model: gpuModel || name,
         vram: vram || null,
@@ -2337,11 +2359,18 @@ async function handleAdminApi(req, res, path, deps = {}) {
         hourly_price: price,
         currency,
         status: 'available',
+        // An admin creating a listing is the activation (043); listings written any other way stay hidden.
+        catalogue_activated_at: now,
         created_at: now,
         updated_at: now,
       }
 
-      const insert = await supabase.from('gpu_listings').insert(row).select(WORKSPACE_SELECTS.gpu_listings).single()
+      let insert = await supabase.from('gpu_listings').insert(row).select(WORKSPACE_SELECTS.gpu_listings).single()
+      // shortcut: pre-043 fallback (PostgREST names one missing column; both are 043's); delete once 043 is applied everywhere.
+      if (isMissingColumnError(insert.error, 'catalogue_activated_at') || isMissingColumnError(insert.error, 'listing_source')) {
+        const { catalogue_activated_at: _activated, listing_source: _source, ...legacyRow } = row
+        insert = await supabase.from('gpu_listings').insert(legacyRow).select(WORKSPACE_SELECTS.gpu_listings).single()
+      }
       if (insert.error) throw insert.error
       invalidateGpuCatalog(supabase)
 
@@ -2367,6 +2396,38 @@ async function handleAdminApi(req, res, path, deps = {}) {
         },
         listing_id: persisted.id,
       })
+    }
+
+    // Admin shows or hides a listing in the customer catalogue (043 catalogue_activated_at). The row and its
+    // saved-listing and deployment links are kept either way.
+    const activationMatch = path.match(/^\/api\/admin\/data\/gpu-listings\/([^/]+)\/catalogue$/)
+    if (activationMatch && req.method === 'PATCH') {
+      const listingId = decodeURIComponent(activationMatch[1])
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(listingId)) {
+        return sendJson(res, 400, { ok: false, error: 'A valid listing ID is required.' })
+      }
+      const body = await readCustomerJsonBody(req)
+      if (typeof body.active !== 'boolean') {
+        return sendJson(res, 400, { ok: false, error: 'active must be true or false.' })
+      }
+      const now = new Date().toISOString()
+      const update = await supabase
+        .from('gpu_listings')
+        .update({ catalogue_activated_at: body.active ? now : null, updated_at: now })
+        .eq('id', listingId)
+        .select('id, status, catalogue_activated_at')
+        .maybeSingle()
+      if (isMissingColumnError(update.error, 'catalogue_activated_at')) {
+        return sendJson(res, 409, {
+          ok: false,
+          code: 'MIGRATION_043_REQUIRED',
+          error: 'Catalogue activation needs database migration 043.',
+        })
+      }
+      if (update.error) throw update.error
+      if (!update.data) return sendJson(res, 404, { ok: false, error: 'GPU listing was not found.' })
+      invalidateGpuCatalog(supabase)
+      return sendJson(res, 200, { ok: true, listing: update.data })
     }
 
     if (path === '/api/admin/data/users' && req.method === 'POST') {

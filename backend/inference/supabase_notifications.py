@@ -246,6 +246,33 @@ def _send_via_internal_http_8002(
         return None, True
 
 
+def _shared_notifications_engine():
+    """
+    The inference SQLAlchemy engine, when it is a psycopg2 engine on the same database the notifications
+    service writes to; otherwise None. This process (8001) never opens the notifications psycopg2 pool:
+    a second pool here would take extra Supavisor Session-mode slots of the shared database user.
+    """
+    from urllib.parse import unquote, urlsplit
+
+    from inference.database import LEGACY_SQL_CONFIGURED, engine
+    from backend.notifications import db as notif_db
+
+    if not LEGACY_SQL_CONFIGURED or engine.dialect.name != "postgresql" or engine.dialect.driver != "psycopg2":
+        return None
+    dsn = notif_db._resolve_notifications_dsn()
+    if not dsn.startswith(("postgresql://", "postgres://")):
+        return None
+    target = urlsplit(dsn)
+    url = engine.url
+    same_database = (
+        (url.host or "").lower() == (target.hostname or "").lower()
+        and (url.port or 5432) == (target.port or 5432)
+        and (url.database or "") == unquote(target.path.lstrip("/"))
+        and (url.username or "") == unquote(target.username or "")
+    )
+    return engine if same_database else None
+
+
 def _insert_via_postgres(
     *,
     user_id: str,
@@ -258,14 +285,16 @@ def _insert_via_postgres(
 ) -> Optional[Dict[str, Any]]:
     from psycopg2.extras import RealDictCursor
 
-    from backend.notifications import db as notif_db
     from backend.notifications.service import NotificationService
 
-    dsn = notif_db._resolve_notifications_dsn()
-    if not dsn or not dsn.startswith(("postgresql://", "postgres://")):
+    shared_engine = _shared_notifications_engine()
+    if shared_engine is None:
         return None
 
-    with notif_db.DBConnection(autocommit=False) as conn:
+    # A pooled connection of the inference engine; closing it returns it to that pool, rolled back if uncommitted.
+    pooled = shared_engine.raw_connection()
+    try:
+        conn = pooled.driver_connection
         cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("SELECT 1 FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
         if cur.fetchone() is None:
@@ -318,6 +347,8 @@ def _insert_via_postgres(
             "metadata": metadata,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+    finally:
+        pooled.close()
 
 
 def insert_customer_notification_safe(
@@ -364,10 +395,7 @@ def insert_customer_notification_safe(
             return http_result
 
     try:
-        from backend.notifications import db as notif_db
-
-        dsn = notif_db._resolve_notifications_dsn()
-        if dsn and dsn.startswith(("postgresql://", "postgres://")):
+        if _shared_notifications_engine() is not None:
             return _insert_via_postgres(
                 user_id=clean_user_id,
                 title=str(title),

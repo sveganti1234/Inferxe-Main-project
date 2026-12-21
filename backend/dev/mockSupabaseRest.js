@@ -765,7 +765,8 @@ export function createMockSupabaseMiddleware() {
           .filter((item) => item && typeof item === 'object')
           .map((item) => ({
             id: item.id || crypto.randomUUID(),
-            provider_id: item.provider_id || (store.gpu_providers[0]?.id ?? null),
+            provider_id: item.provider_id ?? null,  // no auto-assigned provider (same rule as the admin route)
+            listing_source: item.listing_source || 'platform',
             name: item.name || item.gpu_model || 'GPU listing',
             gpu_model: item.gpu_model || item.name || 'GPU',
             vram: item.vram || null,
@@ -1353,6 +1354,11 @@ export function createMockSupabaseMiddleware() {
       const files = (store.customer_workspace_files || []).filter((f) => !f.is_folder && (!uid || f.user_id === uid))
       const total = files.reduce((sum, f) => sum + (Number(f.size_bytes) || 0), 0)
       return sendResponse(res, 200, total)
+    }
+
+    // Like a database without migration 043: the API then falls back to gpu_listings.
+    if (table === 'customer_gpu_catalog') {
+      return sendResponse(res, 404, { code: 'PGRST205', message: "Could not find the table 'public.customer_gpu_catalog' in the schema cache" })
     }
 
     // Default fallback for any other table
