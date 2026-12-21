@@ -96,6 +96,29 @@ class InferenceBillLifecycle(unittest.TestCase):
         self.assertEqual(bill.charged, Decimal(0))
 
 
+class RecorderNeverChargesTwice(unittest.TestCase):
+    def debits(self, bill):
+        """Wallet debits the usage recorder makes itself for one answered paid request."""
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from inference import routes, service
+
+        caller = SimpleNamespace(user_id="u1", id=None, organization_id=None, deployment_id=None)
+        with patch.object(service, "accrue_and_settle_llm_cost") as debit:
+            record = routes._telemetry_recorder(caller, Mock(), bill=bill)
+            record("groq", "groq/openai/gpt-oss-120b", "success", 5000, 5000, 10, None)
+        return debit.call_count
+
+    def test_a_settled_bill_is_the_only_charge(self):
+        rpc = ScriptedRpc(wallet_reserve={"reservation_id": "00000000-0000-0000-0000-000000000001", "created": True},
+                          wallet_settle={"transaction_id": "00000000-0000-0000-0000-000000000002"})
+        bill = wb.InferenceBill(rpc, "u1", "llm:x")
+        bill.reserve(Decimal("5.00"))
+        self.assertEqual(self.debits(bill), 0)
+        self.assertGreater(bill.charged, 0)
+        self.assertEqual(self.debits(None), 1)  # without a bill the recorder still charges
+
+
 class RpcErrors(unittest.TestCase):
     def rpc(self, status, body):
         settings = SupabaseSettings(url="https://example.invalid", service_role_key="test-key")
@@ -111,6 +134,47 @@ class RpcErrors(unittest.TestCase):
     def test_gpu_charge_refusal_leaves_the_run_unbilled(self):
         self.assertIsNone(wb.charge_gpu_usage("u", rpc=self.rpc(400, {"code": "IXW01", "message": "x"})))
         self.assertEqual(wb.charge_gpu_usage("u", rpc=self.rpc(200, [{"transaction_id": "t9"}])), "t9")
+
+
+class GpuReserveLegacyTtl(unittest.TestCase):
+    def test_retries_with_legacy_ceiling_when_pre_038_rejects_long_ttl(self):
+        class LegacyThenOk:
+            def __init__(self):
+                self.calls = []
+
+            def call(self, function, args):
+                self.calls.append((function, dict(args)))
+                ttl = int(args["p_ttl_seconds"])
+                if ttl > wb.LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS:
+                    raise wb.BillingError(400, "Invalid billing parameter for wallet reservation.", "22023")
+                return {"reservation_id": "r-legacy", "created": True, "amount": args["p_amount"]}
+
+        rpc = LegacyThenOk()
+        row = wb.reserve_gpu_deployment(
+            rpc,
+            user_id="u1",
+            reference="gpu:k1",
+            amount_inr=Decimal("48.38"),
+            ttl_seconds=1 * 3600 + wb.GPU_SETTLEMENT_BUFFER_SECONDS,
+        )
+        self.assertEqual(row["reservation_id"], "r-legacy")
+        self.assertEqual(len(rpc.calls), 2)
+        self.assertEqual(rpc.calls[0][1]["p_ttl_seconds"], 90000)
+        self.assertEqual(rpc.calls[1][1]["p_ttl_seconds"], wb.LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS)
+        self.assertEqual(rpc.calls[1][1]["p_kind"], "gpu_runtime")
+
+    def test_does_not_retry_non_ttl_parameter_errors(self):
+        rpc = ScriptedRpc(wallet_reserve=wb.BillingError(400, "Invalid billing parameter for wallet reservation.", "22023"))
+        with self.assertRaises(wb.BillingError) as ctx:
+            wb.reserve_gpu_deployment(
+                rpc,
+                user_id="u1",
+                reference="gpu:k2",
+                amount_inr=Decimal("10.00"),
+                ttl_seconds=3600,  # already under legacy ceiling
+            )
+        self.assertEqual(ctx.exception.code, "22023")
+        self.assertEqual(len(rpc.calls), 1)
 
 
 if __name__ == "__main__":

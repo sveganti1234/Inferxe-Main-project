@@ -8,6 +8,7 @@
  */
 import { INFERENCE_API_BASE } from '../../../lib/apiConfig'
 import { convertToInr, type CurrencyCode } from '../../../lib/currency'
+import { clearLegacyLocalWalletBalance } from '../../../lib/walletService'
 import { isNotificationVisibleInPortal } from './notificationPortal'
 import { CustomerApiError, customerRequest, defaultMessage, kindForStatus } from './http'
 import type {
@@ -129,6 +130,7 @@ export async function unsaveGpuListing(listingId: string): Promise<void> {
 /* ── Wallet balance (8002, table `wallets`) ── */
 
 export async function fetchWalletBalance(signal?: AbortSignal): Promise<WalletBalance> {
+  clearLegacyLocalWalletBalance()
   const body = await customerRequest<Record<string, unknown>>('/api/wallet/balance', { signal })
   const balance = toNumber(body?.balance)
   if (balance === null) throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
@@ -361,14 +363,67 @@ export interface GpuDeployment {
   started_at: string | null
   stopped_at: string | null
   created_at: string | null
+  duration_hours?: number | null
+  reserved_until?: string | null
+  wallet_reservation_id?: string | null
+  order_id?: string | null
+  coupon_code?: string | null
+  billing_mode?: string | null
+  quote_summary?: Record<string, unknown> | null
+}
+
+export interface AppliedCouponSummary {
+  code: string
+  discount_type: string
+  discount_value: number
+  description?: string | null
+}
+
+export interface GpuDeploymentQuotePayload {
+  gpu_id: string
+  offer_id?: string
+  provider_id?: string
+  region?: string
+  pricing_type?: 'on_demand' | 'spot'
+  duration_hours: number
+  coupon_code?: string
+}
+
+export interface GpuDeploymentQuote {
+  success: boolean
+  offer_id: string
+  gpu_id: string
+  gpu_model: string
+  provider_id: string
+  provider_name?: string | null
+  region: string
+  pricing_type: string
+  hourly_rate_inr: number
+  currency: string
+  duration_hours: number
+  base_cost_inr: number
+  discount_inr: number
+  coupon: AppliedCouponSummary | null
+  taxable_inr: number
+  tax_rate: number
+  tax_inr: number
+  total_inr: number
+  wallet_balance_inr: number | null
+  available_balance_inr: number | null
+  held_amount_inr: number | null
+  sufficient_balance: boolean | null
 }
 
 export interface CreateGpuDeploymentPayload {
   name: string
   model_name: string
   gpu_id: string
+  offer_id?: string
   provider_id?: string
   region?: string
+  pricing_type?: 'on_demand' | 'spot'
+  duration_hours?: number
+  coupon_code?: string
   ssh_key_ids?: string[]
   /** Same key on a retry returns the same deployment instead of launching a second GPU. */
   idempotency_key: string
@@ -398,6 +453,17 @@ export async function fetchGpuDeployments(signal?: AbortSignal): Promise<GpuDepl
     throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   }
   return body.deployments
+}
+
+export async function quoteGpuDeployment(
+  payload: GpuDeploymentQuotePayload,
+  signal?: AbortSignal,
+): Promise<GpuDeploymentQuote> {
+  return customerRequest<GpuDeploymentQuote>('/api/v1/gpu/deployments/quote', {
+    method: 'POST',
+    body: payload,
+    signal,
+  })
 }
 
 export async function createGpuDeployment(payload: CreateGpuDeploymentPayload): Promise<GpuDeployment> {

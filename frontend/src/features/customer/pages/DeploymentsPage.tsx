@@ -6,7 +6,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Activity,
-  AlertTriangle,
   Check,
   ChevronLeft,
   Clock,
@@ -20,7 +19,9 @@ import {
   Search,
   Server,
   Square,
+  Tag,
   Trash2,
+  Wallet,
   X,
   Zap,
 } from 'lucide-react'
@@ -45,13 +46,15 @@ import {
   fetchGpuDeployments,
   fetchGpuOfferings,
   fetchGpuProviders,
-  fetchWalletBalance,
+  quoteGpuDeployment,
   runGpuDeploymentAction,
   type GpuDeploymentAction,
   type GpuDeploymentEvent,
+  type GpuDeploymentQuote,
   type GpuOffering,
   announceNotificationsChanged,
 } from '../data/serviceClients'
+import { useOptionalCustomerWorkspace } from '../data/WorkspaceContext'
 import { useAsyncResource } from '../data/useAsyncResource'
 import { getSection, sectionHref } from '../navigation'
 import { signOutToLogin } from '../shell/CustomerShell'
@@ -70,6 +73,20 @@ import {
 import { EmptyState, ErrorState, LoadingBlock } from '../ui/states'
 
 type StatusFilter = 'all' | 'running' | 'provisioning' | 'stopped'
+
+const PRESET_DURATIONS = [1, 4, 12, 24, 72] as const
+const DEFAULT_DURATION_HOURS = 24
+const MIN_DURATION_HOURS = 1
+const MAX_DURATION_HOURS = 168
+const CHECKOUT_COUPON_STORAGE_KEY = 'inferxe_checkout_coupon'
+
+function readStoredCouponCode(): string {
+  try {
+    return (window.sessionStorage.getItem(CHECKOUT_COUPON_STORAGE_KEY) || '').trim().toUpperCase()
+  } catch {
+    return ''
+  }
+}
 
 const offerKey = (o: GpuOffering) => `${o.provider_id}:${o.gpu_id}`
 const newIdempotencyKey = () =>
@@ -107,6 +124,7 @@ export default function DeploymentsPage() {
   const section = getSection('deployments')
   usePageMeta(section.label, section.description)
   const [searchParams, setSearchParams] = useSearchParams()
+  const workspaceCtx = useOptionalCustomerWorkspace()
 
   const deployments = useAsyncResource(fetchGpuDeployments, { cacheKey: 'gpu-deployments' })
   const rows = useMemo(() => (deployments.state.data ?? []).map(toDeploymentView), [deployments.state.data])
@@ -139,15 +157,9 @@ export default function DeploymentsPage() {
   }>({ items: [], loading: false, loadingMore: false, error: null, hasMore: false })
   const [eventsRefreshTick, setEventsRefreshTick] = useState(0)
 
-  // Create form: offerings, providers, SSH keys, and wallet balance load only while the dialog is open.
+  // Create form: offerings and SSH keys load in parallel while the dialog is open; providers only load if an offer is unavailable.
   const offerings = useAsyncResource(fetchGpuOfferings, { cacheKey: 'gpu-offerings', enabled: createOpen })
-  const providersRes = useAsyncResource(fetchGpuProviders, { cacheKey: 'gpu-providers', enabled: createOpen })
   const sshKeys = useAsyncResource(listSshKeys, { cacheKey: 'ssh-keys', enabled: createOpen })
-  const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet', enabled: createOpen })
-  const refreshWallet = wallet.refresh
-  const walletData = wallet.state.data
-  const walletLoading = wallet.state.status === 'loading'
-  const hasInsufficientBalance = walletData !== null && walletData.balance <= 0
   const allOfferings = useMemo(() => offerings.state.data ?? [], [offerings.state.data])
   const offers = useMemo(
     () => allOfferings.filter((o) => o.is_available && o.available_quantity > 0),
@@ -164,6 +176,20 @@ export default function DeploymentsPage() {
   const [llmOriginated, setLlmOriginated] = useState(false)
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey)
   const [createSubmitting, setCreateSubmitting] = useState(false)
+  const submitLockRef = useRef(false)
+
+  // Prepaid reservation duration, coupon & authoritative quote state
+  const [durationHours, setDurationHours] = useState<number>(DEFAULT_DURATION_HOURS)
+  const [customDurationMode, setCustomDurationMode] = useState(false)
+  const [customDurationText, setCustomDurationText] = useState(String(DEFAULT_DURATION_HOURS))
+  const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null)
+  const [quoteNonce, setQuoteNonce] = useState(0)
+  const [quoteState, setQuoteState] = useState<{
+    loading: boolean
+    data: GpuDeploymentQuote | null
+    error: string | null
+  }>({ loading: false, data: null, error: null })
+  const quoteSeqRef = useRef(0)
   const hasGpuConstraint = Boolean(offerIdHint.trim() || gpuHint.trim() || gpuIdHint.trim())
   const isGpuLocked = hasGpuConstraint && !unlockGpuSelection
   const offerMatchCriteria = useMemo(
@@ -181,10 +207,13 @@ export default function DeploymentsPage() {
     () => matchGpuOffering(offers, offerMatchCriteria),
     [offers, offerMatchCriteria],
   )
-  const matchedUnavailableOffer = useMemo(
-    () => (!matchedOffer ? matchGpuOffering(allOfferings, offerMatchCriteria) : undefined),
-    [matchedOffer, allOfferings, offerMatchCriteria],
+  const needsProviderDiagnostic = Boolean(
+    createOpen && isGpuLocked && offerings.state.status === 'ready' && !matchedOffer,
   )
+  const providersRes = useAsyncResource(fetchGpuProviders, {
+    cacheKey: 'gpu-providers',
+    enabled: needsProviderDiagnostic,
+  })
   const unavailableDiagnostic = useMemo(
     () => explainUnavailableOffer(offerMatchCriteria, allOfferings, providersRes.state.data ?? []),
     [offerMatchCriteria, allOfferings, providersRes.state.data],
@@ -193,7 +222,20 @@ export default function DeploymentsPage() {
     ? matchedOffer
     : offers.find((o) => offerKey(o) === formData.offerKey) ?? offers[0]
 
-  // Pre-fill from URL query params (e.g. from GPU Marketplace "Select & Deploy →")
+  const parsedCustomHours = useMemo(() => {
+    if (!customDurationMode) return durationHours
+    const cleaned = customDurationText.trim()
+    if (!/^\d+$/.test(cleaned)) return null
+    const val = Number(cleaned)
+    return val >= MIN_DURATION_HOURS && val <= MAX_DURATION_HOURS ? val : null
+  }, [customDurationMode, customDurationText, durationHours])
+  const effectiveDurationHours = customDurationMode ? parsedCustomHours : durationHours
+  const durationError =
+    customDurationMode && parsedCustomHours === null
+      ? `Enter a whole number of hours between ${MIN_DURATION_HOURS} and ${MAX_DURATION_HOURS}.`
+      : null
+
+  // Pre-fill from URL query params (e.g. from GPU Marketplace or Wishlist "Select & Deploy →")
   const refreshOfferings = offerings.refresh
   const refreshProviders = providersRes.refresh
   useEffect(() => {
@@ -204,6 +246,7 @@ export default function DeploymentsPage() {
     const providerParam = searchParams.get('provider')
     const regionParam = searchParams.get('region')
     const modelParam = searchParams.get('model')
+    const couponParam = (searchParams.get('coupon') || readStoredCouponCode()).trim().toUpperCase()
     if (offerIdParam || gpuParam || gpuIdParam || modelParam || searchParams.get('action') === 'new') {
       const model =
         (modelParam && DEPLOYABLE_MODELS.find((m) => m.name.toLowerCase().includes(modelParam.toLowerCase()))) ||
@@ -223,11 +266,17 @@ export default function DeploymentsPage() {
       setUnlockGpuSelection(false)
       setCreateError(null)
       setLlmOriginated(Boolean(modelParam && modelParam.trim()))
+      setDurationHours(DEFAULT_DURATION_HOURS)
+      setCustomDurationMode(false)
+      setCustomDurationText(String(DEFAULT_DURATION_HOURS))
+      setAppliedCoupon(couponParam || null)
+      setIdempotencyKey(newIdempotencyKey())
       setCreateOpen(true)
     }
   }, [searchParams])
 
   const handleOpenCreate = () => {
+    const storedCoupon = readStoredCouponCode()
     setOfferIdHint('')
     setGpuHint('')
     setGpuIdHint('')
@@ -237,10 +286,13 @@ export default function DeploymentsPage() {
     setUnlockGpuSelection(false)
     setLlmOriginated(false)
     setCreateError(null)
+    setDurationHours(DEFAULT_DURATION_HOURS)
+    setCustomDurationMode(false)
+    setCustomDurationText(String(DEFAULT_DURATION_HOURS))
+    setAppliedCoupon(storedCoupon || null)
+    setIdempotencyKey(newIdempotencyKey())
     setFormData((f) => ({ ...f, offerKey: '' }))
     if (offerings.state.data) refreshOfferings()
-    if (providersRes.state.data) refreshProviders()
-    if (wallet.state.data) refreshWallet()
     setCreateOpen(true)
   }
 
@@ -256,6 +308,7 @@ export default function DeploymentsPage() {
     setUnlockGpuSelection(false)
     setLlmOriginated(false)
     setCreateError(null)
+    setQuoteState({ loading: false, data: null, error: null })
     if (
       searchParams.get('model') ||
       searchParams.get('offer_id') ||
@@ -265,6 +318,7 @@ export default function DeploymentsPage() {
       searchParams.get('provider') ||
       searchParams.get('region') ||
       searchParams.get('listing_id') ||
+      searchParams.get('coupon') ||
       searchParams.get('action')
     ) {
       const next = new URLSearchParams(searchParams)
@@ -276,6 +330,7 @@ export default function DeploymentsPage() {
       next.delete('provider')
       next.delete('region')
       next.delete('listing_id')
+      next.delete('coupon')
       next.delete('action')
       setSearchParams(next, { replace: true })
     }
@@ -449,11 +504,91 @@ export default function DeploymentsPage() {
       sshKeyIds: f.sshKeyIds.includes(id) ? f.sshKeyIds.filter((k) => k !== id) : [...f.sshKeyIds, id],
     }))
 
+  const selectedOfferCanonicalId = selectedOffer ? canonicalOfferId(selectedOffer) : offerIdHint.trim()
+  const selectedOfferGpuId = selectedOffer?.gpu_id ?? gpuIdHint.trim()
+  const selectedOfferProviderId = selectedOffer?.provider_id ?? providerHint.trim()
+  const selectedOfferRegion = selectedOffer?.region ?? regionHint.trim()
+  const selectedOfferPricingType: 'on_demand' | 'spot' =
+    selectedOffer?.pricing_type === 'spot' ? 'spot' : 'on_demand'
+
+  // Fetch authoritative backend quote in parallel with offerings when hints are present, debouncing custom duration typing.
+  useEffect(() => {
+    if (!createOpen || !selectedOfferGpuId || effectiveDurationHours === null) {
+      if (!createOpen || !selectedOfferGpuId) {
+        setQuoteState({ loading: false, data: null, error: null })
+      }
+      return
+    }
+
+    const seq = ++quoteSeqRef.current
+    const controller = new AbortController()
+    setQuoteState((prev) => ({ ...prev, loading: true, error: null }))
+
+    const delayMs = customDurationMode ? 180 : 0
+    const timer = window.setTimeout(() => {
+      quoteGpuDeployment(
+        {
+          gpu_id: selectedOfferGpuId,
+          ...(selectedOfferCanonicalId ? { offer_id: selectedOfferCanonicalId } : {}),
+          ...(selectedOfferProviderId ? { provider_id: selectedOfferProviderId } : {}),
+          ...(selectedOfferRegion ? { region: selectedOfferRegion } : {}),
+          pricing_type: selectedOfferPricingType,
+          duration_hours: effectiveDurationHours,
+          ...(appliedCoupon ? { coupon_code: appliedCoupon } : {}),
+        },
+        controller.signal,
+      )
+        .then((res) => {
+          if (controller.signal.aborted || seq !== quoteSeqRef.current) return
+          setQuoteState({ loading: false, data: res, error: null })
+        })
+        .catch((err) => {
+          if (controller.signal.aborted || (err as { name?: string })?.name === 'AbortError') return
+          if (seq !== quoteSeqRef.current) return
+          const message = err instanceof Error ? err.message : 'Unable to calculate quote right now.'
+          if (appliedCoupon && err instanceof CustomerApiError && (err.status === 400 || err.status === 404 || err.status === 422)) {
+            setAppliedCoupon(null)
+            return
+          }
+          setQuoteState((prev) => ({ loading: false, data: prev.data, error: message }))
+        })
+    }, delayMs)
+
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [
+    createOpen,
+    selectedOfferGpuId,
+    selectedOfferCanonicalId,
+    selectedOfferProviderId,
+    selectedOfferRegion,
+    selectedOfferPricingType,
+    effectiveDurationHours,
+    appliedCoupon,
+    quoteNonce,
+  ])
+
+  const selectPresetDuration = (hours: number) => {
+    setCreateError(null)
+    setCustomDurationMode(false)
+    setCustomDurationText(String(hours))
+    if (hours !== durationHours) {
+      setDurationHours(hours)
+      setIdempotencyKey(newIdempotencyKey())
+    }
+  }
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (createSubmitting) return
+    if (createSubmitting || submitLockRef.current) return
     if (!formData.name.trim()) {
       setCreateError('Endpoint name cannot be empty.')
+      return
+    }
+    if (effectiveDurationHours === null) {
+      setCreateError(durationError ?? `Duration must be between ${MIN_DURATION_HOURS} and ${MAX_DURATION_HOURS} hours.`)
       return
     }
     if (!selectedOffer || !selectedOffer.is_available || selectedOffer.available_quantity <= 0) {
@@ -461,16 +596,12 @@ export default function DeploymentsPage() {
       refreshOfferings()
       return
     }
-    const liveWallet = wallet.state.data ?? (await fetchWalletBalance().catch(() => null))
-    if (liveWallet && liveWallet.balance <= 0) {
-      setCreateError('Insufficient wallet balance. Please add funds to your wallet before deploying a GPU.')
-      return
-    }
+    submitLockRef.current = true
     setCreateSubmitting(true)
     setCreateError(null)
     setActionError(null)
     try {
-      // Revalidate live provider availability right before submitting.
+      // 1. Revalidate live provider availability right before submitting.
       const latestOfferings = await fetchGpuOfferings()
       const liveAvailable = latestOfferings.filter((o) => o.is_available && o.available_quantity > 0)
       const confirmedOffer = matchGpuOffering(liveAvailable, {
@@ -490,12 +621,39 @@ export default function DeploymentsPage() {
         return
       }
 
+      // 2. Revalidate authoritative quote & wallet balance before creating reservation/deployment.
+      const confirmedOfferId = canonicalOfferId(confirmedOffer)
+      const confirmedPricingType: 'on_demand' | 'spot' = confirmedOffer.pricing_type === 'spot' ? 'spot' : 'on_demand'
+      const freshQuote = await quoteGpuDeployment({
+        gpu_id: confirmedOffer.gpu_id,
+        offer_id: confirmedOfferId,
+        provider_id: confirmedOffer.provider_id,
+        region: confirmedOffer.region,
+        pricing_type: confirmedPricingType,
+        duration_hours: effectiveDurationHours,
+        ...(appliedCoupon ? { coupon_code: appliedCoupon } : {}),
+      })
+      setQuoteState({ loading: false, data: freshQuote, error: null })
+
+      if (freshQuote.sufficient_balance === false && freshQuote.available_balance_inr !== null) {
+        const shortfall = Math.max(0, freshQuote.total_inr - freshQuote.available_balance_inr)
+        setCreateError(
+          `Insufficient wallet balance. Available ${formatCurrency(freshQuote.available_balance_inr, 'INR')}, payable ${formatCurrency(freshQuote.total_inr, 'INR')} (short by ${formatCurrency(shortfall, 'INR')}). Add funds in Billing & Wallet.`,
+        )
+        return
+      }
+
+      // 3. Create deployment (server reserves wallet hold, links order/coupon, and provisions GPU).
       const created = await createGpuDeployment({
         name: formData.name.trim(),
         model_name: formData.modelName,
         gpu_id: confirmedOffer.gpu_id,
+        offer_id: confirmedOfferId,
         provider_id: confirmedOffer.provider_id,
         region: confirmedOffer.region,
+        pricing_type: confirmedPricingType,
+        duration_hours: effectiveDurationHours,
+        ...(appliedCoupon ? { coupon_code: appliedCoupon } : {}),
         ssh_key_ids: formData.sshKeyIds,
         idempotency_key: idempotencyKey,
         ...(llmOriginated ? { source_portal: 'llm' as const } : {}),
@@ -503,30 +661,41 @@ export default function DeploymentsPage() {
       setIdempotencyKey(newIdempotencyKey())
       if (created.status === 'failed') {
         // A retry with the kept key returns the earlier attempt's record; it failed, so the next try starts fresh.
-        setCreateError(`Deployment "${created.name}" could not be launched. Try again.`)
+        setCreateError(`Deployment "${created.name}" could not be launched. Any reserved wallet funds have been released.`)
         announceNotificationsChanged()
+        workspaceCtx?.refresh()
         return
       }
-      setActionSuccess(`Deployment "${created.name}" launched (${humaniseCode(created.status)}).`)
+      try {
+        window.sessionStorage.removeItem(CHECKOUT_COUPON_STORAGE_KEY)
+      } catch {
+        // ignore storage failures
+      }
+      const holdMsg = created.wallet_reservation_id
+        ? ` · ${effectiveDurationHours}h prepaid hold (${formatCurrency(freshQuote.total_inr, 'INR')})`
+        : ''
+      setActionSuccess(`Deployment "${created.name}" launched (${humaniseCode(created.status)})${holdMsg}.`)
       setFormData((f) => ({ ...f, name: '', sshKeyIds: [] }))
       handleCloseCreate()
       announceNotificationsChanged()
+      workspaceCtx?.refresh()
     } catch (err) {
       // A 4xx means the request was refused, so the next try needs a new key. Network errors and 5xx keep the key:
       // a gateway timeout does not end the backend request, and a retry returns its record instead of a second GPU.
       const isClientRefusal = err instanceof CustomerApiError && err.status !== null && err.status < 500
       if (isClientRefusal) {
         setIdempotencyKey(newIdempotencyKey())
-        if (err.status === 404 || err.status === 409 || err.status === 422) {
-          refreshOfferings()
-        }
         if (err.status === 402) {
-          refreshWallet()
+          setQuoteNonce((n) => n + 1)
+        } else if (err.status === 404 || err.status === 409 || err.status === 422) {
+          refreshOfferings()
         }
       }
       setCreateError(err instanceof Error ? err.message : 'Failed to create deployment.')
       announceNotificationsChanged()
+      workspaceCtx?.refresh()
     } finally {
+      submitLockRef.current = false
       setCreateSubmitting(false)
       deployments.refresh()
     }
@@ -900,7 +1069,8 @@ export default function DeploymentsPage() {
       <Dialog
         open={createOpen}
         title="Deploy New Model Endpoint"
-        description="Launch a dedicated GPU instance. The price is set by the provider and shown before you deploy."
+        description="Configure your model endpoint, choose a reservation duration, and review your deployment cost."
+        size="wide"
         onClose={handleCloseCreate}
         dismissible={!createSubmitting}
         footer={
@@ -911,14 +1081,21 @@ export default function DeploymentsPage() {
             <Button
               variant="primary"
               onClick={handleCreateSubmit}
-              disabled={createSubmitting || !formData.name.trim() || !selectedOffer || hasInsufficientBalance}
+              disabled={
+                createSubmitting ||
+                !formData.name.trim() ||
+                !selectedOffer ||
+                effectiveDurationHours === null ||
+                quoteState.loading ||
+                quoteState.data?.sufficient_balance === false
+              }
             >
               {createSubmitting ? (
                 <>
-                  <RefreshCw size={14} className="cx-spin" style={{ marginRight: 6 }} /> Deploying…
+                  <RefreshCw size={14} className="cx-spin" style={{ marginRight: 6 }} /> Confirming & Deploying…
                 </>
               ) : (
-                <>Deploy Endpoint →</>
+                <>Confirm & Deploy →</>
               )}
             </Button>
           </div>
@@ -930,224 +1107,333 @@ export default function DeploymentsPage() {
               {createError}
             </Notice>
           ) : null}
-          {hasInsufficientBalance && walletData ? (
-            <Notice tone="warning" icon={<AlertTriangle size={16} />}>
-              <span>
-                Insufficient wallet balance ({formatCurrency(walletData.balance, walletData.currency)}).{' '}
-                <Link
-                  to={`${sectionHref(getSection('billing'))}?add=money`}
-                  style={{ color: 'inherit', fontWeight: 600, textDecoration: 'underline' }}
-                >
-                  Add money in Billing &amp; Wallet
-                </Link>{' '}
-                before deploying a GPU.
-              </span>
-            </Notice>
-          ) : null}
-          <div className="cx-form-group">
-            <label className="cx-label" htmlFor="cx-deploy-name">
-              Endpoint Name <span className="cx-required">*</span>
-            </label>
-            <input
-              id="cx-deploy-name"
-              type="text"
-              className="cx-input"
-              placeholder="e.g. llama3-70b-customer-service"
-              value={formData.name}
-              maxLength={100}
-              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              required
-              autoFocus
-            />
-            <span className="cx-hint">A name to recognise this deployment by.</span>
-          </div>
+          <div className="cx-deploy-checkout-grid">
+            <div className="cx-deploy-checkout-left">
+              <section className="cx-deploy-section" aria-label="Endpoint Configuration">
+                <h3 className="cx-deploy-section-title">Endpoint Configuration</h3>
+                <div className="cx-form-group">
+                  <label className="cx-label" htmlFor="cx-deploy-name">
+                    Endpoint Name <span className="cx-required">*</span>
+                  </label>
+                  <input
+                    id="cx-deploy-name"
+                    type="text"
+                    className="cx-input"
+                    placeholder="e.g. llama3-70b-customer-service"
+                    value={formData.name}
+                    maxLength={100}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    required
+                    autoFocus
+                  />
+                </div>
 
-          <div className="cx-form-group">
-            <label className="cx-label" htmlFor="cx-deploy-model">
-              Model Selection
-            </label>
-            <select
-              id="cx-deploy-model"
-              className="cx-input cx-select"
-              value={formData.modelName}
-              onChange={(e) => setFormData({ ...formData, modelName: e.target.value })}
-            >
-              {DEPLOYABLE_MODELS.map((m) => (
-                <option key={m.id} value={m.name}>
-                  {m.name} ({m.params}B · {m.family})
-                </option>
-              ))}
-            </select>
-          </div>
+                <div className="cx-form-group">
+                  <label className="cx-label" htmlFor="cx-deploy-model">
+                    Model Selection
+                  </label>
+                  <select
+                    id="cx-deploy-model"
+                    className="cx-input cx-select"
+                    value={formData.modelName}
+                    onChange={(e) => setFormData({ ...formData, modelName: e.target.value })}
+                  >
+                    {DEPLOYABLE_MODELS.map((m) => (
+                      <option key={m.id} value={m.name}>
+                        {m.name} ({m.params}B · {m.family})
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-          <div className="cx-form-group">
-            <label className="cx-label" htmlFor="cx-deploy-gpu">
-              GPU Hardware
-            </label>
-            {isGpuLocked ? (
-              <>
-                <input
-                  id="cx-deploy-gpu"
-                  type="text"
-                  className="cx-input"
-                  value={selectedOffer ? selectedOffer.name : (gpuHint || gpuIdHint)}
-                  readOnly
-                />
-                {offerings.state.status === 'error' ? (
-                  <span className="cx-hint" role="alert">
-                    Could not load available GPUs: {offerings.state.error.message}
-                  </span>
-                ) : !offerings.state.data ? (
-                  <span className="cx-hint">Checking GPU availability…</span>
-                ) : !selectedOffer ? (
-                  <div className="cx-deploy-unavailable-wrap">
+                <div className="cx-form-group">
+                  <label className="cx-label" htmlFor="cx-deploy-gpu">
+                    GPU Hardware
+                  </label>
+                  {isGpuLocked ? (
+                    <>
+                      <input
+                        id="cx-deploy-gpu"
+                        type="text"
+                        className="cx-input"
+                        value={
+                          selectedOffer
+                            ? `${selectedOffer.name}${selectedOffer.vram_gb ? ` (${selectedOffer.vram_gb} GB VRAM)` : ''}`
+                            : (gpuHint || gpuIdHint)
+                        }
+                        readOnly
+                      />
+                      {selectedOffer ? (
+                        <div className="cx-deploy-gpu-meta">
+                          <span className="cx-muted cx-mono">{selectedOffer.region}</span>
+                          <StatusPill tone="success" dot>
+                            {selectedOffer.available_quantity} available ({selectedOffer.pricing_type === 'spot' ? 'spot' : 'on-demand'})
+                          </StatusPill>
+                        </div>
+                      ) : null}
+                      {offerings.state.status === 'error' ? (
+                        <span className="cx-hint" role="alert">
+                          Could not load available GPUs: {offerings.state.error.message}
+                        </span>
+                      ) : !offerings.state.data ? (
+                        <span className="cx-hint">Checking GPU availability…</span>
+                      ) : !selectedOffer ? (
+                        <div className="cx-deploy-unavailable-wrap">
+                          <span className="cx-hint" role="alert">
+                            {unavailableDiagnostic}
+                          </span>
+                          {offers.length > 0 ? (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => {
+                                setCreateError(null)
+                                setUnlockGpuSelection(true)
+                                setFormData((f) => ({ ...f, offerKey: offerKey(offers[0]) }))
+                              }}
+                            >
+                              Choose another available GPU
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </>
+                  ) : offerings.state.status === 'error' ? (
                     <span className="cx-hint" role="alert">
-                      {unavailableDiagnostic}
+                      Could not load available GPUs: {offerings.state.error.message}
                     </span>
-                    {offers.length > 0 ? (
-                      <Button
+                  ) : !offerings.state.data ? (
+                    <span className="cx-hint">Loading available GPUs…</span>
+                  ) : offers.length === 0 ? (
+                    <span className="cx-hint" role="alert">No GPUs are available right now.</span>
+                  ) : (
+                    <select
+                      id="cx-deploy-gpu"
+                      className="cx-input cx-select"
+                      value={selectedOffer ? offerKey(selectedOffer) : ''}
+                      onChange={(e) => {
+                        setCreateError(null)
+                        setFormData({ ...formData, offerKey: e.target.value })
+                      }}
+                    >
+                      {offers.map((o) => (
+                        <option key={offerKey(o)} value={offerKey(o)}>
+                          {o.name} ({o.vram_gb} GB) · {o.region} — {formatOfferHourlyRate(o)}
+                          {o.pricing_type === 'spot' ? ' (spot)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <fieldset className="cx-form-group">
+                  <legend className="cx-label">SSH Keys (optional)</legend>
+                  {sshKeys.state.status === 'error' ? (
+                    <span className="cx-hint" role="alert">Could not load your SSH keys: {sshKeys.state.error.message}</span>
+                  ) : !sshKeys.state.data ? (
+                    <span className="cx-hint">Loading your SSH keys…</span>
+                  ) : sshKeys.state.data.length === 0 ? (
+                    <span className="cx-hint">
+                      No SSH keys yet. <Link to={sectionHref(getSection('ssh-keys'))}>Add one</Link> to get shell access.
+                    </span>
+                  ) : (
+                    sshKeys.state.data.map((k) => (
+                      <label key={k.id} className="cx-check">
+                        <input
+                          type="checkbox"
+                          checked={formData.sshKeyIds.includes(k.id)}
+                          onChange={() => toggleSshKey(k.id)}
+                        />
+                        <span>
+                          {k.name} <span className="cx-mono cx-muted">{k.fingerprint}</span>
+                        </span>
+                      </label>
+                    ))
+                  )}
+                </fieldset>
+              </section>
+
+              <section className="cx-deploy-section" aria-label="Reservation Duration">
+                <h3 className="cx-deploy-section-title">Reservation Duration</h3>
+                <div className="cx-duration-pills" role="group" aria-label="GPU reservation duration">
+                  {PRESET_DURATIONS.map((h) => {
+                    const active = !customDurationMode && durationHours === h
+                    return (
+                      <button
+                        key={h}
                         type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => {
-                          setCreateError(null)
-                          setUnlockGpuSelection(true)
-                          setFormData((f) => ({ ...f, offerKey: offerKey(offers[0]) }))
-                        }}
+                        className={`cx-duration-pill${active ? ' is-active' : ''}`}
+                        onClick={() => selectPresetDuration(h)}
+                        aria-pressed={active}
                       >
-                        Choose another available GPU
-                      </Button>
-                    ) : null}
+                        {h} Hours
+                      </button>
+                    )
+                  })}
+                  <button
+                    type="button"
+                    className={`cx-duration-pill${customDurationMode ? ' is-active' : ''}`}
+                    onClick={() => {
+                      setCreateError(null)
+                      setCustomDurationMode(true)
+                      setCustomDurationText(String(durationHours))
+                    }}
+                    aria-pressed={customDurationMode}
+                  >
+                    Custom
+                  </button>
+                </div>
+                {customDurationMode ? (
+                  <div className="cx-custom-duration-row">
+                    <input
+                      id="cx-deploy-custom-duration"
+                      type="number"
+                      min={MIN_DURATION_HOURS}
+                      max={MAX_DURATION_HOURS}
+                      step={1}
+                      className="cx-input"
+                      aria-label="Custom duration hours"
+                      value={customDurationText}
+                      onChange={(e) => {
+                        setCustomDurationText(e.target.value)
+                        setIdempotencyKey(newIdempotencyKey())
+                      }}
+                    />
+                    <span className="cx-hint">Integer hours ({MIN_DURATION_HOURS}–{MAX_DURATION_HOURS} hrs max)</span>
                   </div>
                 ) : null}
-              </>
-            ) : offerings.state.status === 'error' ? (
-              <span className="cx-hint" role="alert">
-                Could not load available GPUs: {offerings.state.error.message}
-              </span>
-            ) : !offerings.state.data ? (
-              <span className="cx-hint">Loading available GPUs…</span>
-            ) : offers.length === 0 ? (
-              <span className="cx-hint" role="alert">No GPUs are available right now.</span>
-            ) : (
-              <select
-                id="cx-deploy-gpu"
-                className="cx-input cx-select"
-                value={selectedOffer ? offerKey(selectedOffer) : ''}
-                onChange={(e) => {
-                  setCreateError(null)
-                  setFormData({ ...formData, offerKey: e.target.value })
-                }}
-              >
-                {offers.map((o) => (
-                  <option key={offerKey(o)} value={offerKey(o)}>
-                    {o.name} ({o.vram_gb} GB) · {o.provider_id} · {o.region} — {formatOfferHourlyRate(o)}
-                    {o.pricing_type === 'spot' ? ' (spot)' : ''}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+                {durationError ? (
+                  <span className="cx-hint cx-text-danger" role="alert">{durationError}</span>
+                ) : null}
+              </section>
+            </div>
 
-          <fieldset className="cx-form-group">
-            <legend className="cx-label">SSH Keys (optional)</legend>
-            {sshKeys.state.status === 'error' ? (
-              <span className="cx-hint" role="alert">Could not load your SSH keys: {sshKeys.state.error.message}</span>
-            ) : !sshKeys.state.data ? (
-              <span className="cx-hint">Loading your SSH keys…</span>
-            ) : sshKeys.state.data.length === 0 ? (
-              <span className="cx-hint">
-                No SSH keys yet. <Link to={sectionHref(getSection('ssh-keys'))}>Add one</Link> to get shell access.
-              </span>
-            ) : (
-              sshKeys.state.data.map((k) => (
-                <label key={k.id} className="cx-check">
-                  <input
-                    type="checkbox"
-                    checked={formData.sshKeyIds.includes(k.id)}
-                    onChange={() => toggleSshKey(k.id)}
-                  />
-                  <span>
-                    {k.name} <span className="cx-mono cx-muted">{k.fingerprint}</span>
-                  </span>
-                </label>
-              ))
-            )}
-            <span className="cx-hint">Selected public keys are installed on the instance for SSH login.</span>
-          </fieldset>
+            <div className="cx-deploy-checkout-right">
+              <section className="cx-deploy-section" aria-label="Cost Breakdown">
+                <div className="cx-deploy-summary-head">
+                  <h3 className="cx-deploy-section-title">Cost Breakdown</h3>
+                  {quoteState.loading ? (
+                    <span className="cx-hint">Updating quote…</span>
+                  ) : null}
+                </div>
+                <div className="cx-deploy-calc-summary">
+                  {quoteState.error && !quoteState.data ? (
+                    <div className="cx-deploy-quote-err">
+                      <span className="cx-hint cx-text-danger" role="alert">{quoteState.error}</span>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setQuoteNonce((n) => n + 1)}>
+                        Retry quote
+                      </Button>
+                    </div>
+                  ) : quoteState.data ? (
+                    <>
+                      <div className="cx-deploy-calc-row">
+                        <span className="cx-muted">Hourly GPU Price</span>
+                        <span className="cx-mono cx-deploy-rate-bold">
+                          {formatCurrency(quoteState.data.hourly_rate_inr, 'INR').replace(/\.00$/, '')}/hr
+                        </span>
+                      </div>
+                      <div className="cx-deploy-calc-row">
+                        <span className="cx-muted">Reservation Duration</span>
+                        <span className="cx-mono">{quoteState.data.duration_hours} Hours</span>
+                      </div>
+                      <div className="cx-deploy-calc-row">
+                        <span className="cx-muted">Base Compute Cost</span>
+                        <span className="cx-mono">{formatCurrency(quoteState.data.base_cost_inr, 'INR')}</span>
+                      </div>
+                      <div className="cx-deploy-calc-row">
+                        <span className="cx-muted">GST ({Math.round(quoteState.data.tax_rate * 100)}%)</span>
+                        <span className="cx-mono">{formatCurrency(quoteState.data.tax_inr, 'INR')}</span>
+                      </div>
+                      <div className="cx-deploy-calc-row cx-deploy-breakdown-total">
+                        <span>Final Amount Payable (Hold)</span>
+                        <span className="cx-mono cx-deploy-final-amount">{formatCurrency(quoteState.data.total_inr, 'INR')}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="cx-deploy-calc-row">
+                      <span className="cx-muted">Estimated Hourly Burn</span>
+                      <span className="cx-mono cx-deploy-rate-bold">
+                        {formatOfferHourlyRate(selectedOffer)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </section>
 
-          <div className="cx-deploy-calc-summary">
-            <div className="cx-deploy-calc-row">
-              <span className="cx-muted">GPU ID:</span>
-              <span className="cx-mono">
-                {selectedOffer
-                  ? selectedOffer.gpu_id
-                  : matchedUnavailableOffer
-                    ? matchedUnavailableOffer.gpu_id
-                    : '—'}
-              </span>
-            </div>
-            <div className="cx-deploy-calc-row">
-              <span className="cx-muted">Offer ID:</span>
-              <span className="cx-mono">
-                {selectedOffer
-                  ? canonicalOfferId(selectedOffer)
-                  : matchedUnavailableOffer
-                    ? canonicalOfferId(matchedUnavailableOffer)
-                    : '—'}
-              </span>
-            </div>
-            <div className="cx-deploy-calc-row">
-              <span className="cx-muted">VRAM:</span>
-              <span className="cx-mono">
-                {selectedOffer
-                  ? `${selectedOffer.vram_gb} GB`
-                  : matchedUnavailableOffer
-                    ? `${matchedUnavailableOffer.vram_gb} GB`
-                    : '—'}
-              </span>
-            </div>
-            <div className="cx-deploy-calc-row">
-              <span className="cx-muted">Estimated Hourly Burn:</span>
-              <span className="cx-mono cx-deploy-rate-bold">
-                {formatOfferHourlyRate(selectedOffer)}
-              </span>
-            </div>
-            <div className="cx-deploy-calc-row">
-              <span className="cx-muted">Provider · Region:</span>
-              <span className="cx-mono">
-                {selectedOffer
-                  ? `${selectedOffer.provider_name || selectedOffer.provider_id} · ${selectedOffer.region}`
-                  : '—'}
-              </span>
-            </div>
-            <div className="cx-deploy-calc-row">
-              <span className="cx-muted">Availability:</span>
-              <span>
-                {selectedOffer ? (
-                  <StatusPill tone="success" dot>
-                    {selectedOffer.available_quantity} available ({selectedOffer.pricing_type === 'spot' ? 'spot' : 'on-demand'})
-                  </StatusPill>
-                ) : isGpuLocked && offerings.state.data ? (
-                  <StatusPill tone="danger">Unavailable</StatusPill>
-                ) : (
-                  <span className="cx-muted">—</span>
-                )}
-              </span>
-            </div>
-            <div className="cx-deploy-calc-row">
-              <span className="cx-muted">Wallet Balance:</span>
-              <span className="cx-mono">
-                {walletData
-                  ? formatCurrency(walletData.balance, walletData.currency)
-                  : walletLoading
-                    ? 'Checking…'
-                    : '—'}
-              </span>
-            </div>
-            <div className="cx-deploy-calc-row">
-              <span className="cx-muted">Initial State:</span>
-              <StatusPill tone="warning" dot>Provisioning</StatusPill>
+              <section className="cx-deploy-section" aria-label="Prepaid Wallet">
+                <div className="cx-deploy-summary-head">
+                  <h3 className="cx-deploy-section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Wallet size={13} aria-hidden="true" /> Prepaid Wallet
+                  </h3>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setQuoteNonce((n) => n + 1)}
+                    disabled={quoteState.loading || !selectedOffer}
+                    aria-label="Refresh wallet balance"
+                  >
+                    <RefreshCw size={12} className={quoteState.loading ? 'cx-spin' : ''} style={{ marginRight: 4 }} />
+                    Refresh
+                  </Button>
+                </div>
+
+                <div className="cx-deploy-wallet-card" aria-label="Payment Method">
+                  {quoteState.data?.available_balance_inr !== null && quoteState.data?.available_balance_inr !== undefined ? (
+                    <>
+                      <div className="cx-deploy-calc-row">
+                        <span className="cx-muted">Available Balance</span>
+                        <span className="cx-mono cx-deploy-rate-bold">
+                          {formatCurrency(quoteState.data.available_balance_inr, 'INR')}
+                        </span>
+                      </div>
+                      {quoteState.data.held_amount_inr && quoteState.data.held_amount_inr > 0 ? (
+                        <div className="cx-deploy-calc-row">
+                          <span className="cx-muted">Currently Reserved</span>
+                          <span className="cx-mono">
+                            {formatCurrency(quoteState.data.held_amount_inr, 'INR')}
+                          </span>
+                        </div>
+                      ) : null}
+                      <div className="cx-deploy-calc-row">
+                        <span className="cx-muted">Required Reservation</span>
+                        <span className="cx-mono">{formatCurrency(quoteState.data.total_inr, 'INR')}</span>
+                      </div>
+                      {quoteState.data.sufficient_balance === false ? (
+                        <div className="cx-deploy-shortfall" role="alert">
+                          <p className="cx-deploy-shortfall-text">
+                            Insufficient wallet balance — short by{' '}
+                            <strong>
+                              {formatCurrency(
+                                Math.max(0, quoteState.data.total_inr - quoteState.data.available_balance_inr),
+                                'INR',
+                              )}
+                            </strong>
+                            . Add funds before deploying.
+                          </p>
+                          <Link
+                            to={sectionHref(getSection('billing'))}
+                            className="cx-deploy-topup-link"
+                          >
+                            Add Money in Billing & Wallet →
+                          </Link>
+                        </div>
+                      ) : (
+                        <span className="cx-hint">
+                          Reserves up to {formatCurrency(quoteState.data.total_inr, 'INR')} in your wallet. Unused balance is released when stopped or terminated.
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="cx-hint">
+                      {quoteState.loading
+                        ? 'Checking available wallet balance…'
+                        : 'Paid via prepaid wallet reservation. Wallet balance is verified on confirmation.'}
+                    </span>
+                  )}
+                </div>
+              </section>
             </div>
           </div>
         </form>
@@ -1364,6 +1650,33 @@ export default function DeploymentsPage() {
                 <dt>CREATED AT</dt>
                 <dd>{formatDeploymentTimestamp(selectedDeployment.createdAt)}</dd>
               </div>
+
+              {selectedDeployment.durationHours ? (
+                <div>
+                  <dt>RESERVED DURATION</dt>
+                  <dd className="cx-mono">
+                    {selectedDeployment.durationHours} Hours
+                    {selectedDeployment.billingMode === 'prepaid_hold' ? ' (Prepaid Wallet Hold)' : ''}
+                  </dd>
+                </div>
+              ) : null}
+
+              {selectedDeployment.reservedUntil ? (
+                <div>
+                  <dt>RESERVED UNTIL</dt>
+                  <dd>{formatDeploymentTimestamp(selectedDeployment.reservedUntil)}</dd>
+                </div>
+              ) : null}
+
+              {selectedDeployment.couponCode ? (
+                <div>
+                  <dt>APPLIED COUPON</dt>
+                  <dd className="cx-mono">
+                    <Tag size={12} style={{ marginRight: 5, verticalAlign: 'middle' }} />
+                    {selectedDeployment.couponCode}
+                  </dd>
+                </div>
+              ) : null}
 
               {selectedDeployment.startedAt ? (
                 <div>

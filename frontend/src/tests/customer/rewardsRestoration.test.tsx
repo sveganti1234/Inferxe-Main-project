@@ -2,7 +2,11 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import BillingPage from '../../features/customer/pages/BillingPage'
+import CheckoutPage from '../../features/customer/pages/CheckoutPage'
 import RewardsPage from '../../features/customer/pages/RewardsPage'
+import { CHECKOUT_COUPON_STORAGE_KEY } from '../../features/customer/ui/RewardsSection'
+import { resolveLegacyWorkspaceTarget } from '../../features/customer/routing'
 import { WorkspaceProvider } from '../../features/customer/data/WorkspaceContext'
 import type { CustomerWorkspace } from '../../features/customer/data/types'
 import { ensureFreshSession, getSession } from '../../lib/authStore'
@@ -67,6 +71,7 @@ describe('Customer Rewards & Discounts Restoration (image19.png)', () => {
   })
 
   afterEach(() => {
+    window.sessionStorage.clear()
     act(() => {
       root.unmount()
     })
@@ -225,5 +230,99 @@ describe('Customer Rewards & Discounts Restoration (image19.png)', () => {
     expect(text).toContain('FRIEND15')
     expect(text).toContain('15% off')
     expect(text).toContain('Referral (friend of a user)')
+  })
+
+  it('keeps rewards out of BillingPage; the Rewards page copies the referral link and passes coupons to Checkout', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+      if (url.includes('/api/wallet/balance')) {
+        return new Response(JSON.stringify({ balance: 2500, currency: 'INR', updated_at: '2026-12-15T05:00:00Z' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/wallet/payment-config')) {
+        return new Response(JSON.stringify({ configured: false, provider: 'paytm', env: 'staging', missing: [], table_ready: false, max_amount: '100000' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/wallet/payment-orders')) {
+        return new Response(JSON.stringify({ orders: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 404 })
+    })
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/dashboard/app/billing']}>
+          <WorkspaceProvider initialWorkspace={MOCK_WORKSPACE}>
+            <Routes>
+              <Route path="/dashboard/app/billing" element={<BillingPage />} />
+            </Routes>
+          </WorkspaceProvider>
+        </MemoryRouter>,
+      )
+    })
+    await flush()
+
+    const billingText = container.textContent ?? ''
+    expect(billingText).toContain('Billing & wallet')
+    expect(billingText).toContain('Transaction history')
+    expect(billingText).not.toContain('Your referral')
+    expect(billingText).not.toContain('Available coupon codes')
+
+    // The rewards live on their own page, where old links now lead
+    expect(resolveLegacyWorkspaceTarget('/dashboard/rewards')).toBe('/dashboard/app/rewards')
+    await act(async () => {
+      root.render(
+        <MemoryRouter key="rewards" initialEntries={['/dashboard/app/rewards']}>
+          <WorkspaceProvider initialWorkspace={MOCK_WORKSPACE}>
+            <Routes>
+              <Route path="/dashboard/app/rewards" element={<RewardsPage />} />
+              <Route path="/dashboard/app/checkout" element={<CheckoutPage />} />
+            </Routes>
+          </WorkspaceProvider>
+        </MemoryRouter>,
+      )
+    })
+    await flush()
+
+    // Copy referral link
+    const copyLinkBtn = container.querySelector('button[aria-label="Copy referral link"]') as HTMLButtonElement | null
+    expect(copyLinkBtn).not.toBeNull()
+    await act(async () => {
+      copyLinkBtn?.click()
+    })
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('/signup?ref=REF-VEGAN15'))
+
+    // Select INFERXE10 coupon and navigate to Checkout
+    const applyInferxeBtn = container.querySelector('button[aria-label="Apply coupon INFERXE10"]') as HTMLButtonElement | null
+    expect(applyInferxeBtn).not.toBeNull()
+    await act(async () => {
+      applyInferxeBtn?.click()
+    })
+    await flush()
+
+    expect(window.sessionStorage.getItem(CHECKOUT_COUPON_STORAGE_KEY)).toBe('INFERXE10')
+    const checkoutLink = container.querySelector('.cx-apply-checkout-link') as HTMLAnchorElement | null
+    expect(checkoutLink?.getAttribute('href')).toBe('/dashboard/app/checkout?coupon=INFERXE10')
+
+    await act(async () => {
+      checkoutLink?.click()
+    })
+    await flush()
+
+    const checkoutText = container.textContent ?? ''
+    expect(checkoutText).toContain('Payment & Checkout')
+    expect(checkoutText).toContain('Coupon INFERXE10 applied (10% off)')
   })
 })

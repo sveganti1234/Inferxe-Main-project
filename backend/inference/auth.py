@@ -156,33 +156,54 @@ def assert_profile_active(user_id: str) -> None:
         return
     rows = []
     pg_checked = False
+    pg_failed = False
     try:
-        import sys as _sys
-        from pathlib import Path as _Path
+        from inference.database import LEGACY_SQL_CONFIGURED, engine
 
-        _root_dir = str(_Path(__file__).resolve().parents[2])
-        if _root_dir not in _sys.path:
-            _sys.path.insert(0, _root_dir)
-        from backend.notifications.db import DBConnection, _resolve_notifications_dsn
+        if LEGACY_SQL_CONFIGURED and getattr(getattr(engine, "dialect", None), "name", "") == "postgresql":
+            from sqlalchemy import text
 
-        dsn = _resolve_notifications_dsn()
-        if dsn and dsn.startswith(("postgresql://", "postgres://")):
             pg_checked = True
-            with DBConnection(autocommit=True) as conn:
-                cur = conn.cursor()
-                cur.execute("SELECT status FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
-                prow = cur.fetchone()
+            with engine.connect() as conn:
+                prow = conn.execute(
+                    text("SELECT status FROM public.profiles WHERE user_id = :uid LIMIT 1"),
+                    {"uid": user_id},
+                ).mappings().first()
             if prow is not None:
-                status_val = prow["status"] if isinstance(prow, dict) else prow[0]
-                rows = [{"status": status_val}]
+                rows = [{"status": prow.get("status")}]
+        else:
+            import sys as _sys
+            from pathlib import Path as _Path
+
+            _root_dir = str(_Path(__file__).resolve().parents[2])
+            if _root_dir not in _sys.path:
+                _sys.path.insert(0, _root_dir)
+            from backend.notifications.db import DBConnection, _resolve_notifications_dsn
+
+            dsn = _resolve_notifications_dsn()
+            if dsn and dsn.startswith(("postgresql://", "postgres://")):
+                pg_checked = True
+                with DBConnection(autocommit=True) as conn:
+                    cur = conn.cursor()
+                    cur.execute("SELECT status FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
+                    prow = cur.fetchone()
+                if prow is not None:
+                    status_val = prow["status"] if isinstance(prow, dict) else prow[0]
+                    rows = [{"status": status_val}]
     except Exception as pg_err:
         logger.warning("PostgreSQL profile status lookup failed (%s); falling back to Supabase REST.", type(pg_err).__name__)
         pg_checked = False
+        pg_failed = True
 
-    if not pg_checked:
+    from inference.supabase_config import (
+        get_supabase_settings,
+        is_admin_dev_fallback_enabled,
+        is_local_mock_supabase_enabled,
+    )
+
+    local_mock_enabled = is_local_mock_supabase_enabled()
+    if not pg_checked or (not rows and local_mock_enabled):
         try:
-            from inference.supabase_config import get_supabase_settings
-
             settings = get_supabase_settings(auto_load=False)
             response = _get_profile_http_client().get(
                 settings.rest_url("profiles"),
@@ -193,18 +214,22 @@ def assert_profile_active(user_id: str) -> None:
                 raise RuntimeError(f"profile lookup returned HTTP {response.status_code}")
             rows = response.json() or []
         except Exception as lookup_err:
-            from inference.supabase_config import is_admin_dev_fallback_enabled, is_local_mock_supabase_enabled
-
-            if is_local_mock_supabase_enabled() or is_test_mode_enabled() or is_admin_dev_fallback_enabled():
-                logger.warning("Profile status lookup fallback in dev mode: %s", lookup_err)
-                _ACTIVE_PROFILE_CACHE[user_id] = now + _ACTIVE_PROFILE_TTL_SECONDS
-                return
-            logger.error("Profile status lookup failed: %s", type(lookup_err).__name__)
+            if not pg_checked:
+                if local_mock_enabled or is_test_mode_enabled() or is_admin_dev_fallback_enabled():
+                    logger.warning("Profile status lookup fallback in dev mode: %s", lookup_err)
+                    _ACTIVE_PROFILE_CACHE[user_id] = now + _ACTIVE_PROFILE_TTL_SECONDS
+                    return
+                logger.error("Profile status lookup failed: %s", type(lookup_err).__name__)
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Account status could not be verified. Please try again shortly.",
+                )
+    if not rows:
+        if pg_failed and local_mock_enabled:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Account status could not be verified. Please try again shortly.",
             )
-    if not rows:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Finish signing in to the Inferxe console before using this feature.",

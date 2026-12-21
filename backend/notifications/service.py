@@ -32,6 +32,10 @@ class InsufficientAvailableBalanceError(ReservationError):
     """Raised when wallets.balance minus active holds is insufficient (IXW01 -> HTTP 402)."""
 
 
+class SpendLimitReachedError(ReservationError):
+    """Raised when a hold would exceed the customer's monthly spending limit (IXW07 -> HTTP 402)."""
+
+
 class ReservationNotFoundError(ReservationError):
     """Raised when a wallet reservation cannot be found for the user (IXW02 -> HTTP 404)."""
 
@@ -316,6 +320,26 @@ def _wallet_rules():
             raise
         logger.info("Wallet operation refused by the database (%s).", exc.pgcode)
         raise ValueError(message) from None
+
+
+WELCOME_CREDIT_KEY_PREFIX = "welcome_credit:"
+
+
+def welcome_credit_config() -> Optional[Dict[str, Any]]:
+    """The one-time new-customer credit, or None when it is off (the default) or misconfigured."""
+    raw_amount = os.getenv("WELCOME_CREDIT_INR", "").strip()
+    if not raw_amount or raw_amount == "0":
+        return None
+    try:
+        amount = _to_money(raw_amount)
+        starts_at = datetime.fromisoformat(os.getenv("WELCOME_CREDIT_STARTS_AT", "").strip().replace("Z", "+00:00"))
+        max_customers = int(os.getenv("WELCOME_CREDIT_MAX_CUSTOMERS", "").strip() or 200)
+    except ValueError:
+        logger.error("Welcome credit is off: WELCOME_CREDIT_INR, _STARTS_AT (ISO date) or _MAX_CUSTOMERS is invalid.")
+        return None
+    if starts_at.tzinfo is None:
+        starts_at = starts_at.replace(tzinfo=timezone.utc)
+    return {"amount": amount, "starts_at": starts_at, "max_customers": max_customers}
 
 
 def _available_balance(cur, user_id: str, balance: Decimal) -> Decimal:
@@ -776,6 +800,23 @@ class NotificationService:
                 raise KeyError("Notification not found")
             logger.warning(f"Cross-user delete blocked: User {user_id} tried to delete notification {normalized_id} of user {row['user_id']}")
             raise PermissionError("Access forbidden: Cannot delete notifications of another user")
+
+    @staticmethod
+    def purge_expired_notifications(retention_days: int = 30) -> int:
+        """Delete read and unread rows in public.notifications older than `retention_days` (UTC)."""
+        days = max(1, int(retention_days))
+        with get_db_cursor(commit=True) as cur:
+            cur.execute(
+                """
+                DELETE FROM public.notifications
+                WHERE created_at < (NOW() AT TIME ZONE 'UTC') - (%s * INTERVAL '1 day');
+                """,
+                (days,),
+            )
+            deleted = int(cur.rowcount or 0)
+        if deleted:
+            logger.info("Purged %d expired notification(s) older than %d days from public.notifications.", deleted, days)
+        return deleted
 
     # ── Notification Outbox & Event Generation ──
 
@@ -1633,12 +1674,15 @@ class NotificationService:
         idempotency_key: Optional[str] = None,
         admin_credit: Optional[Dict[str, Any]] = None,
         currency: str = "INR",
+        welcome_credit: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Scenario B: Money is added to a wallet (administrator credit or demo top-up).
         `admin_credit` ({administrator_email, reason}) makes this an audited administrator credit:
         the target must be an existing customer profile, the transaction is labelled with the
         reason, and an audit_logs row is written in the same database transaction.
+        `welcome_credit` (welcome_credit_config()) credits only an active customer created on or after its start
+        date, once, while fewer than max_customers have received it; anyone else gets status "skipped".
         Accepts INR, USD, EUR, GBP, or AED and converts to canonical INR wallet balance.
         All operations run in a single database transaction; if any step
         fails, the entire transaction (including the outbox event) rolls back.
@@ -1675,6 +1719,22 @@ class NotificationService:
                     conn.rollback()
                     raise ValueError("Customer profile was not found.")
 
+            if welcome_credit is not None:
+                # One grant at a time, so simultaneous signups cannot exceed max_customers.
+                cur.execute("SELECT pg_advisory_xact_lock(hashtext('inferxe_welcome_credit'));")
+                cur.execute(
+                    """
+                    SELECT EXISTS (SELECT 1 FROM profiles WHERE user_id = %s AND role = 'customer'
+                                   AND status = 'active' AND created_at >= %s) AS is_new_customer,
+                           (SELECT count(*) FROM wallet_transactions WHERE idempotency_key LIKE %s) AS granted;
+                    """,
+                    (user_id, welcome_credit["starts_at"], WELCOME_CREDIT_KEY_PREFIX + "%"),
+                )
+                check = cur.fetchone()
+                if not check["is_new_customer"] or check["granted"] >= welcome_credit["max_customers"]:
+                    conn.rollback()
+                    return {"status": "skipped", "message": "Not eligible for the welcome credit."}
+
             cur.execute("SELECT balance, low_balance_alert_level FROM wallets WHERE user_id = %s FOR UPDATE;", (user_id,))
             wallet = cur.fetchone()
 
@@ -1706,6 +1766,8 @@ class NotificationService:
             tx_now = now_iso()
             if admin_credit:
                 tx_description = f"Administrator credit: {admin_credit['reason']}"[:500]
+            elif welcome_credit is not None:
+                tx_description = "Welcome credit"
             elif (idempotency_key or "").startswith("paytm:"):  # a verified Paytm payment (payments.credit_wallet)
                 tx_description = f"Paytm top-up (order {idempotency_key[6:]})"[:500]
             elif norm_currency != "INR":
@@ -1785,7 +1847,7 @@ class NotificationService:
                     "payment_order_id": idem_key.split(":", 1)[1],
                 }
             else:
-                title = "Wallet Recharge Successful"
+                title = "Welcome Credit Added" if welcome_credit is not None else "Wallet Recharge Successful"
                 if norm_currency != "INR":
                     message = (
                         f"{original_amount:,.2f} {norm_currency} (₹{amount:,.2f}) has been successfully added to your wallet. "
@@ -1830,6 +1892,22 @@ class NotificationService:
                 response["original_amount"] = float(original_amount)
                 response["original_currency"] = norm_currency
             return response
+
+    @classmethod
+    def grant_welcome_credit_safe(cls, user_id: str) -> None:
+        """Credit a new customer once if the offer is on. Never raises: a failure is retried at the next sign-in."""
+        config = welcome_credit_config()
+        if config is None:
+            return
+        try:
+            cls.process_wallet_recharge(
+                user_id=user_id,
+                amount=config["amount"],
+                idempotency_key=f"{WELCOME_CREDIT_KEY_PREFIX}{user_id}",
+                welcome_credit=config,
+            )
+        except Exception as exc:
+            logger.error("Welcome credit failed for user '%s' (%s).", user_id, type(exc).__name__)
 
     @staticmethod
     def _evaluate_low_balance_alert(
@@ -2551,6 +2629,8 @@ class NotificationService:
                                 raise InsufficientAvailableBalanceError("Insufficient available wallet balance for reservation") from None
                             if retry_code == "IXW05":
                                 raise ReservationConflictError("Reference was already reserved with different terms") from None
+                            if retry_code == "IXW07":
+                                raise SpendLimitReachedError("Monthly spending limit reached") from None
                             raise ValueError("Invalid wallet reservation parameters") from None
                     else:
                         conn.rollback()
@@ -2561,6 +2641,9 @@ class NotificationService:
                 elif pgcode == "IXW02":
                     conn.rollback()
                     raise ReservationNotFoundError("Wallet not found for reservation") from None
+                elif pgcode == "IXW07":
+                    conn.rollback()
+                    raise SpendLimitReachedError("Monthly spending limit reached") from None
                 else:
                     conn.rollback()
                     raise ValueError("Invalid wallet reservation request") from None

@@ -95,6 +95,12 @@ export function CustomerTopbar({
       <nav className="cx-crumbs" aria-label="Breadcrumb">
         {/* First crumb: the sidebar group of the current page (General, Compute & AI, …). */}
         <span>{section?.group ?? 'Console'}</span>
+        {(section?.breadcrumbParents ?? (section?.parentLabel ? [section.parentLabel] : [])).map((parent) => (
+          <span key={parent} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <ChevronRight size={14} aria-hidden="true" />
+            <span>{parent}</span>
+          </span>
+        ))}
         <ChevronRight size={14} aria-hidden="true" />
         <strong aria-current="page">{section?.label ?? 'Not found'}</strong>
       </nav>

@@ -22,6 +22,8 @@ from typing import List, Dict, Any, Optional, Tuple
 sys.stdout.reconfigure(encoding='utf-8')
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:  # verified_knowledge / validate_knowledge live next to this script
+    sys.path.insert(0, BASE_DIR)
 DB_ROOT = os.path.abspath(os.path.join(BASE_DIR, ".."))
 DATASET_DIR = os.environ.get("DATASET_DIR", os.path.join(DB_ROOT, "datasets"))
 OUTPUT_DIR = os.path.join(DB_ROOT, "datasets", "knowledge")
@@ -586,7 +588,13 @@ class DatasetIngester:
         self.report["processed_files"].append("extracted_dpr_text.txt")
 
     def process_guardrails_and_policies(self):
-        filepath = self._resolve_dataset_file("chatbot_guardrail_config.json")
+        candidate_paths = [
+            os.path.join(CONFIG_DIR, "chatbot_guardrail_config.json"),
+            os.path.join(self.dataset_dir, "chatbot_guardrail_config.json"),
+        ]
+        filepath = self._resolve_dataset_file("chatbot_guardrail_config.json") or next(
+            (p for p in candidate_paths if os.path.exists(p)), None
+        )
         if not filepath:
             return
 
@@ -597,7 +605,7 @@ class DatasetIngester:
         domains_text += "Allowed Topics:\n" + "\n".join([f"- {d}" for d in cfg.get("allowed_domains", [])]) + "\n\n"
         domains_text += "Disallowed Off-Topic Scope:\n" + "\n".join([f"- {d}" for d in cfg.get("disallowed_topics", [])]) + "\n\n"
         domains_text += f"Exact Out-of-Scope Refusal Response:\n\"{cfg.get('refusal_responses', {}).get('out_of_scope', '')}\"\n\n"
-        domains_text += f"Exact Insufficient Information Fallback Response:\n\"{cfg.get('refusal_responses', {}).get('ungrounded_fallback', '')}\""
+        domains_text += f"Exact Insufficient Information Fallback Response:\n\"{cfg.get('refusal_responses', {}).get('insufficient_information', cfg.get('refusal_responses', {}).get('ungrounded_fallback', ''))}\""
 
         self.add_chunk(domains_text, {
             "source_file": "chatbot_guardrail_config.json",
@@ -607,7 +615,49 @@ class DatasetIngester:
         })
         self.report["processed_files"].append("chatbot_guardrail_config.json")
 
+    def process_inferxe_llm_platform_knowledge(self):
+        candidate_paths = [
+            os.path.join(self.dataset_dir, "knowledge", "inferxe_llm_platform_knowledge.json"),
+            os.path.join(OUTPUT_DIR, "inferxe_llm_platform_knowledge.json"),
+        ]
+        filepath = next((p for p in candidate_paths if os.path.exists(p)), None)
+        if not filepath:
+            return
+
+        with open(filepath, "r", encoding="utf-8") as f:
+            items = json.load(f)
+
+        print(f"  -> Ingesting {len(items)} LLM-first platform knowledge entries from {os.path.basename(filepath)}...")
+        for it in items:
+            q = it.get("question", "")
+            a = it.get("answer", "")
+            cat = it.get("category", "llm_platform")
+            links = ", ".join(it.get("doc_links", []))
+            if q and a:
+                text = f"INFERXE LLM PLATFORM DOCUMENTATION ({cat}):\nQuestion: {q}\nAnswer: {a}"
+                if links:
+                    text += f"\nRelated Docs: {links}"
+                self.add_chunk(text, {
+                    "source_file": "inferxe_llm_platform_knowledge.json",
+                    "category": cat,
+                    "doc_type": "llm_platform_documentation",
+                    "pricing_type": "none",
+                })
+        self.report["processed_files"].append("inferxe_llm_platform_knowledge.json")
+
     def run_all(self):
+        """Build the verified knowledge base from the allowlist in database/config/knowledge_sources.json.
+
+        Writes only new files (database/datasets/knowledge/verified/ and config/verified_ingestion_report.json); the
+        legacy cleaned_knowledge_chunks.json used by the current (v1) collection is left untouched. Raises
+        verified_knowledge.KnowledgeBuildError when an allowlisted source is missing or validation fails."""
+        from verified_knowledge import build_verified_knowledge
+        return build_verified_knowledge(self.dataset_dir)
+
+    def run_legacy(self):
+        """Deprecated pre-verification pipeline (synthetic and unverified sources). Rewrites the legacy
+        cleaned_knowledge_chunks.json and ingestion_report.json and syncs metadata to Supabase. Kept only so the
+        v1 build stays reproducible; run explicitly with --legacy."""
         print("=" * 80)
         print("INFERXE RAG DATASET INGESTION & CLEANING PIPELINE")
         print("=" * 80)
@@ -624,6 +674,7 @@ class DatasetIngester:
         self.process_inferxe_dpr_document()
         self.process_guardrails_and_policies()
         self.process_inferxe_website_knowledge()
+        self.process_inferxe_llm_platform_knowledge()
         self.process_5000_customer_qa()
         self.process_llm_gateway_qa()
         self.process_frontend_docs_ts()
@@ -925,4 +976,8 @@ class DatasetIngester:
 
 if __name__ == "__main__":
     ingester = DatasetIngester(DATASET_DIR)
-    ingester.run_all()
+    if "--legacy" in sys.argv:
+        ingester.run_legacy()
+    else:
+        from verified_knowledge import main as build_main
+        sys.exit(build_main(sys.argv[1:]))

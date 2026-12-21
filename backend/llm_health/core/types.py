@@ -72,3 +72,5 @@ class LlmSystemHealthReport(BaseModel):
     unknown_count: int = 0
     providers: List[LlmProviderHealthReport] = Field(default_factory=list)
     checked_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    persisted: Optional[bool] = None
+    persistence_warning: Optional[str] = None

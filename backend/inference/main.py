@@ -54,6 +54,7 @@ from inference.admin_auth import require_admin_session
 from inference.volume_auth import VolumeAPIError
 from inference.volume_sync_routes import router as volume_sync_router
 from inference.volume_cleanup import router as volume_cleanup_router
+from inference.serverless_routes import router as serverless_router
 
 # Configure logging
 logging.basicConfig(
@@ -205,6 +206,8 @@ app.include_router(notebook_proxy_router)
 app.include_router(volume_sync_router)
 # Internal cleanup endpoint for the scheduled job (404 until INFERXE_CLEANUP_TOKEN_SHA256 is set)
 app.include_router(volume_cleanup_router)
+# Serverless GPU capability and lifecycle routes (strictly separate from Dedicated GPU deployments)
+app.include_router(serverless_router)
 
 
 @app.exception_handler(VolumeAPIError)

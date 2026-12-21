@@ -1,6 +1,7 @@
 /** The home-page button, the sign-in redirect and the portal route agree on where the LLM portal lives. */
 import { describe, it, expect } from 'vitest'
-import { isLlmPortalPath, LLM_PORTAL_LOGIN_PATH, LLM_PORTAL_PATH } from '../../features/llm/paths'
+import { LLM_NAV } from '../../features/llm/navigation'
+import { isLlmPortalPath, LLM_PATHS, LLM_PORTAL_LOGIN_PATH, LLM_PORTAL_PATH } from '../../features/llm/paths'
 import { safeNextPath } from '../../lib/signInNext'
 
 describe('LLM portal paths', () => {
@@ -15,6 +16,11 @@ describe('LLM portal paths', () => {
     expect(isLlmPortalPath('/llm/chat')).toBe(true)
     expect(isLlmPortalPath('/llmx')).toBe(false)
     expect(isLlmPortalPath('/dashboard/app')).toBe(false)
+  })
+
+  it('lists Orders & History in the customer portal sidebar', () => {
+    expect(LLM_PATHS.ordersHistory).toBe('/llm/orders-history')
+    expect(LLM_NAV.flat().find((item) => item.to === LLM_PATHS.ordersHistory)?.label).toBe('Orders & History')
   })
 })
 

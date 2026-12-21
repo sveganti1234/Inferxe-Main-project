@@ -123,8 +123,18 @@ class LlmHealthService:
             include_unconfigured=include_unconfigured,
         )
         if persist:
-            for report in sys_report.providers:
-                self.persist_report(report, db=db)
+            if not sys_report.providers:
+                sys_report.persisted = True
+            else:
+                all_persisted = True
+                for report in sys_report.providers:
+                    if self.persist_report(report, db=db) is None:
+                        all_persisted = False
+                sys_report.persisted = all_persisted
+                if not all_persisted:
+                    sys_report.persistence_warning = (
+                        "Health check completed, but saving history to the database failed."
+                    )
         return sys_report
 
     def get_latest_provider_status(

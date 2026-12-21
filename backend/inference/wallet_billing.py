@@ -25,6 +25,8 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_DOWN, ROUND_
 from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Tuple
 
 from fastapi import HTTPException, status
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from isolation_guard import is_test_process
 from inference.supabase_config import SupabaseConfigurationError, SupabaseSettings, get_supabase_settings
@@ -41,6 +43,10 @@ from providers.llm_router import (
 logger = logging.getLogger("inferxe.wallet_billing")
 
 RESERVATION_TTL_SECONDS = 900
+GPU_SETTLEMENT_BUFFER_SECONDS = 86400
+# Pre-038 wallet_reserve() capped every kind at 86,400s. Migration 038 raises gpu_runtime to 691,200s.
+GPU_RESERVATION_MAX_TTL_SECONDS = 691200
+LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS = 86400
 _PAISA = Decimal("0.01")
 # Chat-template tokens a provider may add around each message and the reply (an upper bound, not an estimate).
 _TEMPLATE_TOKENS_PER_MESSAGE = 16
@@ -65,6 +71,8 @@ _REFUSALS: Dict[str, Tuple[int, str]] = {
     "IXW03": (409, "This request was already completed."),
     "IXW04": (409, "The wallet reservation for this request expired."),
     "IXW05": (409, "This Idempotency-Key was already used for a different request."),
+    "IXW06": (402, "Insufficient available wallet balance: part of the balance is reserved for active workloads."),
+    "IXW07": (402, "Monthly spending limit reached for this account. Contact support to raise the limit."),
     "IXU01": (409, "This usage is not chargeable."),
     "IXU02": (404, "Usage record not found."),
     "IXU04": (409, "Notebook GPU billing is not enabled."),
@@ -143,6 +151,353 @@ class WalletRpc:
 
     def charge_usage(self, usage_id: str) -> Dict[str, Any]:
         return self.call("usage_charge", {"p_usage_id": usage_id})
+
+    def balance_summary(self, user_id: str) -> Optional[Dict[str, Decimal]]:
+        try:
+            settings = self._settings or get_supabase_settings()
+        except SupabaseConfigurationError:
+            return None
+        headers = settings.auth_headers()
+        try:
+            import urllib.parse
+            status_w, _h, body_w = self._transport(
+                "GET",
+                f"{settings.rest_url('wallets')}?{urllib.parse.urlencode({'select': 'balance,currency', 'user_id': f'eq.{user_id}', 'limit': '1'})}",
+                headers,
+                None,
+                self.timeout,
+            )
+            if status_w >= 400:
+                return None
+            rows = json.loads(body_w.decode("utf-8")) if body_w else []
+            bal = Decimal(str(rows[0]["balance"])) if rows else Decimal("0.00")
+            avail_raw = self.call("wallet_available_balance", {"p_user_id": user_id})
+            avail = Decimal(str(avail_raw)) if avail_raw is not None else bal
+            avail = min(bal, max(Decimal("0.00"), avail))
+            return {
+                "balance_inr": bal.quantize(_PAISA),
+                "available_balance_inr": avail.quantize(_PAISA),
+                "held_amount_inr": max(Decimal("0.00"), bal - avail).quantize(_PAISA),
+            }
+        except Exception:
+            return None
+
+
+def _pg_sqlstate(err: Exception) -> Optional[str]:
+    orig = getattr(err, "orig", err)
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if isinstance(code, str) and code:
+        return code.strip()
+    return None
+
+
+class PostgresWalletRpc:
+    """Direct SQLAlchemy PostgreSQL execution of wallet functions (025, 027, 037)."""
+
+    _CALL_SIGNATURES: Dict[str, Tuple[str, Tuple[Tuple[str, Optional[str]], ...]]] = {
+        "wallet_reserve": (
+            "SELECT reservation_id, status, amount, expires_at, available_after, created "
+            "FROM public.wallet_reserve(:p_user_id, :p_reference, CAST(:p_amount AS numeric), "
+            ":p_kind, :p_ttl_seconds, CAST(:p_metadata AS jsonb))",
+            (
+                ("p_user_id", None),
+                ("p_reference", None),
+                ("p_amount", None),
+                ("p_kind", None),
+                ("p_ttl_seconds", None),
+                ("p_metadata", "json"),
+            ),
+        ),
+        "wallet_settle": (
+            "SELECT reservation_id, status, settled_amount, released_amount, transaction_id, balance_after "
+            "FROM public.wallet_settle(:p_user_id, CAST(:p_reservation_id AS uuid), "
+            "CAST(:p_actual_amount AS numeric), :p_description)",
+            (
+                ("p_user_id", None),
+                ("p_reservation_id", None),
+                ("p_actual_amount", None),
+                ("p_description", None),
+            ),
+        ),
+        "wallet_release": (
+            "SELECT reservation_id, status, released_amount, available_after "
+            "FROM public.wallet_release(:p_user_id, CAST(:p_reservation_id AS uuid), :p_reason)",
+            (
+                ("p_user_id", None),
+                ("p_reservation_id", None),
+                ("p_reason", None),
+            ),
+        ),
+        "gpu_settle_reservation": (
+            "SELECT reservation_id, status, settled_amount, released_amount, transaction_id, balance_after, usage_id, billing_status "
+            "FROM public.gpu_settle_reservation(:p_user_id, CAST(:p_reservation_id AS uuid), "
+            "CAST(:p_usage_id AS uuid), CAST(:p_order_id AS uuid), CAST(:p_actual_amount AS numeric), :p_description)",
+            (
+                ("p_user_id", None),
+                ("p_reservation_id", None),
+                ("p_usage_id", None),
+                ("p_order_id", None),
+                ("p_actual_amount", None),
+                ("p_description", None),
+            ),
+        ),
+        "gpu_release_reservation": (
+            "SELECT reservation_id, status, released_amount, available_after "
+            "FROM public.gpu_release_reservation(:p_user_id, CAST(:p_reservation_id AS uuid), :p_reason)",
+            (
+                ("p_user_id", None),
+                ("p_reservation_id", None),
+                ("p_reason", None),
+            ),
+        ),
+        "usage_charge": (
+            "SELECT usage_id, transaction_id, amount, balance_after "
+            "FROM public.usage_charge(CAST(:p_usage_id AS uuid))",
+            (("p_usage_id", None),),
+        ),
+        "wallet_available_balance": (
+            "SELECT public.wallet_available_balance(:p_user_id) AS available",
+            (("p_user_id", None),),
+        ),
+        "wallet_spend_limit_remaining": (
+            "SELECT public.wallet_spend_limit_remaining(:p_user_id) AS available",
+            (("p_user_id", None),),
+        ),
+    }
+
+    def __init__(self, engine: Optional[Any] = None) -> None:
+        if engine is None:
+            from inference.database import engine as app_engine
+            engine = app_engine
+        self._engine = engine
+
+    def call(self, function: str, args: Dict[str, Any]) -> Any:
+        spec = self._CALL_SIGNATURES.get(function)
+        if spec is None:
+            raise BillingError(503, f"Unsupported wallet function {function}.")
+        sql_str, param_specs = spec
+        params: Dict[str, Any] = {}
+        for pname, kind in param_specs:
+            val = args.get(pname)
+            if kind == "json":
+                params[pname] = json.dumps(val if isinstance(val, dict) else {})
+            else:
+                params[pname] = val
+        try:
+            with self._engine.begin() as conn:
+                rows = conn.execute(text(sql_str), params).mappings().all()
+        except SQLAlchemyError as err:
+            code = _pg_sqlstate(err)
+            refusal = _REFUSALS.get(code or "")
+            logger.log(
+                logging.INFO if refusal else logging.ERROR,
+                "Postgres wallet RPC %s failed (code=%s, err=%s).",
+                function,
+                code,
+                type(err).__name__,
+            )
+            if refusal:
+                raise BillingError(refusal[0], refusal[1], code) from None
+            if code == "22023":
+                # The database's own reason (e.g. "ttl_seconds must be 30..86400": migration 038_gpu_prepaid is missing)
+                reason = getattr(getattr(getattr(err, "orig", None), "diag", None), "message_primary", None)
+                logger.error("Postgres wallet RPC %s rejected its parameters: %s", function, reason or "no reason given")
+                if function == "wallet_reserve":
+                    raise BillingError(400, "The wallet hold for this request was refused by the billing database. "
+                                            "No money was held. Please contact support.", code) from None
+                raise BillingError(400, "The billing database refused this wallet operation.", code) from None
+            raise BillingError(503, "Wallet billing is temporarily unavailable. Retry shortly.", code) from err
+        if not rows:
+            return None
+        row = dict(rows[0])
+        for k, v in list(row.items()):
+            if isinstance(v, Decimal):
+                row[k] = str(v)
+            elif hasattr(v, "isoformat"):
+                row[k] = v.isoformat()
+            elif v is not None and k in ("reservation_id", "transaction_id", "usage_id"):
+                row[k] = str(v)
+        return row["available"] if "available" in row else row
+
+    def charge_usage(self, usage_id: str) -> Dict[str, Any]:
+        return self.call("usage_charge", {"p_usage_id": usage_id})
+
+    def balance_summary(self, user_id: str) -> Optional[Dict[str, Decimal]]:
+        try:
+            with self._engine.connect() as conn:
+                bal_row = conn.execute(
+                    text("SELECT balance FROM public.wallets WHERE user_id = :uid LIMIT 1"),
+                    {"uid": user_id},
+                ).mappings().first()
+                bal = Decimal(str(bal_row["balance"])) if bal_row and bal_row.get("balance") is not None else Decimal("0.00")
+                try:
+                    avail_val = conn.execute(
+                        text("SELECT public.wallet_available_balance(:uid) AS available"),
+                        {"uid": user_id},
+                    ).scalar()
+                    avail = Decimal(str(avail_val)) if avail_val is not None else bal
+                except SQLAlchemyError:
+                    avail = bal
+                avail = min(bal, max(Decimal("0.00"), avail))
+                return {
+                    "balance_inr": bal.quantize(_PAISA),
+                    "available_balance_inr": avail.quantize(_PAISA),
+                    "held_amount_inr": max(Decimal("0.00"), bal - avail).quantize(_PAISA),
+                }
+        except Exception:
+            return None
+
+
+def get_wallet_rpc() -> Optional[Any]:
+    """Return the active wallet RPC backend (direct PostgreSQL when active, else Supabase REST if configured)."""
+    try:
+        from inference.supabase_deployments import is_postgres_deployment_store_configured
+        if is_postgres_deployment_store_configured():
+            return PostgresWalletRpc()
+    except Exception:
+        pass
+    try:
+        settings = get_supabase_settings()
+        return WalletRpc(settings=settings)
+    except SupabaseConfigurationError:
+        return None
+
+
+def require_spend_headroom(rpc: Any, user_id: str) -> None:
+    """Refuse (402) pay-as-you-go GPU time once the customer's monthly spending limit is used up. These runs are charged
+    afterwards without a hold, so the database's check on new holds (migration 046) does not see them."""
+    try:
+        remaining = rpc.call("wallet_spend_limit_remaining", {"p_user_id": user_id})
+    except BillingError as err:
+        if err.code in ("42883", "PGRST202"):  # migration 046 is not applied yet
+            logger.warning("Monthly spending limits are not enforced: migration 046 is not applied.")
+            return
+        raise
+    if remaining is not None and Decimal(str(remaining)) <= 0:
+        raise BillingError(*_REFUSALS["IXW07"], "IXW07")
+
+
+def reserve_gpu_deployment(
+    rpc: Any,
+    *,
+    user_id: str,
+    reference: str,
+    amount_inr: Decimal,
+    ttl_seconds: int,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Reserve `amount_inr` from the customer's wallet for a prepaid GPU deployment.
+
+    Uses the post-038 gpu_runtime TTL ceiling when the database supports it. If the
+    database still has the pre-038 86,400s ceiling, retries once with that legacy max
+    so short prepaid deploys are not blocked by \"Invalid billing parameter\".
+    """
+    amount = settle_amount(amount_inr)
+    if amount <= 0:
+        raise BillingError(400, "Reservation amount must be greater than zero.")
+    requested_ttl = max(30, min(int(ttl_seconds), GPU_RESERVATION_MAX_TTL_SECONDS))
+    payload = {
+        "p_user_id": user_id,
+        "p_reference": reference,
+        "p_amount": str(amount),
+        "p_kind": "gpu_runtime",
+        "p_ttl_seconds": requested_ttl,
+        "p_metadata": metadata or {},
+    }
+    try:
+        row = rpc.call("wallet_reserve", payload)
+    except BillingError as err:
+        if (
+            err.code == "22023"
+            and requested_ttl > LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS
+        ):
+            logger.warning(
+                "wallet_reserve rejected gpu_runtime TTL %s (22023); "
+                "retrying with legacy ceiling %s. Apply migration 038_gpu_prepaid_billing_and_coupons.sql.",
+                requested_ttl,
+                LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS,
+            )
+            payload = {**payload, "p_ttl_seconds": LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS}
+            row = rpc.call("wallet_reserve", payload)
+        else:
+            raise
+    if not isinstance(row, dict) or not row.get("reservation_id"):
+        raise BillingError(503, "Wallet billing returned an invalid response.")
+    return row
+
+
+def settle_gpu_deployment(
+    rpc: Any,
+    *,
+    user_id: str,
+    reservation_id: str,
+    actual_amount_inr: Decimal,
+    usage_id: Optional[str] = None,
+    order_id: Optional[str] = None,
+    description: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Settle a GPU wallet hold (debit actual cost, release unused balance). Falls back to wallet_settle pre-037."""
+    amount = settle_amount(actual_amount_inr)
+    try:
+        row = rpc.call(
+            "gpu_settle_reservation",
+            {
+                "p_user_id": user_id,
+                "p_reservation_id": reservation_id,
+                "p_usage_id": usage_id,
+                "p_order_id": order_id,
+                "p_actual_amount": str(amount),
+                "p_description": description,
+            },
+        )
+    except BillingError as err:
+        if err.code == "42883" or (err.status_code == 503 and "does not exist" in str(err).lower()):
+            row = rpc.call(
+                "wallet_settle",
+                {
+                    "p_user_id": user_id,
+                    "p_reservation_id": reservation_id,
+                    "p_actual_amount": str(amount),
+                    "p_description": description,
+                },
+            )
+        else:
+            raise
+    if not isinstance(row, dict):
+        raise BillingError(503, "Wallet billing returned an invalid settlement response.")
+    return row
+
+
+def release_gpu_deployment(
+    rpc: Any,
+    *,
+    user_id: str,
+    reservation_id: str,
+    reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Release a held GPU reservation cleanly (e.g. provider launch failed). Falls back to wallet_release pre-037."""
+    try:
+        row = rpc.call(
+            "gpu_release_reservation",
+            {
+                "p_user_id": user_id,
+                "p_reservation_id": reservation_id,
+                "p_reason": reason,
+            },
+        )
+    except BillingError as err:
+        if err.code == "42883" or (err.status_code == 503 and "does not exist" in str(err).lower()):
+            row = rpc.call(
+                "wallet_release",
+                {
+                    "p_user_id": user_id,
+                    "p_reservation_id": reservation_id,
+                    "p_reason": reason,
+                },
+            )
+        else:
+            raise
+    return row if isinstance(row, dict) else {"reservation_id": reservation_id, "status": "released"}
 
 
 class InferenceBill:
@@ -731,6 +1086,8 @@ def reserve_for_llm_request(
             detail="Billing reservation service is temporarily unavailable. Please retry shortly.",
         )
 
+    if status_code == 402 and isinstance(body, dict) and body.get("detail") == "monthly_spend_limit_reached":
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=_REFUSALS["IXW07"][1])
     if status_code == 402 or status_code == 404:
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,

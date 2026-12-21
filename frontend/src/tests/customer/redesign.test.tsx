@@ -96,17 +96,17 @@ describe('Overview composition (original layout, real data only)', () => {
     expect(text()).toContain('No GPUs running right now')
     expect(text()).toContain('₹1,250.50')
     expect(text()).toContain('0 of 0')
-    expect(text()).toContain('Nothing deployed yet')
-    expect(text()).toContain('No orders yet')
-    expect(text()).toContain('You are all caught up')
-    const trial = [...document.querySelectorAll('.cx-card')].find((c) => /Free trial/.test(c.textContent ?? ''))
-    expect(trial?.textContent).toContain('No trial on this account')
+    expect(text()).not.toContain('Your GPUs & models')
+    expect(text()).not.toContain('Recent orders')
+    expect(text()).not.toContain('No orders yet')
+    expect(text()).not.toContain('You are all caught up')
+    expect([...document.querySelectorAll('.cx-stat__label')].some((el) => el.textContent === 'Free trial')).toBe(false)
     // nothing from the old hardcoded demo identity or stale instance names; Overview now includes Usage & Analytics
     expect(text()).not.toMatch(/qwen-chat-staging|llama-support-api|blackwell|novatech|62\.5|sahith|verdelo/i)
     expect(text()).toContain('Usage & Analytics')
-    expect(text()).toContain('Request Throughput Profile')
-    expect(text()).toContain('Workload Breakdown')
-    expect(text()).toContain('GPU usage - last 24h')
+    expect(text()).toContain('Current burn')
+    expect(text()).toContain('GPUs by type')
+    expect(text()).not.toMatch(/Your GPU fleet|Total Requests|Tokens Processed|Request Throughput|Prompt Input Tokens|Qwen2\.5|nemotron/i)
     expect(document.querySelector('.cx-announce')).toBeNull()
   })
 
@@ -127,7 +127,7 @@ describe('Overview composition (original layout, real data only)', () => {
     expect(mockFetch.mock.calls.some(([u, i]) => String(u).includes('/api/notifications/a1/read') && (i as RequestInit | undefined)?.method === 'PATCH')).toBe(true)
   })
 
-  it('shows real burn, hours left, per-GPU rates, trial and tier once records carry them', async () => {
+  it('shows real burn, hours left and running-GPU counts once records carry them', async () => {
     const dep = (id: string, name: string, status: string, rate: number, currency: string | null) => ({ id, user_id: 'u', organization_id: null, listing_id: null, name, model_name: 'Llama 3.1 8B', gpu_model: 'L40S', region: 'Mumbai, IN', status, hourly_rate: rate, currency, endpoint_url: null, started_at: null, stopped_at: null, metadata: null, created_at: ago(3_600_000), updated_at: null })
     const ws = emptyWorkspace({
       deployments: [dep('d1', 'support-api', 'running', 100, 'INR'), dep('d2', 'chat', 'running', 60, 'INR'), dep('d3', 'eval', 'provisioning', 100, 'INR')],
@@ -140,9 +140,9 @@ describe('Overview composition (original layout, real data only)', () => {
     expect(text()).toContain('≈ 62.5 hrs left at current usage')
     expect(text()).toContain('₹160.00/hr current burn')
     expect(text()).toContain('2 of 3')
-    expect(text()).toContain('₹100.00/hr')
-    const trial = [...document.querySelectorAll('.cx-card')].find((c) => /Free trial/.test(c.textContent ?? ''))
-    expect(trial?.textContent).toMatch(/Active.*Ends/)
+    expect(text()).not.toContain('Your GPUs & models')
+    expect(text()).not.toContain('Recent orders')
+    expect([...document.querySelectorAll('.cx-stat__label')].some((el) => el.textContent === 'Free trial')).toBe(false)
     expect(document.querySelector('.cx-quota')).toBeNull()
   })
 
@@ -202,28 +202,37 @@ describe('Shell controls', () => {
     expect(crumbs()).toEqual(['General', 'Overview'])
     act(() => root!.unmount()); root = null; document.body.replaceChildren()
     await render('/dashboard/app/gpus')
-    expect(crumbs()).toEqual(['Compute & AI', 'GPU Marketplace'])
+    expect(crumbs()).toEqual(['Compute & AI', 'GPU Marketplace', 'Dedicated GPU'])
+    act(() => root!.unmount()); root = null; document.body.replaceChildren()
+    await render('/dashboard/app/gpus/serverless')
+    expect(crumbs()).toEqual(['Compute & AI', 'GPU Marketplace', 'Serverless GPU'])
+    act(() => root!.unmount()); root = null; document.body.replaceChildren()
+    await render('/dashboard/app/gpus/serverless/endpoints')
+    expect(crumbs()).toEqual(['Compute & AI', 'GPU Marketplace', 'Serverless GPU', 'My Endpoints'])
     act(() => root!.unmount()); root = null; document.body.replaceChildren()
     await render('/dashboard/app/billing')
     expect(crumbs()).toEqual(['Orders & Billing', 'Billing & Wallet'])
   })
 
-  it('sidebar is organised into the five navigation groups', async () => {
+  it('sidebar is organised into the five navigation groups with expandable GPU Marketplace submenu', async () => {
     await render()
     const groups = [...document.querySelectorAll('.cx-nav__group')].map((g) => ({
       label: g.querySelector('.cx-nav__label')?.textContent,
-      items: [...g.querySelectorAll('.cx-nav__text')].map((n) => n.textContent),
+      items: [...g.querySelectorAll('.cx-nav__item .cx-nav__text')].map((n) => n.textContent),
     }))
     expect(groups).toEqual([
       { label: 'General', items: ['Overview'] },
-      { label: 'Compute & AI', items: ['GPU Marketplace', 'Deployments', 'Wishlist', 'Workspace storage'] },
-      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet', 'Payment & Checkout', 'Rewards & Discounts'] },
+      { label: 'Compute & AI', items: ['Dedicated GPU', 'Serverless GPU', 'Deployments', 'Wishlist', 'Workspace storage'] },
+      { label: 'Orders & Billing', items: ['Orders & Purchase History', 'Billing & Wallet'] },
       { label: 'Development', items: ['API Keys', 'SSH Keys & Notebooks'] },
       { label: 'Settings & Support', items: ['Settings'] },
     ])
+    expect(document.querySelector('.cx-nav__subtoggle .cx-nav__text')?.textContent).toBe('GPU Marketplace')
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/profile"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/notifications"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/help"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/rewards"]')).toBeNull()
+    expect(document.querySelector('.cx-nav a[href="/dashboard/app/checkout"]')).toBeNull()
     expect(document.querySelector('.cx-nav a[href="/dashboard/app/settings"]')).not.toBeNull()
     expect(document.querySelector('a.cx-iconbtn[href="/dashboard/app/notifications"]')).not.toBeNull()
   })
@@ -276,6 +285,18 @@ describe('Shell controls', () => {
     await click(compute)
     expect(compute.getAttribute('aria-expanded')).toBe('true')
     expect(document.querySelector('a[href="/dashboard/app/gpus"]')).not.toBeNull()
+
+    // Expandable GPU Marketplace submenu toggles Dedicated GPU and Serverless GPU
+    const gpuToggle = document.querySelector<HTMLButtonElement>('.cx-nav__subtoggle')!
+    expect(gpuToggle.getAttribute('aria-expanded')).toBe('true')
+    await click(gpuToggle)
+    expect(gpuToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('a[href="/dashboard/app/gpus"]')).toBeNull()
+    expect(document.querySelector('a[href="/dashboard/app/gpus/serverless"]')).toBeNull()
+    await click(gpuToggle)
+    expect(gpuToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('a[href="/dashboard/app/gpus"]')).not.toBeNull()
+    expect(document.querySelector('a[href="/dashboard/app/gpus/serverless"]')).not.toBeNull()
 
     // The active link stays highlighted.
     expect(document.querySelector('a[href="/dashboard/app/billing"]')?.getAttribute('aria-current')).toBe('page')

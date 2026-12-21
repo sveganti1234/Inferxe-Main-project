@@ -57,7 +57,7 @@ type SavedFilter = 'all' | 'saved'
 
 export default function GpusPage() {
   const section = getSection('gpus')
-  usePageMeta(section.label, section.description)
+  usePageMeta('Dedicated GPU · GPU Marketplace', section.description)
   const navigate = useNavigate()
   const { state, workspace, refresh } = useCustomerWorkspace()
   const offeringsRes = useAsyncResource(fetchGpuOfferings, { cacheKey: 'gpu-offerings' })
@@ -166,6 +166,10 @@ export default function GpusPage() {
       // Development sample / offering-only wishlist toggle (persisted locally when not a DB listing row)
       toggleLocalWishlistId(listing.id)
       setOverrides((o) => ({ ...o, [listing.id]: !currentlySaved }))
+      setMessage({
+        tone: 'success',
+        text: currentlySaved ? `Removed ${listing.name} from your wishlist.` : `Saved ${listing.name} to your wishlist.`,
+      })
       inFlight.current.delete(listing.id)
       setBusyId(null)
       return
@@ -230,7 +234,7 @@ export default function GpusPage() {
 
   const header = (
     <PageHeader
-      title="GPU marketplace"
+      title="Dedicated GPU"
       description="Compare sovereign hardware listings across Indian Tier-IV datacenters and reserve compute."
       actions={
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -348,10 +352,10 @@ export default function GpusPage() {
         </Notice>
       ) : offeringsRes.state.status === 'ready' ? (
         <Notice icon={<Info size={17} />} tone={liveListings.every((l) => l.dataSource === 'mock') ? 'warning' : 'info'}>
-          <strong>Live Provider Inventory (`/api/v1/gpu/offerings`):</strong>{' '}
+          <strong>Live Provider Inventory:</strong>{' '}
           {liveListings.every((l) => l.dataSource === 'mock')
             ? 'Active offers below are served by the local development provider adapter (mock).'
-            : 'Showing verified availability and pricing from active backend GPU providers.'}
+            : 'Availability and pricing are retrieved from active GPU provider offers.'}
           {(providersRes.state.data ?? []).some((p) => !p.enabled || !p.configured)
             ? ` Inactive adapters: ${(providersRes.state.data ?? [])
                 .filter((p) => !p.enabled || !p.configured)

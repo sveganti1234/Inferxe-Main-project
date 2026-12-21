@@ -111,6 +111,20 @@ class BaseGpuProvider(ABC):
     requires_credentials_for_catalog: bool = False
     is_mock: bool = False
 
+    # Serverless GPU capability flags (strictly opt-in; Dedicated adapters default to False)
+    supports_serverless_profiles: bool = False
+    supports_serverless_endpoints: bool = False
+    supports_serverless_create_endpoint: bool = False
+    supports_serverless_update_endpoint: bool = False
+    supports_serverless_delete_endpoint: bool = False
+    supports_serverless_pause_resume_endpoint: bool = False
+    supports_serverless_test_endpoint: bool = False
+    supports_serverless_submit_job: bool = False
+    supports_serverless_job_status: bool = False
+    supports_serverless_cancel_job: bool = False
+    supports_serverless_logs: bool = False
+    supports_serverless_usage: bool = False
+
     def is_configured(self) -> bool:
         """Whether required credentials/configuration are available for authenticated calls."""
         return True
@@ -149,6 +163,23 @@ class BaseGpuProvider(ABC):
             caps.add(ProviderCapability.GET_GPU_UTILIZATION.value)
         if self.supports_health_telemetry or self.supports_memory_telemetry:
             caps.add(ProviderCapability.GET_GPU_MEMORY_USAGE.value)
+        serverless_flags = (
+            (self.supports_serverless_profiles, ProviderCapability.SERVERLESS_PROFILES),
+            (self.supports_serverless_endpoints, ProviderCapability.SERVERLESS_ENDPOINTS),
+            (self.supports_serverless_create_endpoint, ProviderCapability.SERVERLESS_CREATE_ENDPOINT),
+            (self.supports_serverless_update_endpoint, ProviderCapability.SERVERLESS_UPDATE_ENDPOINT),
+            (self.supports_serverless_delete_endpoint, ProviderCapability.SERVERLESS_DELETE_ENDPOINT),
+            (self.supports_serverless_pause_resume_endpoint, ProviderCapability.SERVERLESS_PAUSE_RESUME_ENDPOINT),
+            (self.supports_serverless_test_endpoint, ProviderCapability.SERVERLESS_TEST_ENDPOINT),
+            (self.supports_serverless_submit_job, ProviderCapability.SERVERLESS_SUBMIT_JOB),
+            (self.supports_serverless_job_status, ProviderCapability.SERVERLESS_JOB_STATUS),
+            (self.supports_serverless_cancel_job, ProviderCapability.SERVERLESS_CANCEL_JOB),
+            (self.supports_serverless_logs, ProviderCapability.SERVERLESS_LOGS),
+            (self.supports_serverless_usage, ProviderCapability.SERVERLESS_USAGE),
+        )
+        for enabled_flag, cap in serverless_flags:
+            if enabled_flag:
+                caps.add(cap.value)
         return sorted(caps)
 
     @staticmethod
@@ -302,3 +333,43 @@ class BaseGpuProvider(ABC):
             "checked_at": datetime.now(timezone.utc),
             "data_source": "mock" if self.is_mock else "provider",
         }
+
+    # --- Optional provider-neutral Serverless GPU normalization hooks ---
+
+    serverless_scaling_metrics: tuple[str, ...] = ("queue-depth", "concurrency")
+
+    def normalize_serverless_endpoint_status(self, raw_status: Any, *, max_workers: int = 1) -> Any:
+        from providers.serverless import normalize_serverless_endpoint_status
+
+        return normalize_serverless_endpoint_status(raw_status, max_workers=max_workers)
+
+    def normalize_serverless_job_status(self, raw_status: Any) -> Any:
+        from providers.serverless import normalize_serverless_job_status
+
+        return normalize_serverless_job_status(raw_status)
+
+    def resolve_serverless_endpoint_url(
+        self,
+        remote: Dict[str, Any],
+        provider_endpoint_id: str,
+    ) -> Optional[str]:
+        if isinstance(remote, dict):
+            url = remote.get("endpoint_url") or remote.get("url")
+            if url:
+                return str(url)
+        return None
+
+    def extract_serverless_worker_and_request_counts(
+        self,
+        remote: Dict[str, Any],
+        *,
+        fallback_active: int = 0,
+        fallback_reqs: int = 0,
+    ) -> tuple[int, int]:
+        from providers.serverless import extract_serverless_worker_and_request_counts
+
+        return extract_serverless_worker_and_request_counts(
+            remote,
+            fallback_active=fallback_active,
+            fallback_reqs=fallback_reqs,
+        )

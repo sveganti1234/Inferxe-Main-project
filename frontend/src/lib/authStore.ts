@@ -424,6 +424,16 @@ export async function signOutCurrentUser(): Promise<void> {
     }
     return
   }
+  // Show the customer as offline now: CustomerHeartbeat's page-close message needs the session removed above.
+  const presenceId = sessionStorage.getItem('inferxe_client_session_id')
+  if (stored && presenceId) {
+    void fetch('/api/customer/logout', {
+      method: 'POST',
+      keepalive: true, // survives the redirect that follows sign-out
+      headers: { 'Content-Type': 'application/json', ...sessionAuthHeaders(stored.token) },
+      body: JSON.stringify({ session_id: presenceId }),
+    }).catch(() => {}) // best-effort: the online status expires on its own after 2 minutes
+  }
   try {
     await signOut()
   } catch (err) {

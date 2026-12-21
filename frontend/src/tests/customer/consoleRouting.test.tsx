@@ -42,9 +42,9 @@ async function renderApp(path: string) {
   // (the console chunk is larger since Stage 5, so cold module loading can exceed a fixed 200 ms)
   for (let i = 0; i < 100; i++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
-    if (i >= 9 && (host.querySelector('.cx-app') || host.querySelector('iframe') || (host.textContent ?? '').includes('Sign in to Inferxe'))) break
+    if (i >= 9 && (host.querySelector('.cx-app') || host.querySelector('iframe') || (document.body.textContent ?? '').includes('Sign in to Inferxe'))) break
   }
-  return host.textContent ?? ''
+  return document.body.textContent ?? ''
 }
 
 beforeEach(() => {
@@ -81,6 +81,6 @@ describe('console preview routing', () => {
     storeCustomerSession()
     await renderApp('/dashboard/app/api-keys')
     expect(host.querySelector('.cx-app')).not.toBeNull()
-    expect(host.querySelectorAll('.cx-nav__item')).toHaveLength(12) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, and Chatbot & Help are hidden from sidebar nav
+    expect(host.querySelectorAll('.cx-nav__item')).toHaveLength(11) // 24 sections; internal Serverless tabs + Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, Rewards & Discounts, Payment & Checkout, and Chatbot & Help are hidden from sidebar nav
   })
 })

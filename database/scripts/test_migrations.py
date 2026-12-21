@@ -91,7 +91,10 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             # 036: found by the live HTTP validation (failed refund records were refused by 033's trigger).
             "036_refund_link_counts_only_effective_credits.sql",
             # 037: Phase 2 Stage 1 LLM reservation source & persistent sub-paisa carry.
-            "037_llm_reservation_source_and_subpaisa_carry.sql"]
+            "037_llm_reservation_source_and_subpaisa_carry.sql", "038_saved_llm_models.sql",
+            "041_serverless_endpoints_and_jobs.sql",
+            # 046: monthly_spend_limit enforced on wallet holds.
+            "046_enforce_monthly_spend_limit.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -296,10 +299,10 @@ def recovery(srv, r):
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("52 public tables (31 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+    r.ok("56 public tables (32 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
          " llm_model_endpoints, deployment_events, wallet_subpaisa_balances, wallet_subpaisa_entries"
-         " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables)",
-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 52)
+         " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables + 3 serverless tables)",
+         one(cur, "select count(*) from pg_tables where schemaname='public'"), 56)
     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "
@@ -604,7 +607,8 @@ def migrate_tool(srv, r):
     rc, out = run("status")
     # 035 reads applied on a server without pg_cron (this local cluster): there is nothing to schedule here.
     r.ok("status: all 32 pending migrations (both chains, 005, 019-027, 029-034, 036-037) reported NOT applied; 035 reads "
-         "applied without pg_cron", (rc, out.count("NOT applied"), "applied      035" in out), (0, 32, True))
+         "applied without pg_cron and 038 is present from the baseline", (rc, out.count("NOT applied"), "applied      035" in out,
+         "applied      038" in out), (0, 32, True, True))
     rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
     r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
          (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
@@ -637,7 +641,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "023_inference_billing_detail_and_wallet_integrity.sql", "--confirm", "023_inference_billing_detail_and_wallet_integrity.sql")
     r.ok("apply 023 refused while 022 is missing", (rc != 0, "needs 022_fk_indexes_and_numeric_nan_guards.sql" in out), (True, True))
     rc, out = run("status")
-    r.ok("status after: 9 applied (035 and 009; without pg_cron), 25 pending", (out.count("NOT applied"), out.count("  applied ")), (25, 9))
+    r.ok("status after: 10 applied including baseline 038, 25 pending", (out.count("NOT applied"), out.count("  applied ")), (25, 10))
     r.ok("status shows 019's low-traffic warning", "apply at low traffic" in out, True)
     r.ok("status never writes: no new objects from a status run",
          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
@@ -669,7 +673,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "022_fk_indexes_and_numeric_nan_guards.sql", "--confirm", "022_fk_indexes_and_numeric_nan_guards.sql")
     r.ok("apply 022 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 022: 11 applied, 23 pending", (out.count("NOT applied"), out.count("  applied ")), (23, 11))
+    r.ok("status after 022: 12 applied, 23 pending", (out.count("NOT applied"), out.count("  applied ")), (23, 12))
     name = "023_inference_billing_detail_and_wallet_integrity.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 023: applied and verified", (rc, "applied and verified" in out), (0, True))
@@ -705,8 +709,8 @@ def migrate_tool(srv, r):
          ("ok", "23514", "23514", "23514", "23514"))
     cur.execute("rollback")
     rc, out = run("status")
-    r.ok("status after 023: 12 applied, 22 pending; 022 still reads applied (023 names do not match its marker)",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (22, 12, True))
+    r.ok("status after 023: 13 applied, 22 pending; 022 still reads applied (023 names do not match its marker)",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (22, 13, True))
     name = "025_wallet_reservations.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 025 refused while 024 is missing", (rc != 0, "needs 024_wallet_balance_floor_and_append_only_ledger.sql" in out), (True, True))
@@ -728,16 +732,16 @@ def migrate_tool(srv, r):
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 036 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 036: 23 applied, 11 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (11, 23, True, True))
+    r.ok("status after 036: 24 applied, 11 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (11, 24, True, True))
     name = "037_llm_reservation_source_and_subpaisa_carry.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037: applied and verified", (rc, "applied and verified" in out), (0, True))
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 037: 24 applied, 10 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (10, 24, True, True))
+    r.ok("status after 037: 25 applied, 10 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (10, 25, True, True))
     env.pop("MIGRATION_DATABASE_URL")
     rc, out = run("status")
     r.ok("without MIGRATION_DATABASE_URL the tool stops (it never reads .env)", (rc != 0, "MIGRATION_DATABASE_URL" in out), (True, True))
@@ -1563,6 +1567,79 @@ def wallet_reservations_037(srv, r):
 
 # ── 2. migration 014 on a production-shaped table ────────────────────────────────────────────────────────────────────
 
+
+def spend_limit_042(srv, r):
+    """Migration 046: a hold may not take a customer past user_access_policies.monthly_spend_limit."""
+    import threading
+    db = DB_PREFIX + "limit042"
+    conn = srv.fresh_db(db)
+    cur = conn.cursor()
+    print("### 1j. Migration 046: monthly spending limit on wallet holds")
+    for m in APPLIED + PROPOSED + ["046_enforce_monthly_spend_limit.sql"]:  # 046 twice: safe to re-run
+        if m == "SEED":
+            cur.execute(SEED_ADMIN)
+            continue
+        rc, err = srv.psql_file(db, MIGRATIONS / m)
+        assert rc == 0, (m, err)
+    cur.execute("""
+      INSERT INTO public.profiles (user_id, email, full_name) VALUES
+        ('u-lim', 'lim@example.test', 'L'), ('u-free', 'free@example.test', 'F'), ('u-conc', 'conc@example.test', 'C');
+      INSERT INTO public.wallets (user_id, balance, currency, updated_at) VALUES
+        ('u-lim', 1000, 'INR', 'x'), ('u-free', 1000, 'INR', 'x'), ('u-conc', 1000, 'INR', 'x');
+      INSERT INTO public.user_access_policies (user_id, monthly_spend_limit) VALUES ('u-lim', 100), ('u-free', NULL), ('u-conc', 50);
+      INSERT INTO public.wallet_transactions (user_id, transaction_type, direction, amount, status, created_at) VALUES
+        ('u-lim', 'usage_charge', 'debit', 500, 'completed', date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '1 second'),
+        ('u-lim', 'usage_charge', 'debit', 30, 'completed', now()),
+        ('u-lim', 'usage_charge', 'debit', 40, 'failed', now()),
+        ('u-lim', 'top_up', 'credit', 900, 'completed', now());
+    """)
+    remaining = lambda user: one(cur, f"select wallet_spend_limit_remaining('{user}')::text")
+
+    def reserve(user, ref, amount, kind="llm_inference", c=cur):
+        try:
+            c.execute("select reservation_id::text from wallet_reserve(%s, %s, %s, %s)", (user, ref, amount, kind))
+            return c.fetchone()[0]
+        except psycopg2.Error as e:
+            return e.pgcode
+
+    r.ok("046: only this month's completed debits count", remaining("u-lim"), "70.00")
+    held = reserve("u-lim", "a", 60)
+    r.ok("046: a hold inside the limit is accepted and counts", (len(held), remaining("u-lim")), (36, "10.00"))
+    r.ok("046: a hold past the limit is refused (IXW07) for LLM and GPU although the wallet has money",
+         (reserve("u-lim", "b", "10.01"), reserve("u-lim", "g", "10.01", "gpu_runtime")), ("IXW07", "IXW07"))
+    r.ok("046: repeating an accepted request returns the same hold", reserve("u-lim", "a", 60), held)
+    cur.execute("select status from wallet_settle('u-lim', %s, 20)", (held,))
+    r.ok("046: settling for less frees the rest", remaining("u-lim"), "50.00")
+    r.ok("046: spending exactly up to the limit is allowed", len(reserve("u-lim", "c", 50)), 36)
+    r.ok("046: no limit means no refusal", (remaining("u-free"), len(reserve("u-free", "a", 900))), (None, 36))
+    r.ok("046: a wallet without enough money still gets the balance refusal (IXW01)", reserve("u-free", "b", 900), "IXW01")
+
+    got, start = [], threading.Barrier(8)
+
+    def worker(i):
+        with srv.connect(db) as c, c.cursor() as k:
+            start.wait()
+            got.append(reserve("u-conc", f"c-{i}", 10, c=k))
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    r.ok("046: 8 concurrent holds of 10 against a limit of 50: exactly 5 accepted", (got.count("IXW07"), len(got)), (3, 8))
+
+    rc, err = srv.psql_file(db, MIGRATIONS / "038_gpu_prepaid_billing_and_coupons.sql")
+    assert rc == 0, err
+    r.ok("046: the limit survives a later 038, which replaces wallet_reserve()", reserve("u-conc", "late", 10, "gpu_runtime"), "IXW07")
+    r.ok("046: browser roles cannot read a customer's remaining limit; service_role can",
+         (as_role(cur, "anon", "select wallet_spend_limit_remaining('u-lim')"),
+          as_role(cur, "authenticated", "select wallet_spend_limit_remaining('u-lim')"),
+          as_role(cur, "service_role", "select wallet_spend_limit_remaining('u-lim')")),
+         ("InsufficientPrivilege", "InsufficientPrivilege", "allowed"))
+    conn.close()
+    srv.drop_db(db)
+
+
 def gpu_014_production_shaped(srv, r):
     print("### 2. Migration 014 on a production-shaped gpu_health_history (ORM-created, as in production)")
     from sqlalchemy import create_engine, text
@@ -1795,6 +1872,7 @@ def main():
         migrate_tool(srv, results)
         billing_024_029(srv, results)
         wallet_reservations_037(srv, results)
+        spend_limit_042(srv, results)
         gpu_014_production_shaped(srv, results)
         gpu_014_from_010(srv, results)
         baseline_noop(srv, results, workdir)

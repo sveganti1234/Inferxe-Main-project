@@ -18,7 +18,6 @@ import {
   PanelLeftOpen,
   Plus,
   Server,
-  Settings,
   User,
   UserPlus,
   Users,
@@ -55,6 +54,7 @@ import {
   toUiNotification,
   type AdminUiNotification,
 } from '../../lib/adminNotificationService'
+import { ADMIN_PROVIDER_NAV } from './adminProviderNav'
 
 export function preloadRoute(_path: string) {}
 
@@ -70,7 +70,8 @@ const MENU_MOTION = {
 const QUICK_ACTIONS = [
   { to: '/dashboard/users/add', label: 'Add a user', hint: 'Create a platform account', icon: UserPlus, adminOnly: false },
   { to: '/dashboard/customers', label: 'Manage customers', hint: 'Accounts, plans and status', icon: Users, adminOnly: false },
-  { to: '/dashboard/gpu-health', label: 'Check GPU health', hint: 'Fleet health and readiness', icon: ActivityIcon, adminOnly: true },
+  { to: '/dashboard/health-engine', label: 'Check GPU health', hint: 'Fleet health and readiness', icon: ActivityIcon, adminOnly: true },
+  { to: '/dashboard/health-engine?tab=llm', label: 'Check LLM health', hint: 'Provider health and diagnostics', icon: ActivityIcon, adminOnly: true },
   { to: '/dashboard/keys', label: 'Monitor API keys', hint: 'Key usage and revocations', icon: KeyRound, adminOnly: false },
 ]
 
@@ -470,26 +471,28 @@ export function AdminShell() {
   // 1. Administration Console Items
   const adminAdministrationItems: NavItem[] = [
     { label: 'Admin Console', to: '/dashboard', icon: LayoutDashboard },
-    ...(!isSuperAdmin
-      ? [{ label: 'GPU Health Engine', to: '/dashboard/gpu-health', icon: ActivityIcon }]
-      : []),
+    { label: 'Health Engine', to: '/dashboard/health-engine', icon: ActivityIcon },
     { label: 'Customer Management', to: '/dashboard/customers', icon: Users },
     { label: 'Users Directory', to: '/dashboard/users', icon: Users },
     { label: 'Sovereign Nodes Map', to: '/dashboard/users/map', icon: Globe },
     { label: 'Key Monitoring', to: '/dashboard/keys', icon: KeyRound },
   ]
 
-  // 2. Provider Management Items
-  const adminProviderManagementItems: NavItem[] = [
-    { label: 'Provider Overview', to: '/dashboard/provider', icon: Server },
-    { label: 'GPU Listings', to: '/dashboard/provider/listings', icon: Cpu },
-    { label: 'Capacity & Health', to: '/dashboard/provider/capacity', icon: ActivityIcon },
-    { label: 'Workloads', to: '/dashboard/provider/workloads', icon: Wrench },
-    { label: 'Provider Analytics', to: '/dashboard/provider/analytics', icon: BarChart3 },
-    { label: 'Earnings & Payouts', to: '/dashboard/provider/earnings', icon: Wallet },
-    { label: 'Integrations', to: '/dashboard/provider/integrations', icon: Settings },
-    { label: 'Provider Profile', to: '/dashboard/provider/profile', icon: User },
-  ]
+  // 2. Provider Management — shared with Super Admin (same MarketplaceWorkspace pages)
+  const providerNavIcons: Record<string, NavItem['icon']> = {
+    '/dashboard/provider': Server,
+    '/dashboard/provider/listings': Cpu,
+    '/dashboard/provider/capacity': ActivityIcon,
+    '/dashboard/provider/workloads': Wrench,
+    '/dashboard/provider/analytics': BarChart3,
+    '/dashboard/provider/earnings': Wallet,
+    '/dashboard/provider/profile': User,
+  }
+  const adminProviderManagementItems: NavItem[] = ADMIN_PROVIDER_NAV.map((item) => ({
+    label: item.label,
+    to: item.to,
+    icon: providerNavIcons[item.to] || Server,
+  }))
 
   // Grouped Navigation Array
   const adminNavGroups: AdminNavGroup[] = [
@@ -553,7 +556,7 @@ export function AdminShell() {
 
   // Topbar breadcrumb (customer-console style): sidebar group › active page
   const activeNavGroup = adminNavGroups.find((grp) => grp.items.some((item) => isItemActive(item)))
-  const crumbGroup = !activeNavGroup || activeNavGroup.title === 'SYSTEM_DIVIDER'
+  const crumbGroup = !activeNavGroup
     ? 'Console'
     : activeNavGroup.title.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
   const crumbPage = activeNavGroup?.items.find((item) => isItemActive(item))?.label ?? 'Overview'
@@ -623,7 +626,7 @@ export function AdminShell() {
             <nav className="cx-nav" onMouseLeave={() => setHoveredNav(null)}>
               {adminNavGroups.map((group) => (
                 <div className="cx-nav__group" key={group.title}>
-                  <div className="cx-nav__label">{group.title === 'SYSTEM_DIVIDER' ? 'System' : group.title}</div>
+                  <div className="cx-nav__label">{group.title}</div>
                   {group.items.map((item) => {
                     const active = isItemActive(item)
                     const key = `${group.title}:${item.label}`

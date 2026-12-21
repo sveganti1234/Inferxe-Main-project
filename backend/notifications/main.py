@@ -4,7 +4,6 @@ Runs standalone on port 8002 or can be imported into existing services.
 """
 
 import asyncio
-import inspect
 import sys
 import threading
 import os
@@ -77,14 +76,38 @@ async def lifespan(app: FastAPI):
         logger.debug("Database startup traceback:\n%s", traceback.format_exc())
     _start_vector_store_warmup()
     reaper_stop, reaper_thread = _start_wallet_reservation_reaper()
+    retention_stop, retention_thread = _start_notification_retention_sweeper()
     try:
         yield
     finally:
+        if retention_stop is not None:
+            retention_stop.set()
+        if retention_thread is not None:
+            retention_thread.join(timeout=2.0)
         if reaper_stop is not None:
             reaper_stop.set()
         if reaper_thread is not None:
             reaper_thread.join(timeout=2.0)
         close_pool()
+
+
+def _start_notification_retention_sweeper():
+    """Run 30-day public.notifications retention cleanup on startup and once every 24 hours."""
+    from backend.notifications.service import NotificationService
+
+    stop_event = threading.Event()
+
+    def _run():
+        while not stop_event.is_set():
+            try:
+                NotificationService.purge_expired_notifications(30)
+            except Exception as exc:
+                logger.warning("Notification retention cleanup failed: %s", exc)
+            stop_event.wait(86400.0)
+
+    thread = threading.Thread(target=_run, name="notification-retention-sweeper", daemon=True)
+    thread.start()
+    return stop_event, thread
 
 
 def _start_vector_store_warmup():
@@ -147,6 +170,11 @@ def _get_cors_origins() -> list[str]:
     return origins
 
 
+# Chat request-body limit (64 KB), enforced before JSON parsing. Added before CORS so CORS stays outermost and a
+# 413 still carries CORS headers; behind the Render gateway / Vite proxy the status is passed through unchanged.
+from backend.rag.body_limit import BodySizeLimit  # noqa: E402  (stdlib only)
+app.add_middleware(BodySizeLimit)
+
 # CORS Middleware: explicit origins only (no *.vercel.app pattern: anyone can deploy there). On Render the
 # gateway replaces these headers with its own allowlist (backend/scripts/corsPolicy.mjs).
 app.add_middleware(
@@ -163,10 +191,12 @@ app.include_router(payments_router)  # /api/wallet/payments: Paytm top-ups (503 
 
 # Mount RAG AI Chatbot and Supabase PostgreSQL Endpoints with Cognito Identity & Org Validation
 try:
-    from fastapi import Depends, HTTPException, status, Request
+    from fastapi import Depends, Header, HTTPException, Query, status, Request
+    from backend.rag import session_token as chat_sessions
     from backend.notifications.auth import get_optional_user, AuthenticatedUser
     from backend.rag.server import (
         chat_endpoint,
+        chat_readiness,
         ChatRequest,
         get_chat_history_endpoint,
         get_chat_sessions_endpoint,
@@ -264,7 +294,6 @@ try:
             )
 
         retrieval_org = None  # guests (and users without a verified organization) retrieve public documents only
-        verified_user_id: Optional[str] = None
         if auth_user:
             logger.info("[DIAGNOSTIC] 2. Identity verified (admin=%s).", auth_user.is_admin)
 
@@ -323,7 +352,6 @@ try:
                     detail="Finish signing in to the Inferxe console before using the signed-in assistant.",
                 )
             payload.user_id = raw_profile_uid
-            verified_user_id = raw_profile_uid
             logger.info("[DIAGNOSTIC] 3. Profile resolved (role=%s).", profile.get("role"))
 
             # Organization from server-side data only (profile, then membership); never from Cognito claims.
@@ -361,25 +389,23 @@ try:
                 headers={"Retry-After": "5"},
             )
         try:
-            call_kwargs: dict[str, object] = {"retrieval_organization_id": retrieval_org}
-            try:
-                sig_params = inspect.signature(chat_endpoint).parameters
-                if "verified_user_id" in sig_params:
-                    call_kwargs["verified_user_id"] = verified_user_id
-                if "verified_user_role" in sig_params:
-                    call_kwargs["verified_user_role"] = payload.user_role
-            except (TypeError, ValueError):
-                pass
-            return _call_rag(chat_endpoint, payload, **call_kwargs)
+            return _call_rag(chat_endpoint, payload, retrieval_organization_id=retrieval_org)
         finally:
             _chat_slots.release()
+
+    @app.get("/api/chat/health", tags=["AI Chatbot"], summary="Chatbot readiness (store, embedding model, sessions)")
+    def chat_health_handler():
+        # No chat, no writes, no secrets: whether the vector store opens, Ollama answers and the embedding model is
+        # loaded (if not, the next question pays a cold load), and whether session continuity is configured.
+        return chat_readiness()
 
     @app.get("/api/chat/history", tags=["Supabase and RAG"], summary="Get Chat History by Session or User ID")
     def chat_history_handler(
         session_id: Optional[str] = None,
         user_id: Optional[str] = None,
         organization_id: Optional[str] = None,
-        limit: int = 50,
+        limit: int = Query(50, ge=1, le=100),
+        session_token: Optional[str] = Header(None, alias="X-Chat-Session-Token"),
         auth_user: Optional[AuthenticatedUser] = Depends(get_optional_user)
     ):
         # Enforce multi-tenant user and organization isolation
@@ -413,6 +439,13 @@ try:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="session_id is required for unauthenticated chat history retrieval."
                 )
+            # A guest proves the session is theirs with its signed token (header, so it stays out of URLs and
+            # logs). Only guest tokens match here: a signed-in user's token never stands in for authentication.
+            if not chat_sessions.verify(session_token, session_id, None, None):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="A valid chat session token is required to read this conversation."
+                )
 
         history_resp = _call_rag(get_chat_history_endpoint,
             session_id=session_id,
@@ -438,7 +471,7 @@ try:
     def chat_sessions_handler(
         user_id: Optional[str] = None,
         organization_id: Optional[str] = None,
-        limit: int = 20,
+        limit: int = Query(20, ge=1, le=100),
         auth_user: Optional[AuthenticatedUser] = Depends(get_optional_user)
     ):
         if not auth_user:

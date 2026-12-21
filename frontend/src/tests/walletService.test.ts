@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fetchWalletBalance, fetchWalletTransactionHistory, topUpWallet } from '../lib/walletService'
-import { getSession } from '../lib/authStore'
+import { clearLegacyLocalWalletBalance, fetchWalletBalance, fetchWalletTransactionHistory, topUpWallet } from '../lib/walletService'
+import { ensureFreshSession, getSession } from '../lib/authStore'
 
 vi.mock('../lib/authStore', () => {
   const getSession = vi.fn()
@@ -24,6 +24,7 @@ function mockSession(token: string, expiresAt: number = Date.now() + 3600000) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(ensureFreshSession).mockImplementation(async () => mockGetSession())
 })
 
 afterEach(() => {
@@ -88,7 +89,36 @@ describe('walletService', () => {
         expect.stringContaining('/api/wallet/balance'),
         expect.objectContaining({
           method: 'GET',
+          cache: 'no-store',
           headers: expect.objectContaining({ Authorization: expect.any(String) }),
+        })
+      )
+    })
+
+    it('authenticates with the refreshed session token', async () => {
+      mockSession('stale.header.signature')
+      const freshToken = 'fresh.header.signature'
+      vi.mocked(ensureFreshSession).mockResolvedValue({
+        token: freshToken,
+        user: { id: 'user-123', fullName: 'Test User', email: 'test@example.com', username: 'testuser', role: 'customer' },
+        expiresAt: Date.now() + 3600000,
+      })
+      mockFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({
+          user_id: 'user-123',
+          balance: 500,
+          currency: 'INR',
+          low_balance_alert_level: 'NORMAL',
+          updated_at: '2026-01-01T00:00:00Z',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      )
+
+      await fetchWalletBalance()
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/wallet/balance'),
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: `Bearer ${freshToken}` }),
         })
       )
     })
@@ -310,9 +340,18 @@ describe('walletService', () => {
       const result = await fetchWalletBalance()
       expect(result.ok).toBe(true)
       expect(result.balance?.balance).toBe(450) // backend value, not stale localStorage
+      expect(localStorage.getItem('inferxe_demo_wallet_balance_v1_user-123')).toBeNull()
+    })
 
-      // Clean up
-      localStorage.removeItem('inferxe_demo_wallet_balance_v1_user-123')
+    it('clears every legacy per-device balance key', () => {
+      localStorage.setItem('inferxe_demo_wallet_balance_v1', JSON.stringify(10))
+      localStorage.setItem('inferxe_demo_wallet_balance_v1_other-user', JSON.stringify(20))
+      localStorage.setItem('inferxe_demo_budget', JSON.stringify(10000))
+      clearLegacyLocalWalletBalance()
+      expect(localStorage.getItem('inferxe_demo_wallet_balance_v1')).toBeNull()
+      expect(localStorage.getItem('inferxe_demo_wallet_balance_v1_other-user')).toBeNull()
+      expect(localStorage.getItem('inferxe_demo_budget')).toBe(JSON.stringify(10000))
+      localStorage.removeItem('inferxe_demo_budget')
     })
   })
 

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "active_release_id": "kb-2026-12-14.1-v1",
+  "active_persist_dir": "database/chroma_db_releases/kb-2026-12-14.1-v1",
+  "collection_name": "inferxe_knowledge_base_v2",
+  "kb_version": "2026-12-14.1",
+  "embedding_model": "nomic-embed-text",
+  "embedding_dimension": 768,
+  "kb_sha256": "abbd0c95a62dab943382cf9cf403556de153c5220286b3e87d8bd3ad0477ef6d",
+  "chunks_sha256": "a111f7a876269a906c280dceee9629f2e2c6991465642cd42da374ea84d76f8a",
+  "expected_chunks": 95,
+  "previous_release_id": null,
+  "promoted_at": "2026-12-15T05:52:48Z",
+  "release_manifest_path": "database/chroma_db_releases/kb-2026-12-14.1-v1/release_manifest.json",
+  "release_history": [
+    {
+      "action": "promote",
+      "release_id": "kb-2026-12-14.1-v1",
+      "kb_version": "2026-12-14.1",
+      "kb_sha256": "abbd0c95a62dab943382cf9cf403556de153c5220286b3e87d8bd3ad0477ef6d",
+      "chunks_sha256": "a111f7a876269a906c280dceee9629f2e2c6991465642cd42da374ea84d76f8a",
+      "from_release_id": null,
+      "timestamp": "2026-12-15T05:52:48Z"
+    }
+  ]
+}

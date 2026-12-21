@@ -40,6 +40,15 @@ const PORT = parseInt(process.env.PORT || '10000', 10)
 const HOST = process.env.HOST || '0.0.0.0'
 const INFERENCE_PORT = parseInt(process.env.INFERENCE_PORT || '8001', 10)
 const NOTIFICATIONS_PORT = parseInt(process.env.NOTIFICATIONS_PORT || '8002', 10)
+const PROCESS_STARTED_AT = Date.now()
+// Render deploy readiness: allow /healthz to pass while workers import heavy Python deps (off in dev unless set).
+const HEALTH_GRACE_MS = Math.max(0, parseInt(process.env.INFERXE_HEALTH_GRACE_MS || '0', 10) || 0)
+
+function workersWithinStartupGrace() {
+  if (HEALTH_GRACE_MS <= 0) return false
+  if (Date.now() - PROCESS_STARTED_AT >= HEALTH_GRACE_MS) return false
+  return childState.inference.running && childState.notifications.running
+}
 
 function discoverPython() {
   const isWin = process.platform === 'win32'
@@ -313,14 +322,18 @@ const server = http.createServer((req, res) => {
     // /api call returned 503, so Render kept routing traffic to a gateway with dead workers.
     Promise.all([isPortAccepting(childState.inference.port), isPortAccepting(childState.notifications.port)]).then(
       ([inferenceUp, notificationsUp]) => {
-        const healthy = inferenceUp && notificationsUp
+        const tcpHealthy = inferenceUp && notificationsUp
+        const graceHealthy = !tcpHealthy && workersWithinStartupGrace()
+        const healthy = tcpHealthy || graceHealthy
+        const status = tcpHealthy ? 'healthy' : graceHealthy ? 'starting' : 'degraded'
         res.statusCode = healthy ? 200 : 503
         res.setHeader('Content-Type', 'application/json; charset=utf-8')
         res.end(
           JSON.stringify({
             ok: healthy,
             service: 'inferxe-backend-gateway',
-            status: healthy ? 'healthy' : 'degraded',
+            status,
+            startup_grace_ms: HEALTH_GRACE_MS > 0 ? HEALTH_GRACE_MS : undefined,
             workers: {
               inference: { running: childState.inference.running, reachable: inferenceUp, port: childState.inference.port },
               notifications: { running: childState.notifications.running, reachable: notificationsUp, port: childState.notifications.port },

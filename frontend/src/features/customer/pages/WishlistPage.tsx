@@ -15,9 +15,11 @@ import { ArrowLeft, Heart } from 'lucide-react'
 import { CURRENCY_OPTIONS, usePreferredCurrency, type CurrencyCode } from '../../../lib/currency'
 import { usePageMeta } from '../../../lib/hooks'
 import { CustomerApiError } from '../data/http'
-import { unsaveGpuListing } from '../data/serviceClients'
+import { fetchGpuOfferings, fetchGpuProviders, unsaveGpuListing } from '../data/serviceClients'
+import { useAsyncResource } from '../data/useAsyncResource'
 import {
   SAMPLE_GPU_LISTINGS,
+  reconcileMarketplaceListings,
   selectListings,
   selectUnavailableSaved,
   getLocalWishlistIds,
@@ -56,6 +58,8 @@ export default function WishlistPage() {
   const inFlight = useRef(new Set<string>())
 
   const health = useGpuHealthDiagnostics()
+  const offeringsRes = useAsyncResource(fetchGpuOfferings, { cacheKey: 'gpu-offerings' })
+  const providersRes = useAsyncResource(fetchGpuProviders, { cacheKey: 'gpu-providers' })
 
   useEffect(() => {
     const onWishlistChange = () => setLocalWishlist(getLocalWishlistIds())
@@ -64,7 +68,18 @@ export default function WishlistPage() {
   }, [])
   useEffect(() => setRemoved(new Set()), [workspace])
 
-  const liveListings = useMemo(() => (workspace ? selectListings(workspace) : []), [workspace])
+  const dbListings = useMemo(() => (workspace ? selectListings(workspace) : []), [workspace])
+  const liveListings = useMemo(() => {
+    if (offeringsRes.state.status === 'ready') {
+      return reconcileMarketplaceListings(
+        dbListings,
+        offeringsRes.state.data,
+        providersRes.state.data ?? [],
+        localWishlist,
+      )
+    }
+    return dbListings
+  }, [dbListings, offeringsRes.state.status, offeringsRes.state.data, providersRes.state.data, localWishlist])
   const isUsingSample = Boolean(workspace) && liveListings.length === 0
 
   const wishlistListings = useMemo(() => {
@@ -105,10 +120,20 @@ export default function WishlistPage() {
     }
   }
 
-  const handleRemove = (listing: ListingView) => removeById(listing.id, listing.name, Boolean(listing.isSample))
+  const handleRemove = (listing: ListingView) =>
+    removeById(listing.id, listing.name, Boolean(listing.isSample || listing.hasDbListing === false))
 
   const handleDeploy = (listing: ListingView) => {
-    navigate(`/dashboard/app/deployments?gpu=${encodeURIComponent(listing.gpuModel)}`)
+    if (listing.isSample || listing.deployDisabled) return
+    const params = new URLSearchParams({ gpu: listing.gpuModel })
+    if (listing.offerId) params.set('offer_id', listing.offerId)
+    if (listing.gpuId) params.set('gpu_id', listing.gpuId)
+    if (listing.providerId) params.set('provider', listing.providerId)
+    if (listing.region) params.set('region', listing.region)
+    const vramMatch = (listing.vram ?? '').match(/\d+/)
+    if (vramMatch) params.set('vram_gb', vramMatch[0])
+    if (listing.id) params.set('listing_id', listing.id)
+    navigate(`/dashboard/app/deployments?${params.toString()}`)
   }
 
   const handleShare = async (listing: ListingView) => {

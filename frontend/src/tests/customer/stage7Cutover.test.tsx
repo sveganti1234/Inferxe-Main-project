@@ -45,9 +45,9 @@ async function renderApp(path: string) {
   // (the console chunk is larger since Stage 5, so cold module loading can exceed a fixed 200 ms)
   for (let i = 0; i < 100; i++) {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
-    if (i >= 9 && (host.querySelector('.cx-app') || host.querySelector('iframe') || (host.textContent ?? '').includes('Sign in to Inferxe'))) break
+    if (i >= 9 && (host.querySelector('.cx-app') || host.querySelector('iframe') || (document.body.textContent ?? '').includes('Sign in to Inferxe'))) break
   }
-  return host.textContent ?? ''
+  return document.body.textContent ?? '' // sign-in is a popup rendered into the body, outside host
 }
 
 beforeEach(() => {
@@ -128,7 +128,7 @@ describe('route cutover', () => {
 
   it('sends old customer workspace pages to their native console equivalents (no demo workspace for customers)', async () => {
     storeCustomerSession()
-    for (const [path, h1] of [['/dashboard/gpus', 'GPU marketplace'], ['/dashboard/wallet', 'Billing & wallet'], ['/dashboard/api-keys', 'API Keys & JWT Tokens'], ['/dashboard/analytics', 'Usage & Analytics'], ['/dashboard/anything-else', null]] as const) {
+    for (const [path, h1] of [['/dashboard/gpus', 'Dedicated GPU'], ['/dashboard/wallet', 'Billing & wallet'], ['/dashboard/api-keys', 'API Keys & JWT Tokens'], ['/dashboard/analytics', 'Usage & Analytics'], ['/dashboard/anything-else', null]] as const) {
       await renderApp(path)
       expect(host.querySelector('.cx-app'), path).not.toBeNull()
       expect(host.querySelector('iframe'), path).toBeNull()

@@ -65,6 +65,35 @@ def test_without_migration_023_the_row_is_still_recorded_and_later_writes_skip_t
     assert len(t.payloads) == 3 and not set(t.payloads[2]) & set(supabase_telemetry.DETAIL_COLUMNS)  # no second failed attempt
 
 
+def test_without_migrations_023_and_030_history_loads_and_a_charged_request_is_saved(caplog):
+    """Like the live table before 023/030: any request naming a missing column is refused (42703 read, PGRST204 write)."""
+    optional = set(supabase_telemetry.DETAIL_COLUMNS + supabase_telemetry.BILLING_LINK_COLUMNS)
+    rows, requests = [], []
+
+    def transport(method, url, headers, body, timeout):
+        requests.append(method)
+        payload = json.loads(body) if body else {}
+        if optional & set(payload):
+            return 400, {}, json.dumps({"code": "PGRST204", "message": "Could not find the column"}).encode()
+        if any(column in url for column in optional):
+            return 400, {}, json.dumps({"code": "42703", "message": "column does not exist"}).encode()
+        if method == "POST":
+            rows.append(payload)
+            return 201, {}, json.dumps([payload]).encode()
+        return 200, {}, json.dumps(rows).encode()
+
+    repo = _repo(transport)
+    assert repo.list_user_inference_requests("u-detail") == []
+    assert requests == ["GET", "GET"]  # refused once, then read without the missing columns
+    tx = str(uuid.uuid4())
+    repo.record_inference_request(user_id="u-detail", model_name="m", provider_name="p", status="interrupted", cost=0.5,
+                                  reservation_id=uuid.uuid4(), wallet_transaction_id=tx, **DETAIL)
+    assert requests == ["GET", "GET", "POST"]  # remembered: no second refused attempt
+    [record] = repo.list_user_inference_requests("u-detail")
+    assert (record.cost, record.status, record.wallet_transaction_id) == (0.5, "failed", None)
+    assert tx in caplog.text  # the debit stays traceable to its request
+
+
 @pytest.mark.parametrize("bad", [dict(attempt_no=0), dict(attempt_no=True), dict(input_cost=float("nan")), dict(output_cost=-1),
                                  dict(currency="inr"), dict(usd_inr_rate=0), dict(usd_inr_rate=float("inf")), dict(request_group_id="x")])
 def test_invalid_detail_is_refused_before_any_write(bad):

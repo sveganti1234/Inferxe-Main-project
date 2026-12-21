@@ -529,9 +529,20 @@ def emit_deployment_lifecycle_notification(
                 detail = f" {reason}" if reason else " Provisioning exceeded the allowed timeout."
                 message = f'Model deployment "{dep_name}" ({model_desc} on {gpu_model}{where}) timed out.{detail}'
         elif event == "initiated":
-            message = f'Deployment "{dep_name}" ({gpu_model}{where}) has been initiated and is provisioning.'
+            reserved_amt = (
+                deployment.get("reserved_amount_inr")
+                or meta.get("reserved_amount_inr")
+                or (meta.get("quote") or {}).get("total_inr")
+            )
+            reserve_note = (
+                f" ₹{float(reserved_amt):,.2f} has been reserved from your wallet."
+                if reserved_amt
+                else ""
+            )
+            message = f'GPU deployment "{dep_name}" ({gpu_model}{where}) initiated.{reserve_note} Provisioning now.'
         elif event == "running":
-            message = f'Deployment "{dep_name}" ({gpu_model}{where}) is now running and ready.'
+            # Consolidated into the initial deployment notification to avoid duplicate toasts.
+            return None
         elif event == "failed":
             detail = f" Reason: {reason}" if reason else ""
             message = f'Deployment "{dep_name}" ({gpu_model}{where}) failed.{detail}'
@@ -588,6 +599,53 @@ def emit_deployment_lifecycle_notification(
             deployment.get("id") if isinstance(deployment, dict) else None,
             exc,
         )
+        return None
+
+
+def emit_deployment_expiry_reminder_notification(
+    *,
+    user_id: str,
+    deployment: Dict[str, Any],
+    reserved_until: Any,
+    remaining_seconds: int = 600,
+) -> Optional[Dict[str, Any]]:
+    """Emit a single 10-minute GPU reservation expiry reminder notification."""
+    try:
+        dep_id = str(deployment.get("id") or "").strip()
+        clean_uid = str(user_id or deployment.get("user_id") or "").strip()
+        if not dep_id or not clean_uid:
+            return None
+        dep_name = str(deployment.get("name") or f"deployment-{dep_id[:8]}").strip()
+        gpu_model = str(deployment.get("gpu_model") or "GPU").strip()
+        mins = max(1, (int(remaining_seconds) + 59) // 60)
+        expiry_iso = reserved_until.isoformat() if hasattr(reserved_until, "isoformat") else str(reserved_until)
+        title = "GPU Reservation Ending Soon"
+        message = (
+            f"Your {gpu_model} deployment {dep_name} will automatically stop in "
+            f"{mins} minute{'s' if mins != 1 else ''}. "
+            "Extend your reservation to continue using this GPU."
+        )
+        metadata: Dict[str, Any] = {
+            "portal": "gpu",
+            "deployment_id": dep_id,
+            "deployment_name": dep_name,
+            "gpu_model": gpu_model,
+            "reserved_until": expiry_iso,
+            "remaining_minutes": mins,
+            "event": "reservation_ending_soon",
+        }
+        idem = f"gpu_dep:{dep_id}:expiry_reminder:{expiry_iso}"
+        return insert_customer_notification_safe(
+            user_id=clean_uid,
+            title=title,
+            message=message,
+            notification_type="GPU_DEPLOYMENT",
+            related_entity_id=dep_id,
+            metadata=metadata,
+            idempotency_key=idem,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Unexpected error emitting GPU expiry reminder notification: %s", exc)
         return None
 
 
@@ -859,3 +917,83 @@ def emit_llm_high_latency_notification(
         },
         idempotency_key=f"llm_latency:{user_id}:{_safe_key_part(model)}:{bucket}",
     )
+
+
+def emit_gpu_billing_notification(
+    event: str,
+    *,
+    user_id: str,
+    deployment: Dict[str, Any],
+    amount_inr: float = 0.0,
+    released_inr: float = 0.0,
+    balance_after: Optional[float] = None,
+    transaction_id: Optional[str] = None,
+    reservation_id: Optional[str] = None,
+    duration_hours: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Notify the customer about prepaid GPU wallet holds, actual usage settlements, and unused hold releases.
+    Never raises exceptions so GPU deployment operations stay isolated from notification transport failures.
+    """
+    try:
+        dep_id = str(deployment.get("id") or "").strip()
+        clean_uid = str(user_id or deployment.get("user_id") or "").strip()
+        if not dep_id or not clean_uid:
+            return None
+        dep_name = str(deployment.get("name") or f"deployment-{dep_id[:8]}").strip()
+        clean_event = str(event or "").strip().lower()
+        key_entity = str(transaction_id or reservation_id or "none").strip()
+
+        if clean_event == "held":
+            # Consolidated into the initial GPU deployment notification.
+            return None
+        elif clean_event == "settled":
+            notif_type = "WALLET_DEBIT"
+            title = "Wallet Debit Successful"
+            rel_note = (
+                f" Unused hold of ₹{released_inr:,.2f} was released back to your available balance."
+                if released_inr > 0
+                else ""
+            )
+            bal_note = f" Updated balance: ₹{balance_after:,.2f}." if balance_after is not None else ""
+            tx_note = f" Transaction ID: {transaction_id}." if transaction_id else ""
+            message = (
+                f'₹{amount_inr:,.2f} deducted from your wallet for GPU deployment "{dep_name}".'
+                f"{tx_note}{rel_note}{bal_note}"
+            )
+        elif clean_event == "released":
+            notif_type = "REFUND_CREDITED"
+            title = "Wallet Hold Released"
+            message = (
+                f'₹{released_inr:,.2f} wallet reservation for GPU deployment "{dep_name}" '
+                "has been released back to your available balance."
+            )
+        else:
+            return None
+
+        metadata: Dict[str, Any] = {
+            "portal": "gpu",
+            "billing_event": clean_event,
+            "deployment_id": dep_id,
+            "deployment_name": dep_name,
+            "amount": round(float(amount_inr), 2),
+            "released_amount": round(float(released_inr), 2),
+            "reservation_id": reservation_id,
+            "transaction_id": transaction_id,
+            "status": "completed",
+        }
+        if balance_after is not None:
+            metadata["updated_balance"] = round(float(balance_after), 2)
+
+        return insert_customer_notification_safe(
+            user_id=clean_uid,
+            title=title,
+            message=message,
+            notification_type=notif_type,
+            related_entity_id=str(transaction_id or dep_id),
+            metadata=metadata,
+            idempotency_key=f"gpu_billing:{dep_id}:{clean_event}:{key_entity}",
+        )
+    except Exception as exc:  # noqa: BLE001 - never interrupt billing/deployment calls
+        logger.warning("Failed to dispatch GPU billing notification (%s): %s", event, type(exc).__name__)
+        return None

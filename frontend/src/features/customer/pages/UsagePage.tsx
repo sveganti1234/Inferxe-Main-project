@@ -44,7 +44,7 @@ export default function UsagePage() {
           <span className="cx-page-breadcrumb__curr">Usage & Analytics</span>
         </div>
         <Card>
-          <LoadingBlock lines={6} label="Loading inference telemetry & analytics..." />
+          <LoadingBlock lines={6} label="Loading GPU usage & analytics…" />
         </Card>
       </div>
     )
@@ -61,7 +61,7 @@ export default function UsagePage() {
       <div className="cx-page-header">
         <div className="cx-page-header__main">
           <h1>Usage & Analytics</h1>
-          <p className="cx-page-header__desc">Review illustrative request, token, latency and spend metrics.</p>
+          <p className="cx-page-header__desc">Burn rate, wallet runway, and GPUs by type for this account.</p>
         </div>
         <div className="cx-page-header__actions">
           <ButtonLink to="/dashboard/app" variant="ghost" size="sm">

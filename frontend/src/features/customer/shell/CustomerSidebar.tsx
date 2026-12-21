@@ -3,7 +3,8 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { ChevronDown, ExternalLink, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
 import { LogoMark } from '../../../components/Logo'
-import { CONSOLE_SECTIONS, NAV_GROUPS, getSection, sectionForPath, sectionHref, type ConsoleSection } from '../navigation'
+import { CONSOLE_SECTIONS, NAV_GROUPS, NAV_SUBMENUS, getSection, sectionForPath, sectionHref, type ConsoleSection, type NavSubmenuId } from '../navigation'
+import { SidebarWalletCard } from '../ui/SidebarWalletCard'
 import type { ConsoleSignals } from './useConsoleSignals'
 
 const ACTIVE_SPRING = { type: 'spring', stiffness: 420, damping: 36, mass: 0.9 } as const
@@ -13,6 +14,7 @@ type NavGroup = ConsoleSection['group']
 
 /** Collapsed navigation groups are remembered per browser (a convenience only — never required). */
 export const NAV_GROUPS_STORAGE_KEY = 'inferxe_cx_nav_collapsed_groups_v1'
+export const NAV_SUBMENUS_STORAGE_KEY = 'inferxe_cx_nav_collapsed_submenus_v1'
 
 function readCollapsedGroups(): Set<NavGroup> {
   try {
@@ -27,6 +29,24 @@ function readCollapsedGroups(): Set<NavGroup> {
 function writeCollapsedGroups(groups: Set<NavGroup>): void {
   try {
     localStorage.setItem(NAV_GROUPS_STORAGE_KEY, JSON.stringify([...groups]))
+  } catch {
+    /* storage unavailable: the state simply isn't remembered */
+  }
+}
+
+function readCollapsedSubmenus(): Set<NavSubmenuId> {
+  try {
+    const raw = localStorage.getItem(NAV_SUBMENUS_STORAGE_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    return new Set(Array.isArray(parsed) ? (parsed.filter((id) => id in NAV_SUBMENUS) as NavSubmenuId[]) : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function writeCollapsedSubmenus(submenus: Set<NavSubmenuId>): void {
+  try {
+    localStorage.setItem(NAV_SUBMENUS_STORAGE_KEY, JSON.stringify([...submenus]))
   } catch {
     /* storage unavailable: the state simply isn't remembered */
   }
@@ -60,6 +80,55 @@ function useCollapsedGroups(activeGroup: NavGroup | null) {
   return { collapsed, toggle }
 }
 
+/** Expandable submenu state (e.g. GPU Marketplace): auto-opens when one of its children is active. */
+function useCollapsedSubmenus(activeSubmenu: NavSubmenuId | null) {
+  const [collapsed, setCollapsed] = useState<Set<NavSubmenuId>>(readCollapsedSubmenus)
+
+  useEffect(() => {
+    if (!activeSubmenu) return
+    setCollapsed((prev) => {
+      if (!prev.has(activeSubmenu)) return prev
+      const next = new Set(prev)
+      next.delete(activeSubmenu)
+      writeCollapsedSubmenus(next)
+      return next
+    })
+  }, [activeSubmenu])
+
+  const toggle = useCallback((id: NavSubmenuId) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      writeCollapsedSubmenus(next)
+      return next
+    })
+  }, [])
+
+  return { collapsed, toggle }
+}
+
+type NavEntry =
+  | { kind: 'item'; section: ConsoleSection }
+  | { kind: 'submenu'; id: NavSubmenuId; items: ConsoleSection[] }
+
+function groupNavEntries(sections: ConsoleSection[]): NavEntry[] {
+  const entries: NavEntry[] = []
+  for (const section of sections) {
+    if (!section.parentId) {
+      entries.push({ kind: 'item', section })
+      continue
+    }
+    const prev = entries[entries.length - 1]
+    if (prev && prev.kind === 'submenu' && prev.id === section.parentId) {
+      prev.items.push(section)
+    } else {
+      entries.push({ kind: 'submenu', id: section.parentId, items: [section] })
+    }
+  }
+  return entries
+}
+
 const groupDomId = (group: NavGroup) => `cx-nav-group-${group.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
 
 export function CustomerSidebar({
@@ -86,8 +155,11 @@ export function CustomerSidebar({
 }) {
   const [hovered, setHovered] = useState<string | null>(null)
   const { pathname } = useLocation()
-  const activeGroup = sectionForPath(pathname)?.group ?? null
+  const currentSection = sectionForPath(pathname)
+  const activeGroup = currentSection?.group ?? null
+  const activeSubmenu = currentSection?.parentId ?? null
   const { collapsed, toggle } = useCollapsedGroups(activeGroup)
+  const { collapsed: collapsedSubmenus, toggle: toggleSubmenu } = useCollapsedSubmenus(activeSubmenu)
   // Collapsed (icon-only) sidebar: names appear beside each icon through the console's HoverTip.
   const showRail = rail && !mobile
   const railTip = (text: string) => (showRail ? { 'data-tip': text, 'data-tip-side': 'right' } : {})
@@ -135,6 +207,8 @@ export function CustomerSidebar({
         </button>
       </div>
 
+      {!showRail && <SidebarWalletCard onNavigate={onNavigate} />}
+
       <nav className="cx-nav" onMouseLeave={() => setHovered(null)}>
         {NAV_GROUPS.map((group) => {
           const sections = CONSOLE_SECTIONS.filter((s) => s.group === group && !s.hideInNav)
@@ -160,41 +234,78 @@ export function CustomerSidebar({
               <div className="cx-nav__label">{group}</div>
             )}
             <div className="cx-nav__items" id={listId} hidden={!isOpen}>
-            {isOpen && sections.map((section) => {
-              const Icon = section.icon
+            {isOpen && groupNavEntries(sections).map((entry) => {
+              const renderLeafLink = (section: ConsoleSection, submenuChild = false) => {
+                const Icon = section.icon
+                return (
+                  <NavLink
+                    key={section.id}
+                    to={sectionHref(section)}
+                    // Dedicated GPU matches /gpus exactly; Serverless GPU stays highlighted across all internal tab URLs (/gpus/serverless/*).
+                    end={section.path === '' || section.id === 'gpus'}
+                    className={`cx-nav__item${submenuChild ? ' cx-nav__subitem' : ''}`}
+                    aria-label={showRail ? section.label : undefined}
+                    {...railTip(section.label)}
+                    onClick={onNavigate}
+                    onMouseEnter={() => setHovered(section.id)}
+                  >
+                    {({ isActive }) => (
+                      <>
+                        {/* One shared pill per kind: it slides between items instead of jumping. */}
+                        {isActive ? <motion.span layoutId="cx-nav-active" className="cx-nav__pill" transition={ACTIVE_SPRING} aria-hidden="true" /> : null}
+                        <AnimatePresence>
+                        {hovered === section.id && !isActive ? (
+                          <motion.span
+                            layoutId="cx-nav-hover"
+                            className="cx-nav__hoverpill"
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            transition={HOVER_SPRING}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                        </AnimatePresence>
+                        <Icon size={submenuChild ? 16 : 18} strokeWidth={1.9} aria-hidden="true" />
+                        <span className="cx-nav__text">{section.label}</span>
+                      </>
+                    )}
+                  </NavLink>
+                )
+              }
+
+              if (entry.kind === 'item') {
+                return renderLeafLink(entry.section, false)
+              }
+
+              // In compact icon-rail mode, expose child icons directly so Dedicated GPU and Serverless GPU stay 1-click reachable.
+              if (showRail) {
+                return entry.items.map((section) => renderLeafLink(section, false))
+              }
+
+              const meta = NAV_SUBMENUS[entry.id]
+              const ParentIcon = meta.icon
+              const hasActiveChild = entry.items.some((item) => currentSection?.id === item.id) || Boolean(currentSection && currentSection.parentId === entry.id)
+              const subOpen = !collapsedSubmenus.has(entry.id)
+              const subListId = `cx-nav-submenu-${entry.id}`
+
               return (
-                <NavLink
-                  key={section.id}
-                  to={sectionHref(section)}
-                  end={section.path === ''}
-                  className="cx-nav__item"
-                  aria-label={showRail ? section.label : undefined}
-                  {...railTip(section.label)}
-                  onClick={onNavigate}
-                  onMouseEnter={() => setHovered(section.id)}
-                >
-                  {({ isActive }) => (
-                    <>
-                      {/* One shared pill per kind: it slides between items instead of jumping. */}
-                      {isActive ? <motion.span layoutId="cx-nav-active" className="cx-nav__pill" transition={ACTIVE_SPRING} aria-hidden="true" /> : null}
-                      <AnimatePresence>
-                      {hovered === section.id && !isActive ? (
-                        <motion.span
-                          layoutId="cx-nav-hover"
-                          className="cx-nav__hoverpill"
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          transition={HOVER_SPRING}
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                      </AnimatePresence>
-                      <Icon size={18} strokeWidth={1.9} aria-hidden="true" />
-                      <span className="cx-nav__text">{section.label}</span>
-                    </>
-                  )}
-                </NavLink>
+                <div className={`cx-nav__parent${subOpen ? '' : ' is-collapsed'}`} key={entry.id}>
+                  <button
+                    type="button"
+                    className={`cx-nav__subtoggle${hasActiveChild ? ' is-active-parent' : ''}`}
+                    aria-expanded={subOpen}
+                    aria-controls={subListId}
+                    onClick={() => toggleSubmenu(entry.id)}
+                  >
+                    <ParentIcon size={18} strokeWidth={1.9} aria-hidden="true" />
+                    <span className="cx-nav__text">{meta.label}</span>
+                    <ChevronDown size={14} className="cx-nav__chevron" aria-hidden="true" />
+                  </button>
+                  <div className="cx-nav__sublist" id={subListId} hidden={!subOpen}>
+                    {subOpen ? entry.items.map((section) => renderLeafLink(section, true)) : null}
+                  </div>
+                </div>
               )
             })}
             </div>

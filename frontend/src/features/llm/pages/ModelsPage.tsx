@@ -6,7 +6,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useOutletContext } from 'react-router-dom'
-import { BrainCircuit, Check, GitCompareArrows, Info, Search, X } from 'lucide-react'
+import { BrainCircuit, Check, GitCompareArrows, Info, Search, TriangleAlert, X } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { fmtGB } from '../../../lib/calc'
 import { Segmented, TextInput } from '../../customer/ui/controls'
@@ -31,6 +31,8 @@ import {
 } from '../data/models'
 import { LLM_PATHS } from '../paths'
 import { fetchEndpoints, formatPrice, type Endpoint } from '../data/chatClient'
+import { useLlmWishlist } from '../data/LlmWishlistContext'
+import { ModelWishlistButton } from '../components/ModelWishlistButton'
 
 type Offer = Endpoint | null | undefined | 'unavailable'
 
@@ -120,6 +122,9 @@ function GatewayModelCard({ offer }: { offer: Endpoint }) {
           <ButtonLink variant="primary" size="sm" to={`${LLM_PATHS.playground}?model=${encodeURIComponent(offer.id)}`}>
             Try in Playground
           </ButtonLink>
+          <ModelWishlistButton
+            item={{ modelId: offer.model, modelName: name, provider: offer.provider, playgroundModelId: offer.id }}
+          />
           {/* the comparison table is built from reference specifications, which this model has none of */}
           <Button variant="secondary" size="sm" disabled aria-label={`${name} has no reference specifications to compare`}>
             <GitCompareArrows size={14} /> Compare
@@ -222,6 +227,14 @@ function ModelCard({
               Try in Playground
             </ButtonLink>
           ) : null}
+          <ModelWishlistButton
+            item={{
+              modelId: model.id,
+              modelName: model.name,
+              provider: model.family,
+              playgroundModelId: offer && offer !== 'unavailable' ? offer.id : null,
+            }}
+          />
           <Button
             variant={compared ? 'primary' : 'secondary'}
             size="sm"
@@ -323,6 +336,7 @@ export default function ModelsPage() {
   // the shell's theme, so the page follows the topbar toggle
   const theme = useOutletContext<ConsoleTheme | undefined>() ?? 'forest'
   const rows = useMemo(selectModelRows, [])
+  const { error: wishlistError, refresh: refreshWishlist } = useLlmWishlist()
   const [query, setQuery] = useState('')
   const [family, setFamily] = useState<ModelFamily | 'all'>('all')
   const [compare, setCompare] = useState<string[]>([])
@@ -368,6 +382,12 @@ export default function ModelsPage() {
             for the models Inferxe serves. The <Link to={LLM_PATHS.playground}>Playground</Link> lists every model on
             offer.
           </Notice>
+          {wishlistError ? (
+            <Notice icon={<TriangleAlert size={17} />}>
+              <span>Your wishlist could not be loaded or updated: {wishlistError}</span>{' '}
+              <Button variant="secondary" size="sm" onClick={refreshWishlist}>Retry</Button>
+            </Notice>
+          ) : null}
 
           <div className="cx-filterbar">
             <div className="cx-searchbox">

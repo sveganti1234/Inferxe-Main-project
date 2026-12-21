@@ -29,13 +29,27 @@ export default function OverviewPage() {
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchWalletBalance(controller.signal)
-      .then((value) => setWallet({ state: 'ready', value }))
-      .catch(() => !controller.signal.aborted && setWallet({ state: 'error' }))
+    const loadWallet = () => {
+      fetchWalletBalance(controller.signal)
+        .then((value) => {
+          if (!controller.signal.aborted) setWallet({ state: 'ready', value })
+        })
+        .catch(() => !controller.signal.aborted && setWallet({ state: 'error' }))
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') loadWallet()
+    }
+    loadWallet()
     fetchDetailedUsage(controller.signal)
-      .then((value) => setUsage({ state: 'ready', value }))
+      .then((value) => {
+        if (!controller.signal.aborted) setUsage({ state: 'ready', value })
+      })
       .catch(() => !controller.signal.aborted && setUsage({ state: 'error' }))
-    return () => controller.abort()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      controller.abort()
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [])
 
   return (

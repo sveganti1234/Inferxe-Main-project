@@ -8,6 +8,22 @@ import pytest
 from backend.rag import server
 
 
+@pytest.fixture(autouse=True)
+def _use_v1(monkeypatch):
+    # Explicitly select v1 legacy fallback mode (promoted default is strict v2 with no legacy fallbacks).
+    v1 = server.knowledge_base_settings("v1")
+    for k, attr in (
+        ("name", "KNOWLEDGE_BASE"), ("persist_dir", "CHROMA_PERSIST_DIR"), ("collection", "COLLECTION_NAME"),
+        ("create_if_missing", "CREATE_COLLECTION_IF_MISSING"), ("answerability", "ANSWERABILITY_CHECK"),
+        ("legacy_fallbacks", "LEGACY_FALLBACKS"), ("answer_mode", "ANSWER_MODE"),
+        ("expected_dimension", "EXPECTED_KB_EMBEDDING_DIMENSION"),
+    ):
+        monkeypatch.setattr(server, attr, v1[k])
+    monkeypatch.setattr(server, "ACTIVE_RELEASE_ID", None)
+    monkeypatch.setattr(server, "ACTIVE_RELEASE_PERSIST_DIR", None)
+    monkeypatch.setattr(server, "EXPECTED_CHUNKS", None)
+
+
 def _search_down(monkeypatch):
     # A populated store (so the empty-store shortcut is skipped), no knowledge-file match, and no embeddings.
     monkeypatch.setattr(server, "get_chroma_collection", lambda: type("Col", (), {"count": lambda self: 1})())

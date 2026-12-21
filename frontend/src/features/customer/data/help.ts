@@ -68,7 +68,7 @@ export const FAQ: FaqEntry[] = [
     category: 'Billing',
     question: 'Are there discount coupons available?',
     answer:
-      'Yes! You can apply active promotional codes like INFERXE10 (10% off) or LAUNCH50 (launch credit discount) at checkout. You can also refer friends from Rewards & Discounts to earn up to 30% cumulative reservation discount.',
+      'Yes! You can apply active promotional codes like INFERXE10 (10% off) or LAUNCH50 (launch credit discount) at checkout. You can also refer friends from the Rewards & Discounts page to earn up to 30% cumulative reservation discount.',
     links: [{ label: 'Rewards & Discounts', to: 'rewards' }],
   },
   {

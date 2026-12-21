@@ -106,12 +106,17 @@ class SupabaseTelemetryConflictError(SupabaseTelemetryValidationError):
 
 
 class SupabaseTelemetrySchemaError(SupabaseTelemetryValidationError):
-    """Raised when the table lacks a column the payload names (PostgREST PGRST204: a migration is not applied)."""
+    """Raised when the table lacks a column the request names (PGRST204 in a payload, 42703 in a select or filter)."""
 
 
-# Migration 023 adds the detail columns below. Until a write proves them missing they are sent; after a PGRST204 the
-# process stops sending them. shortcut: rechecked only on restart, so restart the service after applying 023.
+# Migration 023 adds the detail columns below and 030 the billing links. Until a request proves one missing they are
+# all used; after that the process works without both sets.
+# shortcut: rechecked only on restart, so restart the service after applying 023 and 030.
 DETAIL_COLUMNS = ("requested_model", "request_group_id", "attempt_no", "route", "input_cost", "output_cost", "currency", "usd_inr_rate")
+BILLING_LINK_COLUMNS = ("client_request_id", "reservation_id", "wallet_transaction_id")
+BASE_INFERENCE_REQUEST_COLUMNS = ",".join(
+    c for c in INFERENCE_REQUEST_COLUMNS.split(",") if c not in DETAIL_COLUMNS + BILLING_LINK_COLUMNS
+)
 _detail_columns_available = {"value": True}
 
 
@@ -707,7 +712,7 @@ class SupabaseTelemetryRepository:
                 raise SupabaseTelemetryValidationError(
                     "Telemetry record references a missing prerequisite record."
                 )
-            if pg_code == "PGRST204":
+            if pg_code in ("PGRST204", "42703"):
                 raise SupabaseTelemetrySchemaError("Telemetry table is missing a column (a migration is not applied).")
             if pg_code == "IXR04":
                 raise SupabaseTelemetryConflictError(
@@ -753,6 +758,37 @@ class SupabaseTelemetryRepository:
             raise SupabaseTelemetryServiceUnavailableError(
                 "Received invalid response from telemetry database."
             ) from json_err
+
+    def _inference_requests_json(
+        self,
+        method: str,
+        query_params: Optional[Dict[str, str]] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        prefer: Optional[str] = None,
+    ) -> Any:
+        """Read or write inference_requests, without the 023/030 columns where those migrations are not applied."""
+        if _detail_columns_available["value"]:
+            try:
+                return self._request_json(
+                    method, "inference_requests",
+                    query_params={**(query_params or {}), "select": INFERENCE_REQUEST_COLUMNS},
+                    payload=payload, prefer=prefer,
+                )
+            except SupabaseTelemetrySchemaError:
+                _detail_columns_available["value"] = False
+                logger.warning("inference_requests lacks detail or billing columns (migrations 023, 030); continuing without them.")
+        if payload is not None:
+            links = {k: payload[k] for k in BILLING_LINK_COLUMNS if k in payload}
+            if links:  # the table cannot hold them, so the log keeps the debit traceable to its request
+                logger.warning("Inference request %s saved without its billing links: %s", payload.get("id"), links)
+            payload = {k: v for k, v in payload.items() if k not in DETAIL_COLUMNS + BILLING_LINK_COLUMNS}
+            if payload.get("status") in ("interrupted", "not_started"):
+                payload["status"] = "failed"  # the status CHECK allows these two only after migration 030
+        return self._request_json(
+            method, "inference_requests",
+            query_params={**(query_params or {}), "select": BASE_INFERENCE_REQUEST_COLUMNS},
+            payload=payload, prefer=prefer,
+        )
 
     def record_inference_request(
         self,
@@ -884,7 +920,7 @@ class SupabaseTelemetryRepository:
             payload["latency_ms"] = validated_latency_ms
         if clean_error is not None:
             payload["error_message"] = clean_error
-        # Wallet billing links (migration 030). Never dropped silently: a debit must stay linked to its request.
+        # Wallet billing links (migration 030). Never dropped silently: without 030 they are logged instead.
         if clean_client_req_id is not None:
             payload["client_request_id"] = clean_client_req_id
         if res_uuid is not None:
@@ -896,27 +932,7 @@ class SupabaseTelemetryRepository:
             requested_model=requested_model, request_group_id=request_group_id, attempt_no=attempt_no, route=route,
             input_cost=input_cost, output_cost=output_cost, currency=currency, usd_inr_rate=usd_inr_rate,
         )
-        data = None
-        if detail and _detail_columns_available["value"]:
-            try:
-                data = self._request_json(
-                    "POST",
-                    "inference_requests",
-                    query_params={"select": INFERENCE_REQUEST_COLUMNS},
-                    payload={**payload, **detail},
-                    prefer="return=representation",
-                )
-            except SupabaseTelemetrySchemaError:
-                _detail_columns_available["value"] = False
-                logger.warning("inference_requests has no detail columns (migration 023 not applied); recording without them.")
-        if data is None:
-            data = self._request_json(
-                "POST",
-                "inference_requests",
-                query_params={"select": INFERENCE_REQUEST_COLUMNS},
-                payload=payload,
-                prefer="return=representation",
-            )
+        data = self._inference_requests_json("POST", payload={**payload, **detail}, prefer="return=representation")
 
         if not isinstance(data, list) or len(data) != 1:
             raise SupabaseTelemetryServiceUnavailableError(
@@ -1052,11 +1068,9 @@ class SupabaseTelemetryRepository:
                 "not_started telemetry records cannot reference a wallet_transaction_id."
             )
 
-        existing_rows = self._request_json(
+        existing_rows = self._inference_requests_json(
             "GET",
-            "inference_requests",
             query_params={
-                "select": INFERENCE_REQUEST_COLUMNS,
                 "id": f"eq.{record_uuid}",
                 "user_id": f"eq.{clean_user_id}",
                 "limit": "1",
@@ -1098,13 +1112,11 @@ class SupabaseTelemetryRepository:
             else:
                 return existing
 
-        data = self._request_json(
+        data = self._inference_requests_json(
             "PATCH",
-            "inference_requests",
             query_params={
                 "id": f"eq.{record_uuid}",
                 "user_id": f"eq.{clean_user_id}",
-                "select": INFERENCE_REQUEST_COLUMNS,
             },
             payload=patch_payload,
             prefer="return=representation",
@@ -1133,11 +1145,9 @@ class SupabaseTelemetryRepository:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise SupabaseTelemetryValidationError("limit must be an integer between 1 and 1000.")
 
-        data = self._request_json(
+        data = self._inference_requests_json(
             "GET",
-            "inference_requests",
             query_params={
-                "select": INFERENCE_REQUEST_COLUMNS,
                 "user_id": f"eq.{clean_user_id}",
                 "order": "created_at.desc",
                 "limit": str(limit),

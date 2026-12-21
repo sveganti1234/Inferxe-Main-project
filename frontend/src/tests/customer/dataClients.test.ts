@@ -55,6 +55,7 @@ describe('customerRequest — authentication', () => {
     await fetchUnreadNotificationCount()
     mockFetch.mockResolvedValue(jsonResponse(200, { balance: 0, currency: 'INR' }))
     await fetchWalletBalance()
+    expect(lastRequest().init.cache).toBe('no-store')
     for (const [url, init] of mockFetch.mock.calls) {
       expect(String(url)).not.toMatch(/user_?id|sub=/i)
       expect(String(url)).not.toContain(TEST_SUB)

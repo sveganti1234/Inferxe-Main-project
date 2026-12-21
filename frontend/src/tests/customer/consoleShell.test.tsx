@@ -41,10 +41,12 @@ beforeEach(() => {
 describe('console navigation', () => {
   it('defines the approved sections with unique paths', () => {
     expect(CONSOLE_SECTIONS.map((s) => s.id)).toEqual([
-      'overview', 'gpus', 'playground', 'deployments', 'wishlist', 'storage', 'api-keys', 'ssh-keys',
-      'developer', 'orders', 'usage', 'notifications', 'billing', 'checkout', 'rewards', 'profile', 'settings', 'help',
+      'overview', 'gpus', 'serverless-gpus', 'serverless-endpoints', 'serverless-profiles',
+      'serverless-jobs', 'serverless-usage', 'playground', 'deployments', 'wishlist', 'storage', 'api-keys',
+      'ssh-keys', 'developer', 'orders', 'usage', 'notifications', 'billing', 'checkout', 'rewards',
+      'profile', 'settings', 'help',
     ])
-    expect(new Set(CONSOLE_SECTIONS.map((s) => s.path)).size).toBe(18)
+    expect(new Set(CONSOLE_SECTIONS.map((s) => s.path)).size).toBe(23)
   })
 
   it('labels availability honestly', () => {
@@ -59,6 +61,9 @@ describe('console navigation', () => {
     expect(CONSOLE_BASE).toBe('/dashboard/app')
     expect(sectionHref(getSection('overview'))).toBe('/dashboard/app')
     expect(sectionForPath('/dashboard/app/')?.id).toBe('overview')
+    expect(sectionForPath('/dashboard/app/gpus')?.id).toBe('gpus')
+    expect(sectionForPath('/dashboard/app/gpus/serverless')?.id).toBe('serverless-gpus')
+    expect(sectionForPath('/dashboard/app/gpus/serverless/endpoints')?.id).toBe('serverless-endpoints')
     expect(sectionForPath('/dashboard/app/api-keys')?.id).toBe('api-keys')
     expect(sectionForPath('/dashboard/app/nope')).toBeNull()
     expect(sectionForPath('/dashboard/customer')).toBeNull()
@@ -173,7 +178,7 @@ describe('console shell', () => {
   it('renders the sidebar, real identity and live signals on the home page', async () => {
     const view = await renderConsole('/dashboard/app', okHandlers())
     const navItems = view.host.querySelectorAll('.cx-nav__item')
-    expect(navItems).toHaveLength(12) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, and Chatbot & Help are hidden from sidebar nav
+    expect(navItems).toHaveLength(11) // 23 sections; internal Serverless tabs + Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, Rewards & Discounts, Payment & Checkout, and Chatbot & Help are hidden from sidebar nav
     expect(view.host.querySelector('.cx-org')).toBeNull() // display-only organization card removed
     expect(view.host.querySelector('.cx-quota')).toBeNull() // monthly spend limit card removed from sidebar
     expect(view.host.querySelector('.cx-account__name')?.textContent).toBe('Ada Lovelace')
@@ -237,7 +242,7 @@ describe('console shell', () => {
     }))
     expect(view.host.querySelector('.cx-iconbtn__count')).toBeNull()
     expect(view.text()).toContain('Inference status unknown')
-    expect(view.host.querySelectorAll('.cx-nav__item')).toHaveLength(12) // 18 sections; Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, and Chatbot & Help are hidden from sidebar nav
+    expect(view.host.querySelectorAll('.cx-nav__item')).toHaveLength(11) // 23 sections; internal Serverless tabs + Playground, standalone SSH Keys, Notifications, Profile, Usage & Analytics, Rewards & Discounts, Payment & Checkout, and Chatbot & Help are hidden from sidebar nav
     view.unmount()
   })
 

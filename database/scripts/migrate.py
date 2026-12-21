@@ -1,6 +1,6 @@
 """
 Status and one-at-a-time application of the pending migrations (005_admin_permissions, 007, 008, 013-018 in both chains,
-019, 020, 021, 022, 023, 024, 025, 026, 027, 029, 030, 031, 032, 033, 034, 035, 036; 028 is held for business decisions), for the operator who has the
+019, 020, 021, 022, 023, 024, 025, 026, 027, 029, 030, 031, 032, 033, 034, 035, 036, 037, 038; 028 is held for business decisions), for the operator who has the
 approvals. It never reads .env files: the target is MIGRATION_DATABASE_URL, set by hand for the session.
 
   status                       read-only session (refused writes): which migrations are applied, and what each needs
@@ -159,6 +159,24 @@ PENDING = {
         "and to_regclass('public.wallet_subpaisa_entries') is not null "
         "and to_regprocedure('public.wallet_settle_llm_usage(text,uuid,text,numeric,text)') is not null",
         ["025_wallet_reservations.sql", "032_wallet_hold_protection.sql"], "Phase 2 Stage 1"),
+    "038_saved_llm_models.sql": (
+        "select to_regclass('public.saved_llm_models') is not null",
+        [], "Pending owner/database approval"),
+    "038_gpu_prepaid_billing_and_coupons.sql": (
+        # Post-038 wallet_reserve allows gpu_runtime TTL above the legacy 86400 ceiling.
+        "select coalesce((select pg_get_functiondef(f::oid) like '%691200%' "
+        "from to_regprocedure('public.wallet_reserve(text,text,numeric,text,integer,jsonb)') f "
+        "where f is not null), false) "
+        "and to_regprocedure('public.gpu_settle_reservation(text,uuid,uuid,uuid,numeric,text)') is not null "
+        "and to_regclass('public.coupons') is not null",
+        ["024_wallet_balance_floor_and_append_only_ledger.sql", "025_wallet_reservations.sql",
+         "027_gpu_usage_billing.sql", "032_wallet_hold_protection.sql"],
+        "Prepaid GPU Billing"),
+    "041_serverless_endpoints_and_jobs.sql": (
+        "select to_regclass('public.serverless_endpoints') is not null "
+        "and to_regclass('public.serverless_jobs') is not null "
+        "and to_regclass('public.serverless_endpoint_events') is not null",
+        [], "Pending local/dev approval"),
 }
 NEEDED_BY = {
     "009_deployment_provider_instances.sql": "GPU provider deployment lifecycle (deployment events and provider instance tracking)",
@@ -207,6 +225,10 @@ NEEDED_BY = {
                                                          "failure record) without using up its refundable amount (033 counted them)",
     "037_llm_reservation_source_and_subpaisa_carry.sql": "Phase 2 LLM reservation settlement source ('llm_inference') and "
                                                          "persistent sub-paisa carry (wallet_settle_llm_usage)",
+    "038_saved_llm_models.sql": "persistent account-scoped LLM model wishlist",
+    "038_gpu_prepaid_billing_and_coupons.sql": "prepaid GPU wallet holds with runtime TTL up to 8 days, "
+                                               "promotional coupons, and gpu_settle/gpu_release reservation helpers",
+    "041_serverless_endpoints_and_jobs.sql": "Serverless GPU endpoint, job, and event persistence (serverless routes fail with 503 without it)",
 }
 
 

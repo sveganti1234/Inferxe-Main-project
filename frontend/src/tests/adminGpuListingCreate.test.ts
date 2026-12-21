@@ -72,10 +72,10 @@ describe('GPU Listing Creation Notification Integration Tests', () => {
     expect(result.data?.listing?.id).toBe('gpu-new-101')
     expect(result.data?.admin_notifications_created).toBe(1)
 
-    // Verify endpoint, method, headers and payload
-    expect(mockFetch).toHaveBeenCalledTimes(1)
+    // Primary persist call hits admin gpu-listings; optional audit may also fire at notifications.
+    expect(mockFetch.mock.calls.length).toBeGreaterThanOrEqual(1)
     const [calledUrl, calledInit] = mockFetch.mock.calls[0]
-    expect(calledUrl).toContain('/api/notifications/gpu-listing')
+    expect(calledUrl).toContain('/api/admin/data/gpu-listings')
     expect(calledInit.method).toBe('POST')
     expect(calledInit.headers).toEqual(
       expect.objectContaining({
@@ -149,10 +149,11 @@ describe('GPU Listing Creation Notification Integration Tests', () => {
     expect(attempt2.ok).toBe(true)
     expect(attempt2.data?.status).toBe('skipped')
 
-    // Both calls must have passed the exact same idempotency_key
-    expect(mockFetch).toHaveBeenCalledTimes(2)
-    const body1 = JSON.parse(mockFetch.mock.calls[0][1].body)
-    const body2 = JSON.parse(mockFetch.mock.calls[1][1].body)
+    // Primary persist calls must have passed the exact same idempotency_key
+    const persistCalls = mockFetch.mock.calls.filter(([url]) => String(url).includes('/api/admin/data/gpu-listings'))
+    expect(persistCalls.length).toBe(2)
+    const body1 = JSON.parse(persistCalls[0][1].body)
+    const body2 = JSON.parse(persistCalls[1][1].body)
     expect(body1.idempotency_key).toBe(sharedIdemKey)
     expect(body2.idempotency_key).toBe(sharedIdemKey)
   })

@@ -94,6 +94,8 @@ from inference.schemas import (
     GpuDeploymentCreateRequest,
     GpuDeploymentEventResponse,
     GpuDeploymentEventsResponse,
+    GpuDeploymentQuoteRequest,
+    GpuDeploymentQuoteResponse,
     GpuDeploymentResponse,
     InferenceRequest,
     InferenceResponse,
@@ -176,6 +178,7 @@ from inference.auth import (
     is_cognito_configured,
     is_test_mode_enabled,
 )
+from inference.user_limits import enforce_rate_limit
 from inference.service import (
     InferenceService,
     demo_inference_enabled,
@@ -237,6 +240,7 @@ async def _acquire_inference_slot_for_caller(
     user_id: str,
     model: Optional[str] = None,
 ) -> asyncio.Semaphore:
+    await run_in_threadpool(enforce_rate_limit, user_id)
     try:
         return await _acquire_inference_slot(http_request)
     except HTTPException as exc:
@@ -460,6 +464,7 @@ def _telemetry_recorder(api_key: Any, telemetry_repo: SupabaseTelemetryRepositor
             status=status_, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, latency_ms=latency_ms,
             error_message=error, requested_model=requested_model, request_group_id=group_id,
             attempt_no=next(attempts), route=route, **links,
+            managed_billing=bill is not None,  # the bill settles the cost; never debit the wallet a second time
         )
     return record
 
@@ -477,9 +482,10 @@ def _reserver(bill: Optional[wallet_billing.InferenceBill], messages: List[Dict[
         try:
             bill.reserve(amount, {"models": model_ids[:3], "max_output_tokens": max_tokens})
         except wallet_billing.BillingError as err:
-            if err.code == "IXW01":
+            if err.code in ("IXW01", "IXW07"):
                 cid, bill.client_request_id = bill.client_request_id, None
-                record("inferxe", requested_model, "not_started", 0, 0, 0, "Insufficient available wallet balance.", True)
+                record("inferxe", requested_model, "not_started", 0, 0, 0,
+                       "Monthly spending limit reached." if err.code == "IXW07" else "Insufficient available wallet balance.", True)
                 bill.client_request_id = cid
             raise
     return reserve
@@ -661,6 +667,48 @@ def list_chat_models(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_ca
 @router.get("/inference/stats", summary="Live provider stats", description="Per provider and model over the last 24 hours: requests, success rate, median latency, output tokens per second.")
 def inference_provider_stats(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller)):
     return chat_gateway.provider_stats()
+
+
+@router.get("/gpu/admin/analytics", summary="Admin GPU & LLM deployment analytics")
+def gpu_admin_analytics(period: str = "24h") -> Dict[str, Any]:
+    from sqlalchemy import text
+    from inference.database import get_engine
+
+    hours = 720 if period == "30d" else 168 if period == "7d" else 24
+    since_dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+    rows: List[Dict[str, Any]] = []
+    engine = get_engine()
+    if engine is not None:
+        with engine.connect() as conn:
+            res = conn.execute(
+                text(
+                    "SELECT id, status, gpu_model, provider_id, region, metadata, created_at, started_at "
+                    "FROM public.deployments WHERE created_at >= :since ORDER BY created_at DESC LIMIT 1000"
+                ),
+                {"since": since_dt},
+            )
+            rows = [dict(r._mapping) for r in res]
+
+    gpu_deps = [r for r in rows if str((r.get("metadata") or {}).get("portal") or "").lower() != "llm"]
+    llm_deps = [r for r in rows if str((r.get("metadata") or {}).get("portal") or "").lower() == "llm"]
+    running_gpu = sum(1 for r in gpu_deps if r.get("status") == "running")
+    failed_gpu = sum(1 for r in gpu_deps if r.get("status") == "failed")
+    total_gpu = len(gpu_deps)
+    success_rate = round(((total_gpu - failed_gpu) / total_gpu) * 100.0, 1) if total_gpu > 0 else None
+    return {
+        "ok": True,
+        "period": period,
+        "gpu": {
+            "active_deployments": running_gpu,
+            "total_deployments": total_gpu,
+            "failed_deployments": failed_gpu,
+            "provisioning_success_rate": success_rate,
+        },
+        "llm": {
+            "active_deployments": sum(1 for r in llm_deps if r.get("status") == "running"),
+            "total_deployments": len(llm_deps),
+        },
+    }
 
 
 # Shared HTTP client for health checks to avoid creating a new TCP/TLS
@@ -2051,10 +2099,14 @@ def pricing_estimate(req: PricingEstimateRequest):
 @router.get(
     "/usage",
     summary="Inference Usage Summary",
-    description="Requests, tokens, cost and latency for the authenticated customer's most recent inference requests.",
+    description="Summary of the authenticated customer's most recent inference requests; optionally includes sanitized per-request history.",
 )
 def usage_summary(
     limit: int = 1000,
+    include_records: bool = Query(
+        False,
+        description="Include sanitized request details for the same bounded result set.",
+    ),
     api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller),
     telemetry_repo: SupabaseTelemetryRepository = Depends(get_telemetry_repository),
 ):
@@ -2066,12 +2118,30 @@ def usage_summary(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Usage database is unavailable.")
     except SupabaseTelemetryError:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Upstream usage database rejected the request.")
-    return {
+    response = {
         "success": True,
         "currency": "INR",
         "unbilled_inr": get_pending_unbilled_inr(api_key.user_id),
         **summarize_usage(records),
     }
+    if include_records:
+        response["records"] = [
+            {
+                "id": str(record.id),
+                "created_at": record.created_at.isoformat() if record.created_at else None,
+                "model": record.model_name,
+                "provider": record.provider_name,
+                "input_tokens": record.input_tokens,
+                "output_tokens": record.output_tokens,
+                "total_tokens": record.input_tokens + record.output_tokens,
+                "latency_ms": record.latency_ms,
+                "status": record.status,
+                "cost": record.cost,
+                "error_message": record.error_message,
+            }
+            for record in records
+        ]
+    return response
 
 
 
@@ -2080,6 +2150,8 @@ def usage_summary(
 
 def _gpu_http_error(err: Exception) -> HTTPException:
     """Map service, provider and store errors to HTTP. Provider messages are not echoed (they can carry upstream text)."""
+    if isinstance(err, wallet_billing.BillingError):
+        return HTTPException(err.status_code, err.message)
     if isinstance(err, DeploymentNotFoundError):
         return HTTPException(status.HTTP_404_NOT_FOUND, "Deployment not found.")
     if isinstance(err, (DeploymentRequestError, SupabaseSSHKeyValidationError, SSHKeyValidationError)):
@@ -2104,8 +2176,9 @@ def _gpu_http_error(err: Exception) -> HTTPException:
     return HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "GPU deployment request failed.")
 
 
-_GPU_ERRORS = (DeploymentNotFoundError, DeploymentRequestError, DeploymentStateError, InsufficientWalletBalanceError, ProviderError,
-               DeploymentStoreError, SupabaseSSHKeyError, SSHKeyValidationError)
+_GPU_ERRORS = (wallet_billing.BillingError, InsufficientWalletBalanceError, DeploymentNotFoundError,
+               DeploymentRequestError, DeploymentStateError, ProviderError, DeploymentStoreError,
+               SupabaseSSHKeyError, SSHKeyValidationError)
 
 
 @router.get("/gpu/offerings", summary="GPU offerings from enabled providers",
@@ -2146,6 +2219,29 @@ def check_gpu_providers_health(service: GpuDeploymentService = Depends(get_gpu_d
     return {"success": True, "count": len(results), "providers": results}
 
 
+@router.post("/gpu/deployments/quote", response_model=GpuDeploymentQuoteResponse,
+             summary="Quote GPU deployment cost, coupon discount, GST and wallet balance")
+def quote_gpu_deployment(
+    req: GpuDeploymentQuoteRequest,
+    user_id: str = Depends(require_cognito_user),
+    service: GpuDeploymentService = Depends(get_gpu_deployment_service),
+):
+    try:
+        quote = service.quote(
+            user_id=user_id,
+            gpu_id=req.gpu_id,
+            offer_id=req.offer_id,
+            provider_id=req.provider_id,
+            region=req.region,
+            pricing_type=req.pricing_type,
+            duration_hours=req.duration_hours,
+            coupon_code=req.coupon_code,
+        )
+    except _GPU_ERRORS as err:
+        raise _gpu_http_error(err)
+    return GpuDeploymentQuoteResponse(**quote)
+
+
 @router.post("/gpu/deployments", response_model=GpuDeploymentResponse, status_code=status.HTTP_201_CREATED,
              summary="Launch a GPU instance")
 def create_gpu_deployment(
@@ -2156,7 +2252,9 @@ def create_gpu_deployment(
     try:
         row = service.create(user_id=user_id, name=req.name, model_name=req.model_name, gpu_id=req.gpu_id,
                              provider_id=req.provider_id, region=req.region, ssh_key_ids=req.ssh_key_ids,
-                             idempotency_key=req.idempotency_key, source_portal=req.source_portal)
+                             idempotency_key=req.idempotency_key, source_portal=req.source_portal,
+                             offer_id=req.offer_id, pricing_type=req.pricing_type,
+                             duration_hours=req.duration_hours, coupon_code=req.coupon_code)
     except DeploymentProvisioningError as err:
         http = _gpu_http_error(err.cause)
         # The failed deployment is kept so the customer can see it; return it with the error.

@@ -26,7 +26,6 @@ import {
   revokeAdminSessionRecord,
   sanitizeAdminUser,
   setAdminAccountActiveStatus,
-  tryRepairAdminPasswordWithDevFallback,
   updateAdminAccountDetails,
   verifyAdminSessionRecord,
 } from './adminSessionStore.js'
@@ -783,6 +782,21 @@ export function createAdminAuthMiddleware(config = {}) {
     const [parsedPath, queryString] = rawUrl.split('?')
     const queryParams = new URLSearchParams(queryString || '')
 
+    // CORS pre-flight (handle before passthrough so cross-origin preflights to port 5174 never 401)
+    if (
+      req.method === 'OPTIONS' &&
+      (parsedPath.startsWith('/api/admin') ||
+        parsedPath.startsWith('/api/superadmin') ||
+        parsedPath.startsWith('/api/customer') ||
+        parsedPath === '/login' ||
+        parsedPath === '/logout' ||
+        parsedPath === '/verify')
+    ) {
+      setCorsHeaders(req, res)
+      res.statusCode = 204
+      return res.end()
+    }
+
     // Pass through /api/admin/data/* to supabaseApi.js without shadowing it
     if (parsedPath === '/api/admin/data' || parsedPath.startsWith('/api/admin/data/')) {
       return next()
@@ -790,6 +804,10 @@ export function createAdminAuthMiddleware(config = {}) {
     // Customer account view and audited plan changes live in api/adminCustomersApi.js (admin-verified
     // there); the remaining /api/admin/customers/* routes are handled below.
     if (/^\/api\/admin\/customers\/[^/]+\/(account|plan)$/.test(parsedPath)) {
+      return next()
+    }
+    // Datacenter provider onboarding & management live in api/adminProvidersApi.js (via supabaseApi.js).
+    if (parsedPath === '/api/admin/providers' || parsedPath.startsWith('/api/admin/providers/')) {
       return next()
     }
 
@@ -2055,16 +2073,7 @@ export function createAdminAuthMiddleware(config = {}) {
           })
         }
 
-        let passwordCheck = await verifyPasswordWithReasonAsync(password, dbAdmin.password_hash)
-        if (!passwordCheck.valid) {
-          const repaired = await tryRepairAdminPasswordWithDevFallback(
-            { adminUser: dbAdmin, password },
-            supabaseClient,
-          )
-          if (repaired) {
-            passwordCheck = { valid: true, reason: 'ok' }
-          }
-        }
+        const passwordCheck = await verifyPasswordWithReasonAsync(password, dbAdmin.password_hash)
         if (!passwordCheck.valid) {
           if (
             passwordCheck.reason === 'malformed_hash' ||

@@ -22,11 +22,13 @@ import {
   LayoutDashboard,
   Receipt,
   Rocket,
+  Server,
   Settings2,
   ShieldCheck,
   SquareTerminal,
   UserRound,
   Wallet,
+  Zap,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -38,6 +40,11 @@ export type Availability = 'live' | 'reference' | 'simulated' | 'unavailable'
 export type SectionId =
   | 'overview'
   | 'gpus'
+  | 'serverless-gpus'
+  | 'serverless-endpoints'
+  | 'serverless-profiles'
+  | 'serverless-jobs'
+  | 'serverless-usage'
   | 'playground'
   | 'deployments'
   | 'wishlist'
@@ -55,6 +62,22 @@ export type SectionId =
   | 'settings'
   | 'help'
 
+export type NavSubmenuId = 'gpu-marketplace'
+
+export interface NavSubmenuMeta {
+  id: NavSubmenuId
+  label: string
+  icon: LucideIcon
+}
+
+export const NAV_SUBMENUS: Record<NavSubmenuId, NavSubmenuMeta> = {
+  'gpu-marketplace': {
+    id: 'gpu-marketplace',
+    label: 'GPU Marketplace',
+    icon: Cpu,
+  },
+}
+
 export interface ConsoleSection {
   id: SectionId
   label: string
@@ -63,6 +86,11 @@ export interface ConsoleSection {
   icon: LucideIcon
   /** Sidebar group (also the first breadcrumb). Five compact groups; see NAV_GROUPS for their order. */
   group: 'General' | 'Compute & AI' | 'Orders & Billing' | 'Development' | 'Settings & Support'
+  /** Optional expandable parent submenu within `group` (e.g. GPU Marketplace, Serverless GPU). */
+  parentId?: NavSubmenuId
+  parentLabel?: string
+  /** Ordered parent labels shown between group and section in breadcrumbs. */
+  breadcrumbParents?: string[]
   availability: Availability
   /** Short description used in headers and the workspace hub. */
   description: string
@@ -91,14 +119,95 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
   },
   {
     id: 'gpus',
-    label: 'GPU Marketplace',
+    label: 'Dedicated GPU',
     path: 'gpus',
-    icon: Cpu,
+    icon: Server,
     group: 'Compute & AI',
+    parentId: 'gpu-marketplace',
+    parentLabel: 'GPU Marketplace',
+    breadcrumbParents: ['GPU Marketplace'],
     availability: 'live',
-    description: 'GPU capacity listed by Inferxe providers.',
+    description: 'Dedicated GPU capacity listed by Inferxe providers.',
     availabilityNote: 'Shows real provider listings. No capacity is listed yet.',
     capabilities: ['Live provider listings with region and specifications', 'Save listings to compare later'],
+  },
+  {
+    id: 'serverless-gpus',
+    label: 'Serverless GPU',
+    path: 'gpus/serverless',
+    icon: Zap,
+    group: 'Compute & AI',
+    parentId: 'gpu-marketplace',
+    parentLabel: 'GPU Marketplace',
+    breadcrumbParents: ['GPU Marketplace'],
+    availability: 'unavailable',
+    description: 'Autoscaling serverless GPU endpoints, workers, and usage overview.',
+    availabilityNote: 'Serverless endpoint provisioning and execution APIs are not connected yet.',
+    capabilities: [
+      'Overview of endpoints, workers and GPU usage',
+      'Quick access to Inferxe Hub templates and reference GPU profiles',
+      'Endpoint creation workflow preview pending backend orchestration',
+    ],
+  },
+  {
+    id: 'serverless-endpoints',
+    label: 'My Endpoints',
+    path: 'gpus/serverless/endpoints',
+    icon: Zap,
+    group: 'Compute & AI',
+    parentId: 'gpu-marketplace',
+    parentLabel: 'Serverless GPU',
+    breadcrumbParents: ['GPU Marketplace', 'Serverless GPU'],
+    hideInNav: true,
+    availability: 'unavailable',
+    description: 'Manage serverless inference workers, scaling bounds, and custom containers.',
+    availabilityNote: 'Serverless endpoint provisioning APIs are not connected yet.',
+    capabilities: ['Configure custom container endpoints and worker scaling', 'Monitor endpoint worker bounds and timeouts'],
+  },
+  {
+    id: 'serverless-profiles',
+    label: 'GPU Profiles',
+    path: 'gpus/serverless/profiles',
+    icon: Cpu,
+    group: 'Compute & AI',
+    parentId: 'gpu-marketplace',
+    parentLabel: 'Serverless GPU',
+    breadcrumbParents: ['GPU Marketplace', 'Serverless GPU'],
+    hideInNav: true,
+    availability: 'reference',
+    description: 'Reference hardware profiles supported for serverless GPU workers.',
+    availabilityNote: 'Static reference hardware profiles. Live serverless pricing and capacity require backend integration.',
+    capabilities: ['Compare VRAM, architecture and memory bandwidth', 'Start endpoint configuration with a selected GPU profile'],
+  },
+  {
+    id: 'serverless-jobs',
+    label: 'Jobs',
+    path: 'gpus/serverless/jobs',
+    icon: Activity,
+    group: 'Compute & AI',
+    parentId: 'gpu-marketplace',
+    parentLabel: 'Serverless GPU',
+    breadcrumbParents: ['GPU Marketplace', 'Serverless GPU'],
+    hideInNav: true,
+    availability: 'unavailable',
+    description: 'Execution queue, worker cold-start timing, and recent serverless jobs.',
+    availabilityNote: 'Job execution telemetry is not connected yet.',
+    capabilities: ['Track queued, running and completed serverless jobs once backend telemetry is enabled'],
+  },
+  {
+    id: 'serverless-usage',
+    label: 'Usage & Billing',
+    path: 'gpus/serverless/usage',
+    icon: Wallet,
+    group: 'Compute & AI',
+    parentId: 'gpu-marketplace',
+    parentLabel: 'Serverless GPU',
+    breadcrumbParents: ['GPU Marketplace', 'Serverless GPU'],
+    hideInNav: true,
+    availability: 'unavailable',
+    description: 'Serverless GPU compute time, completed job counts, and rate status.',
+    availabilityNote: 'Per-second serverless billing and metering are not configured yet.',
+    capabilities: ['Monitor serverless compute usage and workspace wallet charges once connected'],
   },
   {
     id: 'playground',
@@ -216,9 +325,9 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     // hidden from the Orders & Billing sidebar while keeping /dashboard/app/usage routable.
     hideInNav: true,
     availability: 'live',
-    description: 'Requests, tokens, latency and reliability of your inference traffic.',
-    availabilityNote: 'Computed from your recorded inference requests. Pricing is not configured yet.',
-    capabilities: ['Requests and tokens over time', 'Per-model breakdown', 'Latency and success rate', 'Request log'],
+    description: 'Burn rate, wallet runway, and GPUs by type for this account.',
+    availabilityNote: 'Built from your recorded GPU deployments and wallet ledger. Instance lists live on Deployments.',
+    capabilities: ['Current burn and wallet hours left', 'GPUs by type'],
   },
   {
     id: 'notifications',
@@ -240,8 +349,8 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     icon: Wallet,
     group: 'Orders & Billing',
     availability: 'live',
-    description: 'Wallet balance and transaction history.',
-    availabilityNote: 'Real balance and transactions. Adding funds is not available yet.',
+    description: 'Wallet balance, top-ups and transaction history.',
+    availabilityNote: 'Real balance and transactions.',
     capabilities: ['Wallet balance', 'Transaction ledger'],
   },
   {
@@ -250,6 +359,8 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     path: 'checkout',
     icon: CreditCard,
     group: 'Orders & Billing',
+    // GPU duration, coupon, and wallet payment are integrated directly into the GPU deployment flow.
+    hideInNav: true,
     availability: 'live',
     description: 'Simulated payment processing with demo coupon discounts.',
     availabilityNote: 'Simulated payment processing with demo coupon discounts and sovereign GPU capacity reservation.',
@@ -266,6 +377,8 @@ export const CONSOLE_SECTIONS: ConsoleSection[] = [
     path: 'rewards',
     icon: Gift,
     group: 'Orders & Billing',
+    // Standalone page, linked from Help and the legacy /dashboard/rewards route; hidden from the sidebar.
+    hideInNav: true,
     availability: 'live',
     description: 'Referral discounts, coupon codes and creator trial codes.',
     availabilityNote: 'Referral tracking, promotional discount coupons, and 1-hour creator trials.',
@@ -347,8 +460,12 @@ export function sectionForPath(pathname: string): ConsoleSection | null {
   const normalised = pathname.replace(/\/+$/, '')
   if (normalised === CONSOLE_BASE) return getSection('overview')
   if (!normalised.startsWith(`${CONSOLE_BASE}/`)) return null
-  const first = normalised.slice(CONSOLE_BASE.length + 1).split('/')[0]
-  return CONSOLE_SECTIONS.find((s) => s.path === first) ?? null
+  const rest = normalised.slice(CONSOLE_BASE.length + 1)
+  return (
+    CONSOLE_SECTIONS.find((s) => s.path === rest) ??
+    CONSOLE_SECTIONS.find((s) => s.path === rest.split('/')[0]) ??
+    null
+  )
 }
 
 /**

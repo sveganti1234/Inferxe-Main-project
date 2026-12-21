@@ -385,6 +385,29 @@ class ProviderHttpClient:
             require_auth=require_auth,
         )
 
+    async def patch(
+        self,
+        path: str,
+        *,
+        params: Optional[Mapping[str, Any]] = None,
+        json_body: Optional[Any] = None,
+        headers: Optional[Mapping[str, str]] = None,
+        idempotency_key: Optional[str] = None,
+        idempotency_header: str = "Idempotency-Key",
+        require_auth: bool = True,
+    ) -> Any:
+        return await self.request_json(
+            "PATCH",
+            path,
+            params=params,
+            json_body=json_body,
+            headers=headers,
+            idempotency_key=idempotency_key,
+            idempotency_header=idempotency_header,
+            allow_retry=False,
+            require_auth=require_auth,
+        )
+
     async def delete(
         self,
         path: str,
