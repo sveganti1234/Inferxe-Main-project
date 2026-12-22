@@ -18,6 +18,7 @@ export function Navbar() {
   const [scrolled, setScrolled] = useState(false)
   const [open, setOpen] = useState<string | null>(null)
   const [mobile, setMobile] = useState(false)
+  const [mobileOpen, setMobileOpen] = useState<string | null>(null)
   const [session, setSession] = useState(() => getSession())
   const { pathname } = useLocation()
   const closeTimer = useRef<number>(0)
@@ -42,6 +43,7 @@ export function Navbar() {
   useEffect(() => {
     setOpen(null)
     setMobile(false)
+    setMobileOpen(null)
   }, [pathname])
 
   useEffect(() => {
@@ -54,7 +56,7 @@ export function Navbar() {
   }, [mobile])
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && (setOpen(null), setMobile(false))
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && (setOpen(null), setMobile(false), setMobileOpen(null))
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
@@ -76,59 +78,68 @@ export function Navbar() {
         </Link>
 
         <nav className="nav__links" aria-label="Primary">
-          {NAV.map((item) =>
-            item.items ? (
-              <div
-                key={item.label}
-                className="nav__group"
-                onMouseEnter={() => hoverOpen(item.label)}
-                onMouseLeave={hoverClose}
-                onFocus={() => hoverOpen(item.label)}
-                onBlur={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node)) hoverClose()
-                }}
-              >
-                <button
-                  className={`nav__link ${open === item.label ? 'is-open' : ''}`}
-                  aria-expanded={open === item.label}
-                  aria-haspopup="true"
-                  onClick={() => setOpen(open === item.label ? null : item.label)}
+          {NAV.map((item) => {
+            if (item.items) {
+              const isGroupActive = item.items.some((l) => pathname === l.to)
+              return (
+                <div
+                  key={item.label}
+                  className="nav__group"
+                  onMouseEnter={() => hoverOpen(item.label)}
+                  onMouseLeave={hoverClose}
+                  onFocus={() => hoverOpen(item.label)}
+                  onBlur={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) hoverClose()
+                  }}
                 >
-                  {item.label}
-                  <ChevronDown aria-hidden />
-                </button>
-                <AnimatePresence>
-                  {open === item.label && (
-                    <motion.div
-                      className="nav__panel glass glass--deep"
-                      initial={{ opacity: 0, y: 10, scale: 0.97 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: 6, scale: 0.98 }}
-                      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                    >
-                      {item.items.map((l, i) => (
-                        <motion.div key={l.to} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.03 * i + 0.05 }}>
-                          <Link to={l.to} className="nav__leaf">
-                            <span className="icon-tile icon-tile--sm">
-                              <l.icon />
-                            </span>
-                            <span>
-                              <strong>{l.title}</strong>
-                              <small>{l.desc}</small>
-                            </span>
-                          </Link>
-                        </motion.div>
-                      ))}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            ) : (
+                  <button
+                    type="button"
+                    className={`nav__link ${open === item.label ? 'is-open' : ''} ${isGroupActive ? 'is-active' : ''}`}
+                    aria-expanded={open === item.label}
+                    aria-haspopup="true"
+                    onClick={() => setOpen(open === item.label ? null : item.label)}
+                  >
+                    {item.label}
+                    <ChevronDown aria-hidden />
+                  </button>
+                  <AnimatePresence>
+                    {open === item.label && (
+                      <motion.div
+                        className="nav__panel glass glass--deep"
+                        initial={{ opacity: 0, y: 10, scale: 0.97 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 6, scale: 0.98 }}
+                        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                      >
+                        {item.items.map((l, i) => (
+                          <motion.div key={l.to} initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.03 * i + 0.05 }}>
+                            <Link
+                              to={l.to}
+                              className={`nav__leaf ${pathname === l.to ? 'is-active' : ''}`}
+                              onClick={() => setOpen(null)}
+                            >
+                              <span className="icon-tile icon-tile--sm">
+                                <l.icon />
+                              </span>
+                              <span>
+                                <strong>{l.title}</strong>
+                                <small>{l.desc}</small>
+                              </span>
+                            </Link>
+                          </motion.div>
+                        ))}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              )
+            }
+            return (
               <NavLink key={item.label} to={item.to} className={({ isActive }) => `nav__link ${isActive ? 'is-active' : ''}`}>
                 {item.label}
               </NavLink>
-            ),
-          )}
+            )
+          })}
         </nav>
 
         <div className="nav__actions">
@@ -197,24 +208,57 @@ export function Navbar() {
         {mobile && (
           <motion.div className="mnav glass glass--deep" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
             <div className="mnav__scroll">
-              {NAV.map((item, gi) => (
-                <motion.div key={item.label} className="mnav__group" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 * gi + 0.05 }}>
-                  {item.items ? (
-                    <>
-                      <span className="mnav__label">{item.label}</span>
-                      {item.items.map((l) => (
-                        <Link key={l.to} to={l.to} className="mnav__link" onClick={() => setMobile(false)}>
-                          <l.icon aria-hidden /> {l.title}
-                        </Link>
-                      ))}
-                    </>
-                  ) : (
-                    <Link to={item.to} className="mnav__link mnav__link--top" onClick={() => setMobile(false)}>
-                      {item.label}
-                    </Link>
-                  )}
-                </motion.div>
-              ))}
+              {NAV.map((item, gi) => {
+                const isGroupOpen = mobileOpen === item.label
+                const isGroupActive = Boolean(item.items?.some((l) => pathname === l.to))
+                return (
+                  <motion.div key={item.label} className="mnav__group" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 * gi + 0.05 }}>
+                    {item.items ? (
+                      <>
+                        <button
+                          type="button"
+                          className={`mnav__link mnav__link--top mnav__toggle ${isGroupOpen ? 'is-open' : ''} ${isGroupActive ? 'is-active' : ''}`}
+                          aria-expanded={isGroupOpen}
+                          aria-haspopup="true"
+                          onClick={() => setMobileOpen(isGroupOpen ? null : item.label)}
+                        >
+                          <span>{item.label}</span>
+                          <ChevronDown aria-hidden />
+                        </button>
+                        <AnimatePresence initial={false}>
+                          {isGroupOpen && (
+                            <motion.div
+                              className="mnav__panel"
+                              initial={{ opacity: 0, y: -6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={{ opacity: 0, y: -4 }}
+                              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                            >
+                              {item.items.map((l) => (
+                                <Link
+                                  key={l.to}
+                                  to={l.to}
+                                  className={`mnav__link ${pathname === l.to ? 'is-active' : ''}`}
+                                  onClick={() => {
+                                    setMobileOpen(null)
+                                    setMobile(false)
+                                  }}
+                                >
+                                  <l.icon aria-hidden /> {l.title}
+                                </Link>
+                              ))}
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </>
+                    ) : (
+                      <Link to={item.to} className="mnav__link mnav__link--top" onClick={() => setMobile(false)}>
+                        {item.label}
+                      </Link>
+                    )}
+                  </motion.div>
+                )
+              })}
               {session ? (
                 <>
                   <div className="mnav__profile">

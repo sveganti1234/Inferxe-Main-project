@@ -2,6 +2,7 @@ import {
   Layers,
   Workflow,
   Cpu,
+  Sparkles,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -43,7 +44,13 @@ export const NAV: NavItem[] = [
     ],
   },
   { label: 'Solutions', to: '/solutions' },
-  { label: 'Pricing', to: '/pricing' },
+  {
+    label: 'Pricing',
+    items: [
+      { to: '/pricing', title: 'GPU Pricing', desc: 'Compare live GPU rates and configurations', icon: Cpu },
+      { to: '/llm-pricing', title: 'LLM Pricing', desc: 'Token-based pricing for hosted LLMs', icon: Sparkles },
+    ],
+  },
   { label: 'Docs', to: '/docs' },
   { label: 'Security', to: '/security' },
   { label: 'Company', to: '/company' },
@@ -86,6 +93,7 @@ export const PAGE_INDEX = [
   { to: '/gpus', title: 'GPU catalogue', kw: 'nvidia l4 l40s h100 h200 b200 gb200 vram calculator' },
   { to: '/solutions', title: 'Solutions', kw: 'developers enterprises researchers use cases' },
   { to: '/pricing', title: 'Pricing', kw: 'cost estimator rates fee inr gpu hour' },
+  { to: '/llm-pricing', title: 'LLM Pricing', kw: 'llm pricing tokens inference models rate api' },
   { to: '/docs', title: 'Docs', kw: 'documentation docs quick start guide api reference inference api keys ssh faq' },
   { to: '/security', title: 'Security & trust', kw: 'security privacy risk reliability monitoring' },
   { to: '/company', title: 'Company', kw: 'company overview automatrix gpu compute decision layer' },

@@ -260,8 +260,12 @@
   border-radius: 14px;
   transition: background 0.2s;
 }
-.nav__leaf:hover {
+.nav__leaf:hover,
+.nav__leaf.is-active {
   background: rgba(110, 224, 161, 0.1);
+}
+.nav__leaf.is-active strong {
+  color: var(--brand-hi2);
 }
 .nav__leaf strong {
   display: block;
@@ -443,6 +447,31 @@ kbd {
 .mnav__link--top {
   font-family: var(--font-display);
   font-size: 1.3rem;
+}
+.mnav__toggle {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.mnav__toggle svg {
+  color: var(--ink-3);
+  transition: transform 0.25s var(--ease), color 0.2s;
+}
+.mnav__toggle.is-open svg {
+  transform: rotate(180deg);
+  color: var(--brand);
+}
+.mnav__toggle.is-active,
+.mnav__link.is-active {
+  color: var(--brand-hi2);
+}
+.mnav__panel {
+  display: grid;
+  gap: 2px;
+  padding: 4px 0 6px 10px;
 }
 
 /* ── Command palette ───────────────────────────────────── */
