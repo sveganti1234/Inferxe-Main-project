@@ -11,9 +11,16 @@
  */
 import { readCustomerJsonBody } from '../auth/customerAuth.js'
 import { insertCustomerNotificationSafe } from './supabaseApi.js'
+import { safeSelect } from './adminConsoleApi.js'
+import { toAccountStatus } from '../lib/accountStatus.js'
 
 const CUSTOMER_PROFILE_SELECT =
-  'user_id, full_name, email, username, role, status, phone_number, last_active_at, last_login_at, login_count, organization_id, created_at, updated_at'
+  'user_id, full_name, email, username, role, status, auth_provider, phone_number, last_active_at, last_login_at, login_count, organization_id, created_at, updated_at'
+// Usage reads are capped per customer; reaching a cap adds a warning (safeSelect) so totals are never shown as complete.
+const USAGE_ROW_LIMIT = 2000
+const USAGE_BASE_SELECT = 'id, deployment_id, order_id, gpu_model, duration_seconds, amount, currency, recorded_at, metadata'
+const INFERENCE_BASE_SELECT = 'id, model_name, provider_name, input_tokens, output_tokens, latency_ms, status, cost, created_at'
+const ACTIVE_DEPLOY_STATUSES = new Set(['running', 'provisioning'])
 const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000
 const ACCOUNT_AUDIT_ACTIONS = ['admin.wallet.credited', 'admin.plan.updated', 'admin.customer.updated', 'admin.customer.invited']
 const MAX_TIER_LENGTH = 64
@@ -42,7 +49,6 @@ const str = (value) => (typeof value === 'string' && value ? value : null)
 
 function mapCustomerProfile(profile, organizationName, now) {
   const lastActiveAt = str(profile.last_active_at)
-  const allowedAccountStatuses = ['active', 'inactive', 'pending', 'suspended']
   return {
     customer_id: profile.user_id,
     cognito_sub: profile.user_id,
@@ -51,11 +57,12 @@ function mapCustomerProfile(profile, organizationName, now) {
     phone_number: str(profile.phone_number),
     organization: organizationName || null,
     role: typeof profile.role === 'string' ? profile.role : 'customer',
+    auth_provider: str(profile.auth_provider),
     registration_date: typeof profile.created_at === 'string' ? profile.created_at : '',
     last_login_at: str(profile.last_login_at),
     last_active_at: lastActiveAt,
     last_heartbeat_at: null,
-    account_status: allowedAccountStatuses.includes(profile.status) ? profile.status : 'unknown',
+    account_status: toAccountStatus(profile.status),
     activity_status: getActivityStatus(lastActiveAt, now),
     login_count: Number.isInteger(profile.login_count) ? profile.login_count : null,
     created_at: typeof profile.created_at === 'string' ? profile.created_at : '',
@@ -84,6 +91,126 @@ export function netMonthSpend(debits, linkedCredits, currency) {
     .reduce((sum, t) => sum + Math.max(0, Math.abs(finite(t.amount) ?? 0) - (refunded.get(t.id) || 0)), 0)
 }
 
+const round = (value, digits) => Math.round(value * 10 ** digits) / 10 ** digits
+
+/**
+ * One customer's GPU and LLM usage from their own records, with the same rules as the Admin Console
+ * (adminConsoleApi.js): runtime ends at the stop time, now while active, else the last update; GPU charges are
+ * non-cancelled orders plus metered GPU usage not already billed through one of those orders; LLM figures skip
+ * requests that never reached a provider (not_started). Totals are INR only: other currencies add a warning.
+ */
+export function summarizeCustomerUsage({ deployments = [], orders = [], usageRecords = [], requests = [], now, warnings = [] }) {
+  const nonInr = new Set()
+  const inr = (amount, currency) => {
+    const code = (str(currency)?.trim() || 'INR').toUpperCase()
+    if (code === 'INR') return amount ?? 0
+    nonInr.add(code)
+    return 0
+  }
+
+  const runtimeHours = (d) => {
+    const status = (str(d.status) || '').toLowerCase()
+    const start = Date.parse(d.started_at || d.created_at || '')
+    const stop = Date.parse(d.stopped_at || '')
+    const end = Number.isFinite(stop) ? stop : ACTIVE_DEPLOY_STATUSES.has(status) ? now : Date.parse(d.updated_at || '') || start
+    return Number.isFinite(start) && end > start ? round((end - start) / 3_600_000, 2) : Number.isFinite(start) ? 0 : null
+  }
+  const hoursById = Object.fromEntries(deployments.map((d) => [d.id, runtimeHours(d)]))
+
+  const gpuOrders = orders.filter((o) => (str(o.status) || '').toLowerCase() !== 'cancelled')
+  const orderIds = new Set(gpuOrders.map((o) => o.id).filter(Boolean))
+  const usageCost = (u) => finite(u.billable_amount) ?? finite(u.amount)
+  const metered = usageRecords.filter((u) => {
+    const kind = String(u.usage_kind || u.metadata?.kind || '').toLowerCase()
+    const isGpu = kind === 'gpu' || kind === 'gpu_runtime' || Boolean(u.gpu_model) || Boolean(u.deployment_id)
+    return isGpu && !(u.order_id && orderIds.has(u.order_id))
+  })
+  const charges = [
+    ...gpuOrders.map((o) => ({
+      id: o.id,
+      kind: 'order',
+      label: str(o.item_name) || 'GPU rental',
+      reference: str(o.order_number),
+      deployment_id: str(o.deployment_id),
+      duration_minutes: finite(o.duration_minutes),
+      amount: finite(o.total_cost),
+      currency: (str(o.currency)?.trim() || 'INR').toUpperCase(),
+      status: (str(o.status) || 'pending').toLowerCase(),
+      created_at: str(o.order_date) || str(o.created_at),
+    })),
+    ...metered.map((u) => {
+      const secs = finite(u.billable_seconds) ?? finite(u.duration_seconds)
+      return {
+        id: u.id,
+        kind: 'metered_usage',
+        label: `${str(u.gpu_model) || 'GPU'} runtime`,
+        reference: null,
+        deployment_id: str(u.deployment_id),
+        duration_minutes: secs === null ? null : round(secs / 60, 1),
+        amount: usageCost(u),
+        currency: (str(u.currency)?.trim() || 'INR').toUpperCase(),
+        status: (str(u.billing_status) || str(u.metadata?.billing_status) || 'recorded').toLowerCase(),
+        created_at: str(u.recorded_at),
+      }
+    }),
+  ].sort((a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0))
+  const knownHours = Object.values(hoursById).filter((h) => h !== null)
+
+  const effective = requests
+    .map((r) => ({ ...r, status: (str(r.status) || 'unknown').toLowerCase() }))
+    .filter((r) => r.status !== 'not_started')
+    .sort((a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0))
+  const tokens = (v) => Math.max(0, Number(v) || 0)
+  const byModel = new Map()
+  for (const r of effective) {
+    const model = str(r.model_name) || str(r.requested_model) || 'unknown'
+    const m = byModel.get(model) || { model, provider: str(r.provider_name), requests: 0, failed: 0, input_tokens: 0, output_tokens: 0, cost: 0, last_used_at: null }
+    m.requests += 1
+    if (['failed', 'error', 'interrupted'].includes(r.status)) m.failed += 1
+    m.input_tokens += tokens(r.input_tokens)
+    m.output_tokens += tokens(r.output_tokens)
+    m.cost += inr(finite(r.cost), r.currency)
+    m.last_used_at ??= str(r.created_at)
+    byModel.set(model, m)
+  }
+  const models = [...byModel.values()].map((m) => ({ ...m, cost: round(m.cost, 4) })).sort((a, b) => b.requests - a.requests)
+  const sum = (key) => models.reduce((s, m) => s + m[key], 0)
+
+  if (nonInr.size > 0) warnings.push(`Amounts in ${[...nonInr].join(', ')} are excluded from ₹ totals (no exchange rate is applied).`)
+
+  return {
+    hoursById,
+    gpu: {
+      total_deployments: deployments.length,
+      active_deployments: deployments.filter((d) => ACTIVE_DEPLOY_STATUSES.has((str(d.status) || '').toLowerCase())).length,
+      total_gpu_hours: knownHours.length ? round(knownHours.reduce((s, h) => s + h, 0), 2) : null,
+      total_charges_inr: charges.length ? round(charges.reduce((s, c) => s + inr(c.amount, c.currency), 0), 2) : null,
+      charges: charges.slice(0, 50),
+    },
+    llm: {
+      total_requests: effective.length,
+      successful_requests: effective.filter((r) => r.status === 'success').length,
+      failed_requests: sum('failed'),
+      input_tokens: sum('input_tokens'),
+      output_tokens: sum('output_tokens'),
+      total_cost_inr: effective.length ? round(sum('cost'), 4) : null,
+      models,
+      recent_requests: effective.slice(0, 25).map((r) => ({
+        id: r.id,
+        model: str(r.model_name) || str(r.requested_model) || 'unknown',
+        provider: str(r.provider_name),
+        status: r.status,
+        input_tokens: tokens(r.input_tokens),
+        output_tokens: tokens(r.output_tokens),
+        latency_ms: finite(r.latency_ms),
+        cost: finite(r.cost),
+        currency: (str(r.currency)?.trim() || 'INR').toUpperCase(),
+        created_at: str(r.created_at),
+      })),
+    },
+  }
+}
+
 async function getCustomerProfile(supabase, customerId) {
   const result = await supabase.from('profiles').select(CUSTOMER_PROFILE_SELECT).eq('user_id', customerId).eq('role', 'customer').maybeSingle()
   if (result.error) throw result.error
@@ -96,7 +223,8 @@ async function getCustomerAccount(supabase, customerId, now) {
   if (!profile) return null
   const monthStart = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString()
 
-  const [organization, wallet, transactions, monthDebits, monthRefunds, deployments, policy, budget, plan, history, paymentOrders] = await Promise.all([
+  const warnings = []
+  const [organization, wallet, transactions, monthDebits, monthRefunds, deployments, policy, budget, plan, history, paymentOrders, orders, usageRecords, requests] = await Promise.all([
     profile.organization_id
       ? supabase.from('organizations').select('id, name').eq('id', profile.organization_id).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -125,10 +253,12 @@ async function getCustomerAccount(supabase, customerId, now) {
       .gte('created_at', monthStart),
     supabase
       .from('deployments')
-      .select('id, name, model_name, gpu_model, region, status, hourly_rate, currency, created_at')
+      .select('id, name, model_name, gpu_model, region, status, hourly_rate, currency, started_at, stopped_at, created_at, updated_at')
       .eq('user_id', customerId)
       .order('created_at', { ascending: false }),
-    supabase.from('user_access_policies').select('monthly_spend_limit').eq('user_id', customerId).maybeSingle(),
+    supabase
+      .from('user_access_policies')
+      .select('monthly_spend_limit, model_access, selected_models, provider_access, selected_providers, api_access, analytics_access, rate_limit').eq('user_id', customerId).maybeSingle(),
     supabase.from('workspace_settings').select('monthly_budget, budget_configured').eq('user_id', customerId).maybeSingle(),
     supabase.from('customer_plans').select('tier, trial_started_at, trial_ends_at, updated_at').eq('user_id', customerId).maybeSingle(),
     supabase
@@ -146,6 +276,28 @@ async function getCustomerAccount(supabase, customerId, now) {
         .order('created_at', { ascending: false })
         .limit(50),
     ).catch(() => ({ data: [], error: null })),
+    safeSelect(
+      () => supabase.from('orders').select('id, order_number, deployment_id, item_name, duration_minutes, total_cost, currency, status, order_date, created_at').eq('user_id', customerId).order('order_date', { ascending: false }).limit(USAGE_ROW_LIMIT),
+      { warnings, label: 'GPU rental orders', limit: USAGE_ROW_LIMIT },
+    ),
+    safeSelect(
+      () => supabase.from('usage_records').select(`${USAGE_BASE_SELECT}, usage_kind, billable_seconds, billable_amount, billing_status`).eq('user_id', customerId).order('recorded_at', { ascending: false }).limit(USAGE_ROW_LIMIT),
+      {
+        warnings,
+        label: 'Metered GPU usage',
+        limit: USAGE_ROW_LIMIT,
+        fallbackQueryFn: () => supabase.from('usage_records').select(USAGE_BASE_SELECT).eq('user_id', customerId).order('recorded_at', { ascending: false }).limit(USAGE_ROW_LIMIT),
+      },
+    ),
+    safeSelect(
+      () => supabase.from('inference_requests').select(`${INFERENCE_BASE_SELECT}, requested_model, currency`).eq('user_id', customerId).order('created_at', { ascending: false }).limit(USAGE_ROW_LIMIT),
+      {
+        warnings,
+        label: 'LLM requests',
+        limit: USAGE_ROW_LIMIT,
+        fallbackQueryFn: () => supabase.from('inference_requests').select(INFERENCE_BASE_SELECT).eq('user_id', customerId).order('created_at', { ascending: false }).limit(USAGE_ROW_LIMIT),
+      },
+    ),
   ])
   for (const r of [organization, wallet, transactions, monthDebits, monthRefunds, deployments, policy, budget, plan, history]) {
     if (r.error) throw r.error
@@ -156,6 +308,9 @@ async function getCustomerAccount(supabase, customerId, now) {
   const spendCurrency = walletCurrency || 'INR'
   const monthSpend = netMonthSpend(monthDebits.data, monthRefunds.data, spendCurrency)
   const trialEnds = plan.data?.trial_ends_at ? Date.parse(plan.data.trial_ends_at) : NaN
+  const usage = summarizeCustomerUsage({ deployments: deployments.data || [], orders, usageRecords, requests, now, warnings })
+  const p = policy.data
+  const listOf = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [])
 
   return {
     profile: mapCustomerProfile(profile, organization.data?.name || null, now),
@@ -207,8 +362,26 @@ async function getCustomerAccount(supabase, customerId, now) {
       status: str(d.status),
       hourly_rate: finite(d.hourly_rate),
       currency: str(d.currency)?.trim() || null,
+      started_at: str(d.started_at),
+      stopped_at: str(d.stopped_at),
+      runtime_hours: usage.hoursById[d.id] ?? null,
       created_at: str(d.created_at),
     })),
+    gpu_usage: usage.gpu,
+    llm_usage: usage.llm,
+    // null: no access policy row, so the platform defaults apply (none is invented here).
+    access_policy: p
+      ? {
+          model_access: str(p.model_access),
+          selected_models: listOf(p.selected_models),
+          provider_access: str(p.provider_access),
+          selected_providers: listOf(p.selected_providers),
+          api_access: typeof p.api_access === 'boolean' ? p.api_access : null,
+          analytics_access: typeof p.analytics_access === 'boolean' ? p.analytics_access : null,
+          rate_limit: str(p.rate_limit),
+        }
+      : null,
+    warnings,
     plan: plan.data
       ? {
           tier: str(plan.data.tier),

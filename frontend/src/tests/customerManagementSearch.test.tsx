@@ -11,7 +11,6 @@ vi.mock('../lib/customerService', () => ({
   fetchCustomers: vi.fn(),
   fetchCustomerSummary: vi.fn(async () => ({})),
   fetchCustomerDetails: vi.fn(),
-  createDatabaseBackup: vi.fn(),
   exportCustomersCsv: vi.fn(),
   syncCognitoCustomers: vi.fn(),
 }))

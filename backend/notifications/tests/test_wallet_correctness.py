@@ -26,6 +26,7 @@ class FakeWalletDB:
         self.statements = []
         self.fail_outbox_insert_with_duplicate = False
         self.audit_logs = []
+        self.profile_roles = None  # None: every user_id is a customer; dict: user_id -> role (missing = no profile)
 
 
 class FakeCursor:
@@ -61,7 +62,10 @@ class FakeCursor:
         elif s.startswith("INSERT INTO wallet_transactions"):
             self.db.transactions.append(params)
         elif s.startswith("SELECT role FROM profiles"):
-            self._row = {"role": "customer"}
+            if self.db.profile_roles is None:
+                self._row = {"role": "customer"}
+            elif params[0] in self.db.profile_roles:
+                self._row = {"role": self.db.profile_roles[params[0]]}
         elif s.startswith("INSERT INTO audit_logs"):
             json.loads(params[1])  # psycopg2 sends the details string as-is; it must already be valid JSON
             self.db.audit_logs.append(params)
@@ -147,6 +151,24 @@ def test_admin_credit_audit_log_serialises_decimal_balances(wallet):
     assert res["status"] == "success" and wallet.balance == Decimal("15.25")
     details = json.loads(wallet.audit_logs[0][1])
     assert details["balance_before"] == 10.25 and details["balance_after"] == 15.25 and details["reason"] == "goodwill"
+
+
+@pytest.mark.parametrize("target", [
+    "cst_3f2a9c1e-7b4d-4e", # display ID from the customer list (cst_ + first 16 chars): not a profile user_id
+    "nobody",               # no profile at all
+    "admin-sub",            # a profile, but not a customer
+])
+def test_admin_credit_refuses_a_target_that_is_not_an_existing_customer(wallet, target):
+    wallet.balance = Decimal("10.00")
+    wallet.profile_roles = {"3f2a9c1e-7b4d-4e8a-9c1e-2b4d6f8a0c1e": "customer", "admin-sub": "admin"}
+    with pytest.raises(ValueError, match="Customer profile was not found"):
+        NotificationService.process_wallet_recharge(
+            target, 5, idempotency_key=f"adm-{target}", admin_credit={"administrator_email": "a@example.test", "reason": "goodwill"})
+    assert wallet.balance == Decimal("10.00") and wallet.transactions == [] and wallet.audit_logs == []
+
+    ok = NotificationService.process_wallet_recharge(
+        "3f2a9c1e-7b4d-4e8a-9c1e-2b4d6f8a0c1e", 5, idempotency_key="adm-full", admin_credit={"administrator_email": "a@example.test", "reason": "goodwill"})
+    assert ok["status"] == "success" and wallet.balance == Decimal("15.00")
 
 
 def test_debit_insufficient_balance_uses_exact_comparison(wallet):

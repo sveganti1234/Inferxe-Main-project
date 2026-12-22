@@ -11,6 +11,7 @@ import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminConsoleApi } from './adminConsoleApi.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
+import { toAccountStatus } from '../lib/accountStatus.js'
 import { handleAdminProvidersApi } from './adminProvidersApi.js'
 import { handleAdminCapacityOverridesApi } from './adminCapacityOverridesApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
@@ -729,14 +730,20 @@ async function verifyAdminRequest(req, requiredPermission, options = {}) {
   return verification.admin
 }
 
-async function getAdminUsers(supabase) {
+function isExcludedAdminProfile(user) {
+  const role = String(user?.role || '').toLowerCase()
+  return role === 'admin' || role === 'superadmin' || role === 'super_admin' || user?.user_id === 'usr_admin'
+}
+
+export async function getAdminUsers(supabase) {
   const profilesResult = await supabase
     .from('profiles')
     .select('user_id, full_name, email, username, avatar_path, role, status, auth_provider, last_active_at, organization_id, created_at')
     .order('created_at', { ascending: false })
   if (profilesResult.error) throw profilesResult.error
 
-  const users = profilesResult.data || []
+  // Exclude internal admin/superadmin mirror profiles so Users Directory matches Customer Management.
+  const users = (profilesResult.data || []).filter((user) => !isExcludedAdminProfile(user))
   if (!users.length) return []
 
   const policyResult = await supabase
@@ -757,6 +764,8 @@ async function getAdminUsers(supabase) {
     const total = stats?.total ?? 0
     return {
       ...user,
+      // Same mapping as Customer Management (lib/accountStatus.js): stored status, or 'unknown'.
+      status: toAccountStatus(user.status),
       access_policy: policies.get(`${user.user_id}:${user.organization_id || ''}`) || null,
       // Real counts from inference_requests; no rate exists without requests.
       total_requests: total,
@@ -2657,11 +2666,14 @@ async function handleAdminApi(req, res, path, deps = {}) {
 
       const target = await supabase
         .from('profiles')
-        .select('user_id, organization_id')
+        .select('user_id, organization_id, role')
         .eq('user_id', userId)
         .maybeSingle()
       if (target.error) throw target.error
       if (!target.data) return sendJson(res, 404, { ok: false, error: 'Customer profile was not found.' })
+      if (isExcludedAdminProfile(target.data)) {
+        return sendJson(res, 403, { ok: false, error: 'Administrator accounts use the separate admin authentication system.' })
+      }
 
       if (Object.keys(profilePatch).length) {
         const update = await supabase.from('profiles').update(profilePatch).eq('user_id', userId)

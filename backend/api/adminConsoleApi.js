@@ -130,7 +130,7 @@ function isMissingSchemaError(err) {
   )
 }
 
-async function safeSelect(queryFn, { warnings, label, limit, fallbackQueryFn }) {
+export async function safeSelect(queryFn, { warnings, label, limit, fallbackQueryFn }) {
   const finish = (data) => {
     const rows = Array.isArray(data) ? data : []
     if (limit && rows.length >= limit) {
