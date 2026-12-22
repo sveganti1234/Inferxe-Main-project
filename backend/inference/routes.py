@@ -132,6 +132,7 @@ from inference.schemas import (
 )
 from providers.llm_router import (
     LlmProviderUnavailableError,
+    canonical_model,
     customer_price_per_1m,
     gateway_catalog,
     price_usage,
@@ -2032,6 +2033,66 @@ def list_gpus(
 def list_providers():
     providers = list(load_catalog()["providers"].values())
     return {"success": True, "count": len(providers), "providers": providers}
+
+
+@router.get(
+    "/llm/pricing",
+    summary="Public LLM Pricing Catalog",
+    description=(
+        "Public customer-facing LLM token pricing in INR per 1 million input and output tokens. "
+        "Unpriced models return null prices rather than fabricated defaults."
+    ),
+)
+def list_llm_pricing():
+    models: List[Dict[str, Any]] = []
+    seen_ids = set()
+
+    for m in gateway_catalog():
+        model_id = m["id"]
+        seen_ids.add(model_id)
+        pricing = customer_price_per_1m(model_id)
+        is_priced = bool(price_usage(model_id, 0, 0).get("priced"))
+        models.append({
+            "id": model_id,
+            "model": canonical_model(model_id),
+            "provider": m["provider"],
+            "enabled": bool(m["enabled"]),
+            "free": bool(m["free"]),
+            "priced": is_priced,
+            "tags": list(m.get("tags") or []),
+            "input_inr_per_1m": pricing["input_inr_per_1m"] if is_priced else None,
+            "output_inr_per_1m": pricing["output_inr_per_1m"] if is_priced else None,
+        })
+
+    # Include configured NVIDIA models; mark them unpriced if no explicit rate is configured.
+    _, nvidia_allowed = inference_configured_models()
+    nvidia_provider = "ollama" if inference_ollama_enabled() else ("demo" if demo_inference_enabled() else "nvidia")
+    if nvidia_provider == "nvidia":
+        nvidia_enabled = nvidia_key_configured()
+        for model_id in sorted(nvidia_allowed):
+            if model_id in seen_ids:
+                continue
+            is_priced = bool(price_usage(model_id, 0, 0).get("priced"))
+            pricing = customer_price_per_1m(model_id) if is_priced else None
+            models.append({
+                "id": model_id,
+                "model": model_id,
+                "provider": "nvidia",
+                "enabled": bool(nvidia_enabled),
+                "free": False,
+                "priced": is_priced,
+                "tags": [],
+                "input_inr_per_1m": pricing["input_inr_per_1m"] if pricing else None,
+                "output_inr_per_1m": pricing["output_inr_per_1m"] if pricing else None,
+            })
+
+    return {
+        "success": True,
+        "currency": "INR",
+        "unit": "per_1m_tokens",
+        "count": len(models),
+        "models": models,
+    }
 
 
 @router.post(

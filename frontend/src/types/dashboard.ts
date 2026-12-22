@@ -1,7 +1,8 @@
 export type UserRole = 'admin' | 'customer' | 'provider' | 'developer' | 'viewer'
 
 export type AccountStatus = 'active' | 'inactive'
-export type UserRecordStatus = AccountStatus | 'pending' | 'suspended'
+/** profiles.status as shown on both admin pages (see lib/accountStatus.ts). */
+export type UserRecordStatus = import('../lib/accountStatus').AccountStatusValue
 
 export type ModelAccessType = 'all' | 'selected'
 

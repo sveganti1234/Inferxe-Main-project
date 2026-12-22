@@ -78,7 +78,8 @@ function isLlmContextPath(pathname: string): boolean {
     pathname.startsWith('/dashboard/app/api-keys') ||
     pathname.startsWith('/dashboard/app/usage') ||
     pathname.startsWith('/docs/inference-api') ||
-    pathname.startsWith('/docs/api-keys')
+    pathname.startsWith('/docs/api-keys') ||
+    pathname.startsWith('/docs/llm-')
   )
 }
 

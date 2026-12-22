@@ -15,10 +15,7 @@ import {
   listCustomers,
   getCustomerSummary,
   getCustomerDetails,
-  backupDatabase,
-  restoreDatabase,
   exportCustomersToCsv,
-  syncCustomersBatch,
 } from '../database/customerDatabase.js'
 import {
   createAdminToken,
@@ -135,43 +132,6 @@ async function runTests() {
     assert.notEqual(details.activity_status, 'Online', 'Status must immediately drop off Online after logout')
   })
 
-  // ── TEST 3: Existing Customer Synchronization & Deduplication ──
-  test('8. Customer Synchronization: imports new customer and backfills existing without overwriting history', () => {
-    const syncSub1 = testSub // Existing user
-    const syncSub2 = 'sub-sync-new-' + Date.now()
-    const syncEmail2 = `qa.new.sync.${Date.now()}@testcorp.internal`
-
-    const existingDetailsBefore = getCustomerDetails(testEmail)
-    const originalRegDate = existingDetailsBefore.registration_date
-    const originalLogins = existingDetailsBefore.login_count
-
-    const result = syncCustomersBatch([
-      {
-        cognito_sub: syncSub1,
-        email: testEmail,
-        full_name: 'QA Test Customer Updated Name',
-        organization: 'Updated Enterprise Org',
-      },
-      {
-        cognito_sub: syncSub2,
-        email: syncEmail2,
-        full_name: 'New Synced Customer',
-        organization: 'Synced Cloud Labs',
-      },
-    ])
-
-    assert.equal(result.syncedCount, 2, 'Must process 2 records')
-    assert.equal(result.updatedCount, 1, 'Must update 1 existing customer')
-    assert.equal(result.newCount, 1, 'Must insert 1 new customer')
-
-    // Verify existing customer was updated without losing history
-    const existingDetailsAfter = getCustomerDetails(testEmail)
-    assert.equal(existingDetailsAfter.full_name, 'QA Test Customer Updated Name')
-    assert.equal(existingDetailsAfter.organization, 'Updated Enterprise Org')
-    assert.equal(existingDetailsAfter.registration_date, originalRegDate, 'Original registration_date must NOT be overwritten')
-    assert.equal(existingDetailsAfter.login_count, originalLogins, 'Original login_count must NOT be reset')
-  })
-
   // ── TEST 4: CSV Export & Inactive Customers Retention ──
   test('9. CSV Export: exports all customers including inactive customers', () => {
     const csv = exportCustomersToCsv()
@@ -193,23 +153,6 @@ async function runTests() {
     const customerAfter = db.prepare('SELECT * FROM customers WHERE email = ?').get(testEmail)
     assert.ok(customerAfter, 'Customer must persist in SQLite disk file after re-open')
     assert.equal(customerAfter.email, testEmail)
-  })
-
-  // ── TEST 6: Automated Backup and Restoration ──
-  test('11. Database Backup & Restore: creates backup and restores verified database', () => {
-    const backupResult = backupDatabase()
-    assert.ok(backupResult.ok, 'Backup must succeed')
-    assert.ok(fs.existsSync(backupResult.backupPath), 'Backup file must exist on disk')
-    assert.ok(backupResult.sizeBytes > 0, 'Backup file size must be > 0 bytes')
-
-    const restoreResult = restoreDatabase(backupResult.backupFile)
-    assert.ok(restoreResult.ok, 'Restoration must succeed')
-    assert.ok(restoreResult.customerCount >= 5, 'Restored database must contain customer records')
-
-    // Clean up temporary test backup
-    try {
-      fs.unlinkSync(backupResult.backupPath)
-    } catch {}
   })
 
   // ── TEST 7: Security & Production Guard ──

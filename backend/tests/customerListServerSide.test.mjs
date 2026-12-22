@@ -238,3 +238,70 @@ test('an authenticated admin gets one bounded page', { skip: ARGON2_SKIP }, asyn
     assert.equal(profileCalls[0].url.searchParams.get('limit'), String(svc.CUSTOMER_PAGE_SIZE_MAX))
   } finally { f.restore() }
 })
+
+test('admin list, details and export show the stored account status; sign-in formatting keeps its mapping', async () => {
+  const rows = ['active', 'inactive', 'pending', 'suspended', 'weird'].map((status, i) => profile(i, { status }))
+  const f = stubFetch(() => ({ rows, total: rows.length }))
+  try {
+    const list = await svc.listCustomers()
+    assert.deepEqual(list.customers.map((c) => c.account_status), ['active', 'inactive', 'pending', 'suspended', 'unknown'])
+    const csv = await svc.exportCustomersToCsv()
+    assert.match(csv, /,pending,/)
+    assert.match(csv, /,inactive,/)
+  } finally { f.restore() }
+  // The customer sign-in response still reports non-suspended accounts as active (customer app unchanged).
+  assert.equal(svc.formatCustomerRecord(profile(1, { status: 'pending' })).account_status, 'active')
+})
+
+test('details resolve the full user_id, an email, or an unambiguous cst_ display ID; an ambiguous prefix finds no one', async () => {
+  const userId = '3f2a9c1e-7b4d-4e8a-9c1e-2b4d6f8a0c1e'
+  const displayId = `cst_${userId.slice(0, 16)}`
+  const asha = profile(1, { user_id: userId, email: 'asha@example.test', status: 'pending' })
+  const twin = profile(2, { user_id: `${userId.slice(0, 16)}-ffff-ffff-ffffffffffff` })
+
+  let rows = [asha]
+  const f = stubFetch((url) => (url.pathname === '/rest/v1/audit_logs' ? { rows: [] } : { rows }))
+  try {
+    for (const id of [userId, 'asha@example.test', displayId]) {
+      const d = await svc.getCustomerDetails(id)
+      assert.equal(d.cognito_sub, userId, `resolved from ${id}`)
+      assert.equal(d.account_status, 'pending')
+    }
+    rows = [twin, asha] // exact match wins over row order
+    assert.equal((await svc.getCustomerDetails(userId)).cognito_sub, userId)
+    rows = [asha, twin] // two customers share the 16-character prefix: refuse to guess
+    assert.equal(await svc.getCustomerDetails(displayId), null)
+  } finally { f.restore() }
+})
+
+test('admin routes: local backup/restore are gone, export has a JSON snapshot, sync without Cognito config is a 503', { skip: ARGON2_SKIP }, async () => {
+  const password = 'Correct-Horse-Battery-Staple-42'
+  const tables = { admin_users: [{ id: crypto.randomUUID(), email: 'ops@example.test', password_hash: hashPassword(password, { memory: 1024, passes: 2, parallelism: 1 }),
+    role: 'admin', is_active: true, session_version: 1, created_at: '2026-01-01T00:00:00.000Z', last_login: null }], admin_sessions: [], audit_logs: [] }
+  const mw = createAdminAuthMiddleware({ supabaseClient: mockSupabase(tables), sessionSecret: SECRET })
+  const login = await call(mw, 'POST', '/api/admin/login', { body: { email: 'ops@example.test', password } })
+  const token = login.sessionToken
+  const savedPool = process.env.COGNITO_USER_POOL_ID
+  delete process.env.COGNITO_USER_POOL_ID
+  const f = stubFetch(() => ({ rows: [profile(1, { status: 'pending' })], total: 1 }))
+  try {
+    for (const path of ['/api/admin/customers/backup', '/api/admin/customers/restore']) {
+      const r = await call(mw, 'POST', path, { token, body: { backupFile: 'x.db' } })
+      assert.equal(r.json.backup, undefined, `${path} no longer creates backups`)
+      assert.equal(r.json.restored, undefined, `${path} no longer restores`)
+    }
+
+    const snap = await call(mw, 'GET', '/api/admin/customers/export?format=json&accountType=all', { token })
+    assert.equal(snap.status, 200)
+    assert.equal(snap.json.source, 'supabase.profiles')
+    assert.equal(snap.json.count, 1)
+    assert.equal(snap.json.customers[0].account_status, 'pending')
+
+    const sync = await call(mw, 'POST', '/api/admin/customers/sync', { token })
+    assert.equal(sync.status, 503)
+    assert.equal(sync.json.code, 'COGNITO_SYNC_NOT_CONFIGURED')
+  } finally {
+    f.restore()
+    if (savedPool !== undefined) process.env.COGNITO_USER_POOL_ID = savedPool
+  }
+})

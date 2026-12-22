@@ -5,7 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { handleAdminCustomerApi, netMonthSpend, parsePlanUpdate } from '../adminCustomersApi.js'
+import { handleAdminCustomerApi, netMonthSpend, parsePlanUpdate, summarizeCustomerUsage } from '../adminCustomersApi.js'
 import { createAdminAuthMiddleware, createAdminToken } from '../../auth/adminAuth.js'
 import { createSupabaseApiMiddleware } from '../supabaseApi.js'
 
@@ -102,6 +102,64 @@ test('account view: no wallet → null (never a zero balance), unknown customer 
   const missing = res()
   await handleAdminCustomerApi(req('GET', '/x'), missing, '/api/admin/customers/nobody/account', { supabase: fakeSupabase({ profiles: [] }), admin: {}, now: NOW })
   assert.equal(missing.statusCode, 404)
+})
+
+test('customer usage: GPU hours, charges without double counting, LLM totals that skip not_started and non-INR', () => {
+  const warnings = []
+  const u = summarizeCustomerUsage({
+    now: NOW,
+    deployments: [
+      { id: 'd1', status: 'running', started_at: '2026-11-18T10:00:00Z' }, // active: runs until now → 2 h
+      { id: 'd2', status: 'stopped', started_at: '2026-11-17T00:00:00Z', stopped_at: '2026-11-17T03:30:00Z' }, // 3.5 h
+      { id: 'd3', status: 'failed' }, // never started: unknown, not zero
+    ],
+    orders: [
+      { id: 'o1', item_name: 'L40S rental', total_cost: '300', currency: 'INR', status: 'completed', order_date: '2026-11-17T00:00:00Z' },
+      { id: 'o2', item_name: 'Cancelled', total_cost: '999', currency: 'INR', status: 'cancelled' },
+    ],
+    usageRecords: [
+      { id: 'u1', order_id: 'o1', gpu_model: 'L40S', amount: '300', currency: 'INR' }, // billed through o1: not counted again
+      { id: 'u2', gpu_model: 'L40S', amount: '50', billable_amount: '40', currency: 'INR', recorded_at: '2026-11-18T11:00:00Z' },
+      { id: 'u3', usage_kind: 'llm_inference', amount: '7', currency: 'INR' }, // not GPU
+    ],
+    requests: [
+      { id: 'r1', model_name: 'llama', status: 'success', input_tokens: 10, output_tokens: 20, cost: '0.5', created_at: '2026-11-18T11:00:00Z' },
+      { id: 'r2', model_name: 'llama', status: 'failed', input_tokens: 5, output_tokens: 0, cost: '0', created_at: '2026-11-18T10:00:00Z' },
+      { id: 'r3', model_name: 'gpt', status: 'success', input_tokens: 1, output_tokens: 1, cost: '2', currency: 'USD', created_at: '2026-11-18T09:00:00Z' },
+      { id: 'r4', model_name: 'llama', status: 'not_started', input_tokens: 99, cost: '9' },
+    ],
+    warnings,
+  })
+  assert.deepEqual(u.hoursById, { d1: 2, d2: 3.5, d3: null })
+  assert.equal(u.gpu.total_gpu_hours, 5.5)
+  assert.equal(u.gpu.active_deployments, 1)
+  assert.equal(u.gpu.total_charges_inr, 340)
+  assert.deepEqual(u.gpu.charges.map((c) => c.id), ['u2', 'o1'])
+  assert.equal(u.llm.total_requests, 3)
+  assert.equal(u.llm.successful_requests, 2)
+  assert.equal(u.llm.failed_requests, 1)
+  assert.equal(u.llm.input_tokens, 16)
+  assert.equal(u.llm.total_cost_inr, 0.5, 'USD costs are not added to the ₹ total')
+  assert.equal(u.llm.models[0].model, 'llama')
+  assert.match(warnings[0], /USD/)
+
+  const none = summarizeCustomerUsage({ now: NOW })
+  assert.equal(none.gpu.total_gpu_hours, null, 'no deployments → unknown, never 0')
+  assert.equal(none.gpu.total_charges_inr, null)
+  assert.equal(none.llm.total_cost_inr, null)
+})
+
+test('account view: a missing usage table becomes a warning, not a failed account', async () => {
+  const supabase = fakeSupabase({ profiles: [customer] })
+  const from = supabase.from
+  supabase.from = (table) => (table === 'inference_requests' ? { select: () => { throw Object.assign(new Error('relation does not exist'), { code: '42P01' }) } } : from(table))
+  const r = res()
+  await handleAdminCustomerApi(req('GET', '/x'), r, '/api/admin/customers/cust_1/account', { supabase, admin: {}, now: NOW })
+  assert.equal(r.statusCode, 200)
+  const { account } = r.json()
+  assert.equal(account.llm_usage.total_requests, 0)
+  assert.equal(account.access_policy, null)
+  assert.ok(account.warnings.some((w) => w.startsWith('LLM requests')))
 })
 
 test('plan change: validated, sent atomically with the admin identity and reason, 404 for non-customers', async () => {

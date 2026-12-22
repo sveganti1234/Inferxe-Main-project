@@ -13,8 +13,13 @@ import { EditLimitsModal } from '../../components/dashboard/EditLimitsModal'
 import { Tilt } from '../../components/ui/Tilt'
 import { Counter } from '../../components/ui/Counter'
 import { loadUsers, setUserStatus, NO_RATE_LIMIT, ROLE_DEFINITIONS } from '../../lib/userStore'
-import type { UserRecord, UserRecordStatus } from '../../types/dashboard'
+import type { UserRecord } from '../../types/dashboard'
+import { AccountStatusBadge } from '../../components/dashboard/AccountStatusBadge'
+import { ACCOUNT_STATUSES, ACCOUNT_STATUS_LABELS } from '../../lib/accountStatus'
 import { usePageMeta } from '../../lib/hooks'
+
+const isAdministratorRole = (role: string) =>
+  role === 'admin' || role === 'superadmin' || role === 'super_admin'
 
 export default function UsersList() {
   usePageMeta('Users Directory · Inferxe Dashboard', 'Manage team members, permissions, and inference requests for LLM inference.')
@@ -33,12 +38,6 @@ export default function UsersList() {
   const [selectedUser, setSelectedUser] = useState<UserRecord | null>(null)
   const [editingUser, setEditingUser] = useState<UserRecord | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const statusLabels: Record<UserRecordStatus, string> = {
-    active: 'Active',
-    inactive: 'Inactive',
-    pending: 'Pending',
-    suspended: 'Suspended',
-  }
 
   useEffect(() => {
     let active = true
@@ -92,13 +91,14 @@ export default function UsersList() {
     if (!matchesSearch) return false
 
     if (roleFilter === 'all') return true
-    if (roleFilter === 'active') return u.status === 'active'
-    if (roleFilter === 'inactive') return u.status === 'inactive' || u.status === 'suspended'
-    if (roleFilter === 'pending') return u.status === 'pending'
+    // Account status chips match profiles.status exactly (same values and labels as Customer Management).
+    if ((ACCOUNT_STATUSES as readonly string[]).includes(roleFilter)) return u.status === roleFilter
     return u.role === roleFilter
   })
-  const activeUsers = users.filter((user) => user.status === 'active').length
-  const assignedSpendCaps = users.reduce((total, user) => total + (user.monthlySpendLimit ?? 0), 0)
+  // Never count Admin / Super Admin accounts as customers in KPI cards even if present in directory rows.
+  const customerUsers = users.filter((user) => !isAdministratorRole(user.role))
+  const activeUsers = customerUsers.filter((user) => user.status === 'active').length
+  const assignedSpendCaps = customerUsers.reduce((total, user) => total + (user.monthlySpendLimit ?? 0), 0)
 
   return (
     <DashboardLayout
@@ -128,7 +128,7 @@ export default function UsersList() {
               <span className="dash-stat-label engrave">Customer Profiles</span>
             </div>
             <div className="dash-stat-value readout">
-              <Counter to={users.length} />
+              <Counter to={customerUsers.length} />
             </div>
             <small style={{ color: 'var(--ink-4)', fontSize: '0.72rem', marginTop: 4 }}>Cognito-backed accounts</small>
           </div>
@@ -206,7 +206,7 @@ export default function UsersList() {
 
           {/* Filter Chips */}
           <div className="dash-presets-row" style={{ marginTop: 0 }}>
-            {['all', 'customer', 'provider', 'developer', 'viewer', 'active', 'pending', 'inactive'].map((f) => (
+            {['all', 'customer', 'provider', 'developer', 'viewer', ...ACCOUNT_STATUSES].map((f) => (
               <button
                 key={f}
                 type="button"
@@ -214,7 +214,7 @@ export default function UsersList() {
                 style={{ textTransform: 'capitalize' }}
                 onClick={() => setRoleFilter(f)}
               >
-                {f === 'all' ? 'All Users' : f}
+                {f === 'all' ? 'All Users' : (ACCOUNT_STATUS_LABELS as Record<string, string>)[f] ?? f}
               </button>
             ))}
           </div>
@@ -296,9 +296,7 @@ export default function UsersList() {
                       </td>
 
                       <td>
-                        <span className={`dash-status-dot dash-status-dot--${u.status}`}>
-                          {statusLabels[u.status]}
-                        </span>
+                        <AccountStatusBadge status={u.status} />
                       </td>
 
                       <td>
@@ -372,7 +370,7 @@ export default function UsersList() {
                           >
                             Details
                           </button>
-                          {u.role !== 'admin' && (
+                          {!isAdministratorRole(u.role) && (
                             <button
                               type="button"
                               className="dash-btn-ghost"
@@ -384,7 +382,7 @@ export default function UsersList() {
                             </button>
                           )}
                           {/* Administrators sign in through admin_users, so this profile status does not affect them. */}
-                          {u.role === 'admin' ? null : u.status === 'inactive' || u.status === 'suspended' ? (
+                          {isAdministratorRole(u.role) ? null : u.status === 'inactive' || u.status === 'suspended' ? (
                             <button
                               type="button"
                               className="dash-icon-btn"
@@ -458,8 +456,8 @@ export default function UsersList() {
 
               <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-2)', border: '1px solid var(--line)' }}>
                 <span className="readout-label">Status</span>
-                <div className={`dash-status-dot dash-status-dot--${selectedUser.status}`} style={{ fontWeight: 600, marginTop: 2 }}>
-                  {statusLabels[selectedUser.status]}
+                <div style={{ fontWeight: 600, marginTop: 2 }}>
+                  <AccountStatusBadge status={selectedUser.status} />
                 </div>
               </div>
 

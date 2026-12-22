@@ -13,6 +13,7 @@ import { assertExternalTargetAllowed, isTestRun } from '../lib/testSafety.js'
 import { assertRestUrlAllowed } from '../lib/productionGuard.js'
 import { isLocalMockSupabaseEnabled, getLocalMockSupabaseUrl } from '../lib/supabase.js'
 import { isAdminDevFallbackEnabled } from '../auth/adminSessionStore.js'
+import { ACCOUNT_STATUSES, toAccountStatus } from '../lib/accountStatus.js'
 import {
   recordSessionHeartbeat,
   removeSession,
@@ -646,7 +647,81 @@ export async function upsertCustomerProfile({
     }
     throw new Error('Supabase did not return the saved customer profile.')
   }
+  if (shouldIncrement) {
+    // Same condition that increments login_count, so the login history and the count agree.
+    await auditAdminEvent({
+      action: 'customer.login',
+      actorUserId: cognito_sub,
+      targetType: 'profile',
+      targetId: cognito_sub,
+      details: { auth_time: Number.isFinite(claims?.auth_time) ? claims.auth_time : null, login_count: newLoginCount },
+    })
+  }
   return formatCustomerRecord(savedRow)
+}
+
+/** The user_ids among `ids` that already have a profile (PostgREST `in` filter, 100 ids per request). */
+export async function findExistingProfileIds(ids = []) {
+  const found = new Set()
+  if (ids.length === 0) return found
+  const { url, key } = getSupabaseConfig()
+  for (let i = 0; i < ids.length; i += 100) {
+    const list = ids.slice(i, i + 100).map((id) => `"${String(id).replace(/["\\]/g, '')}"`).join(',')
+    const res = await fetch(`${url}/rest/v1/profiles?select=user_id&user_id=in.(${encodeURIComponent(list)})`, { headers: getAuthHeaders(key) })
+    if (!res.ok) throw new Error(`Failed to read existing profiles: HTTP ${res.status}`)
+    for (const row of await res.json()) found.add(row.user_id)
+  }
+  return found
+}
+
+/**
+ * Insert a customer profile for a Cognito user who has never signed in (admin Cognito sync). Supabase only: no
+ * local fallback, so a failed write is never reported as created. profiles.user_id and profiles.email are unique,
+ * so an identity or email that already has a profile is a 409 (PROFILE_LINK_REFUSED), never an overwrite.
+ */
+export async function createDirectoryCustomerProfile({ cognito_sub, email, full_name = null, phone_number = null }) {
+  if (!cognito_sub || !email) throw new Error('Customer identity requires both cognito_sub and email.')
+  const { url, key } = getSupabaseConfig()
+  const cleanEmail = email.trim().toLowerCase()
+  const cleanFullName = (full_name || cleanEmail.split('@')[0]).trim()
+  const res = await fetch(`${url}/rest/v1/profiles`, {
+    method: 'POST',
+    headers: { ...getAuthHeaders(key), Prefer: 'return=minimal' },
+    body: JSON.stringify({
+      user_id: cognito_sub,
+      full_name: cleanFullName,
+      email: cleanEmail,
+      username: resolveCustomerUsername({ email: cleanEmail, fullName: cleanFullName }),
+      role: 'customer',
+      status: 'active',
+      auth_provider: 'cognito',
+      ...(phone_number ? { phone_number } : {}),
+    }),
+  })
+  if (res.status === 409) {
+    throw profileLinkError('A profile with this identity or email already exists.', 409, 'PROFILE_LINK_REFUSED')
+  }
+  if (!res.ok) throw new Error(`Failed to create customer profile: HTTP ${res.status}`)
+}
+
+/**
+ * Append one audit_logs row. Returns false (and logs) when it could not be stored, so callers can decide
+ * whether audit storage is required; identifiers and counts only in `details`, never tokens or secrets.
+ */
+export async function auditAdminEvent({ action, actorUserId = null, targetType = null, targetId = null, details = {} }) {
+  try {
+    const { url, key } = getSupabaseConfig()
+    const res = await fetch(`${url}/rest/v1/audit_logs`, {
+      method: 'POST',
+      headers: { ...getAuthHeaders(key), Prefer: 'return=minimal' },
+      body: JSON.stringify({ action, actor_user_id: actorUserId, target_type: targetType, target_id: targetId, details }),
+    })
+    if (res.ok) return true
+    console.warn(`[audit] ${action} not stored: HTTP ${res.status}`)
+  } catch (err) {
+    console.warn(`[audit] ${action} not stored: ${err?.message || 'request failed'}`)
+  }
+  return false
 }
 
 /**
@@ -707,6 +782,10 @@ export async function updateCustomerHeartbeat({ cognito_sub, email, session_id }
  */
 export async function recordCustomerLogout({ cognito_sub, email, session_id }) {
   if (!cognito_sub && !email) return false
+
+  if (cognito_sub) {
+    await auditAdminEvent({ action: 'customer.logout', actorUserId: cognito_sub, targetType: 'profile', targetId: cognito_sub, details: {} })
+  }
 
   // Deregister this specific device session
   if (cognito_sub) removeCustomerSession(cognito_sub, session_id)
@@ -846,9 +925,22 @@ export function customerSearchFilter(search) {
   return { or: anyOf }
 }
 
-export function buildCustomerFilter({ search = '', status = 'all', accountType = 'all', nowMs = Date.now(), presence = { ids: [], emails: [] } } = {}) {
+/** Account status filter (profiles.status): one of ACCOUNT_STATUSES, anything else is no filter. */
+export function accountStatusFilter(accountStatus) {
+  return ACCOUNT_STATUSES.includes(accountStatus) ? ['status', 'eq', accountStatus] : null
+}
+
+export function buildCustomerFilter({ search = '', status = 'all', accountStatus = 'all', accountType = 'all', nowMs = Date.now(), presence = { ids: [], emails: [] } } = {}) {
   return {
-    and: [CUSTOMERS_ONLY, accountTypeFilter(accountType), customerSearchFilter(search), activityStatusFilter(status, nowMs, presence)].filter(Boolean),
+    and: [
+      CUSTOMERS_ONLY,
+      ['role', 'neq', 'superadmin'],
+      ['role', 'neq', 'super_admin'],
+      accountTypeFilter(accountType),
+      customerSearchFilter(search),
+      activityStatusFilter(status, nowMs, presence),
+      accountStatusFilter(accountStatus),
+    ].filter(Boolean),
   }
 }
 
@@ -919,6 +1011,17 @@ async function fetchProfilesPage(filter, order, pageSize, pageNumber) {
 }
 
 /**
+ * Admin views show the stored profiles.status as is. formatCustomerRecord (also used at customer sign-in) keeps
+ * its active/suspended mapping, so the customer app's own status handling does not change.
+ */
+export function formatAdminCustomerRecord(row) {
+  return {
+    ...formatCustomerRecord(row),
+    account_status: toAccountStatus(row.status),
+  }
+}
+
+/**
  * Fetch dynamic summary metrics for Super Admin dashboard cards: count-only queries, no profile rows.
  */
 export async function getCustomerSummary({ accountType = 'all' } = {}) {
@@ -958,11 +1061,12 @@ export async function listCustomers({
   page = 1,
   limit = 20,
   accountType = 'all',
+  accountStatus = 'all',
 } = {}) {
   const pageSize = Math.min(CUSTOMER_PAGE_SIZE_MAX, Math.max(1, Number.parseInt(limit, 10) || 20))
   const requestedPage = Math.max(1, Number.parseInt(page, 10) || 1)
   const nowMs = Date.now()
-  const filter = buildCustomerFilter({ search, status, accountType, nowMs, presence: listOnlineCustomerKeys(nowMs) })
+  const filter = buildCustomerFilter({ search, status, accountStatus, accountType, nowMs, presence: listOnlineCustomerKeys(nowMs) })
   const order = customerOrder(sortBy, sortOrder)
   const fetchPage = (pageNumber) => fetchProfilesPage(filter, order, pageSize, pageNumber)
 
@@ -977,7 +1081,7 @@ export async function listCustomers({
 
   return {
     ok: true,
-    customers: rows.map(formatCustomerRecord),
+    customers: rows.map(formatAdminCustomerRecord),
     pagination: {
       total,
       page: currentPage,
@@ -1008,31 +1112,59 @@ export async function getCustomerDetails(idOrSub) {
   const rows = await res.json()
   if (!Array.isArray(rows) || rows.length === 0) return null
 
-  const customer = formatCustomerRecord(rows[0])
+  // Exact user_id or email first; the cst_ display-ID prefix is accepted only when it matches one profile.
+  const row =
+    rows.find((r) => r.user_id === idOrSub || r.email === idOrSub) ||
+    (rows.length === 1 && String(rows[0].user_id || '').startsWith(rawSub) ? rows[0] : null)
+  const role = String(row?.role || '').toLowerCase()
+  if (!row || role === 'admin' || role === 'superadmin' || role === 'super_admin' || row.user_id === 'usr_admin') return null
+
+  const customer = formatAdminCustomerRecord(row)
+  const events = await listCustomerAccountEvents(row.user_id)
+  const logins = events.filter((e) => e.event_type === 'login').map((e) => e.event_timestamp)
   return {
     ...customer,
     login_count: customer.login_count,
-    previous_logins: customer.last_login_at ? [customer.last_login_at] : [],
+    // Recorded sign-ins; before any were recorded, the profile's own last_login_at is the only one known.
+    previous_logins: logins.length ? logins : customer.last_login_at ? [customer.last_login_at] : [],
     activity_logs: [
-      {
-        id: `act_${customer.cognito_sub.slice(0, 8)}_reg`,
-        customer_id: customer.customer_id,
-        event_type: 'registration',
-        event_timestamp: customer.registration_date,
-        metadata: { source: 'AWS Cognito Central Directory' },
-      },
-      ...(customer.last_login_at
-        ? [
-            {
-              id: `act_${customer.cognito_sub.slice(0, 8)}_login`,
-              customer_id: customer.customer_id,
-              event_type: 'login',
-              event_timestamp: customer.last_login_at,
-              metadata: { client: 'Inferxe Web Client' },
-            },
-          ]
+      ...events,
+      ...(customer.registration_date
+        ? [{ id: `registration_${row.user_id}`, customer_id: customer.customer_id, event_type: 'registration', event_timestamp: customer.registration_date, metadata: { source: 'profile created' } }]
         : []),
     ],
+  }
+}
+
+const ACCOUNT_EVENT_TYPES = { 'customer.login': 'login', 'customer.logout': 'logout' }
+
+/**
+ * The customer's recorded sign-in and sign-out events (audit_logs, newest first, 50 at most). Read by
+ * actor_user_id so idx_audit_logs_actor_date serves it. A failed read is logged and shows as no events.
+ */
+async function listCustomerAccountEvents(userId) {
+  try {
+    const { url, key } = getSupabaseConfig()
+    const params = new URLSearchParams({
+      select: 'id,action,details,created_at',
+      actor_user_id: `eq.${userId}`,
+      action: `in.(${Object.keys(ACCOUNT_EVENT_TYPES).join(',')})`,
+      order: 'created_at.desc',
+      limit: '50',
+    })
+    const res = await fetch(`${url}/rest/v1/audit_logs?${params}`, { headers: getAuthHeaders(key) })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const rows = await res.json()
+    return (Array.isArray(rows) ? rows : []).map((r) => ({
+      id: r.id,
+      customer_id: `cst_${String(userId).slice(0, 16)}`,
+      event_type: ACCOUNT_EVENT_TYPES[r.action],
+      event_timestamp: r.created_at,
+      metadata: r.details && typeof r.details === 'object' ? r.details : {},
+    }))
+  } catch (err) {
+    console.warn('[customer-details] Account events could not be read:', err?.message)
+    return []
   }
 }
 
@@ -1049,7 +1181,7 @@ export async function listAllCustomers({ accountType = 'all', chunk = 1000 } = {
     rows.push(...batch)
     if (batch.length < chunk || rows.length >= total) break
   }
-  return rows.map(formatCustomerRecord)
+  return rows.map(formatAdminCustomerRecord)
 }
 
 export async function exportCustomersToCsv({ accountType = 'all' } = {}) {

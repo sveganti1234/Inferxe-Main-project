@@ -1,6 +1,7 @@
 import { getSession } from './authStore'
 import { sessionAuthHeaders } from './sessionAuth'
-import type { UserFormData, UserRecord, UserRecordStatus, UserRole } from '../types/dashboard'
+import type { UserFormData, UserRecord, UserRole } from '../types/dashboard'
+import { toAccountStatus } from './accountStatus'
 
 export const AVAILABLE_MODELS = [
   { id: 'deepseek-r1-671b', name: 'DeepSeek R1', tag: '671B MoE', category: 'Reasoning', highlight: true },
@@ -107,9 +108,6 @@ function isUserRole(value: unknown): value is UserRole {
   return value === 'admin' || value === 'customer' || value === 'provider' || value === 'developer' || value === 'viewer'
 }
 
-function isUserRecordStatus(value: unknown): value is UserRecordStatus {
-  return value === 'active' || value === 'inactive' || value === 'pending' || value === 'suspended'
-}
 
 function stringArray(value: unknown, field: string): string[] {
   if (value === undefined || value === null) return []
@@ -134,8 +132,7 @@ function toUserRecord(value: unknown): UserRecord {
     typeof row.full_name !== 'string' ||
     typeof row.email !== 'string' ||
     typeof row.created_at !== 'string' ||
-    !isUserRole(row.role) ||
-    !isUserRecordStatus(row.status)
+    !isUserRole(row.role)
   ) {
     throw new Error('The server returned an incomplete user record.')
   }
@@ -178,7 +175,8 @@ function toUserRecord(value: unknown): UserRecord {
     username,
     avatarUrl: typeof row.avatar_path === 'string' ? row.avatar_path : '',
     role: row.role,
-    status: row.status,
+    // A status outside the four stored values shows as Unknown instead of failing the whole list.
+    status: toAccountStatus(row.status),
     authMethod: 'cognito',
     modelAccess,
     selectedModels: stringArray(policy.selected_models, 'selected models'),
