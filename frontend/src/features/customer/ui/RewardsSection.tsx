@@ -21,12 +21,14 @@ const COUPON_TABLE = [
   { code: 'FRIEND15', benefit: '15% off', type: 'Referral (friend of a user)' },
 ] as const
 
-const VALID_COUPON_CODES = new Set<string>(COUPON_TABLE.map((c) => c.code))
+function isKnownCouponCode(code: string): boolean {
+  return COUPON_TABLE.some((entry) => entry.code === code)
+}
 
 function readStoredCoupon(): string | null {
   try {
     const raw = window.sessionStorage.getItem(CHECKOUT_COUPON_STORAGE_KEY)?.trim().toUpperCase() || ''
-    return raw && VALID_COUPON_CODES.has(raw) ? raw : null
+    return raw && isKnownCouponCode(raw) ? raw : null
   } catch {
     return null
   }
@@ -92,7 +94,7 @@ export function RewardsSection({ id = 'rewards-discounts', showHeading = true }:
   }
 
   const handleSelectCoupon = (code: string) => {
-    if (!VALID_COUPON_CODES.has(code)) return
+    if (!isKnownCouponCode(code)) return
     const next = selectedCoupon === code ? null : code
     setSelectedCoupon(next)
     try {

@@ -90,7 +90,8 @@ const SECTION_KEYWORDS: Record<string, string> = {
 
 function readStoredListings(): StoredProviderListing[] {
   try {
-    const raw = localStorage.getItem('inferxe_demo_provider_listings_v1')
+    // Written by the Listings page after each successful gpu_listings load.
+    const raw = localStorage.getItem('inferxe_admin_gpu_listings_cache_v1')
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     return Array.isArray(parsed) ? (parsed as StoredProviderListing[]) : []

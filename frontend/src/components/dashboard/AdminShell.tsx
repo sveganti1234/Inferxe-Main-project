@@ -33,8 +33,7 @@ import {
 import { LogoMark } from '../Logo'
 import { getSession, performSignOut, getPortalRole, type AuthSession, type PortalRole } from '../../lib/authStore'
 import { useMediaQuery } from '../../lib/hooks'
-import { getAdminAccounts, syncAdminAccountsFromBackend } from '../../lib/adminAccountStore'
-import { getAllRoles } from '../../lib/adminRoleStore'
+import { syncAdminAccountsFromBackend } from '../../lib/adminAccountStore'
 import { AdminViewTransition, getAdminRouteOrder } from './AdminViewTransition'
 import { AdminContentSkeleton } from './AdminContentSkeleton'
 import { HoverTip } from '../../features/customer/ui/HoverTip'
@@ -79,8 +78,6 @@ interface NavItem {
   label: string
   to: string
   icon: React.ComponentType<{ size?: number; className?: string; style?: React.CSSProperties; strokeWidth?: number }>
-  badge?: string
-  badgeType?: 'pill' | 'count'
 }
 
 interface AdminNavGroup {
@@ -140,55 +137,10 @@ export function AdminShell() {
     }
   }, [])
 
-  // Live Admin Accounts Count (synced dynamically with Supabase via adminAccountStore)
-  const [adminAccountsCount, setAdminAccountsCount] = useState<number>(() => {
-    try {
-      return getAdminAccounts().length
-    } catch {
-      return 0
-    }
-  })
-
+  // Keep the admin accounts store warm from Supabase for super admins.
   useEffect(() => {
-    const syncAdminCount = () => {
-      try {
-        setAdminAccountsCount(getAdminAccounts().length)
-      } catch {}
-    }
-    const currentPortalRole = getPortalRole(getSession()?.user?.role)
-    if (currentPortalRole === 'superadmin') {
-      void syncAdminAccountsFromBackend().then((res) => {
-        if (res.ok) setAdminAccountsCount(res.accounts.length)
-      })
-    }
-    window.addEventListener('inferxe_admin_accounts_change', syncAdminCount)
-    window.addEventListener('storage', syncAdminCount)
-    return () => {
-      window.removeEventListener('inferxe_admin_accounts_change', syncAdminCount)
-      window.removeEventListener('storage', syncAdminCount)
-    }
-  }, [])
-
-  // Live Admin Roles Count (synced dynamically with adminRoleStore)
-  const [adminRolesCount, setAdminRolesCount] = useState<number>(() => {
-    try {
-      return getAllRoles().length
-    } catch {
-      return 6
-    }
-  })
-
-  useEffect(() => {
-    const syncRoleCount = () => {
-      try {
-        setAdminRolesCount(getAllRoles().length)
-      } catch {}
-    }
-    window.addEventListener('inferxe_admin_roles_change', syncRoleCount)
-    window.addEventListener('storage', syncRoleCount)
-    return () => {
-      window.removeEventListener('inferxe_admin_roles_change', syncRoleCount)
-      window.removeEventListener('storage', syncRoleCount)
+    if (getPortalRole(getSession()?.user?.role) === 'superadmin') {
+      void syncAdminAccountsFromBackend()
     }
   }, [])
 
@@ -459,9 +411,9 @@ export function AdminShell() {
   // 0. Super Admin Governance Items
   const adminSuperAdminItems: NavItem[] = [
     { label: 'Super Admin Overview', to: '/dashboard/super-admin', icon: ShieldCheck },
-    { label: 'Admin Accounts', to: '/dashboard/super-admin/accounts', icon: UserCheck, badge: String(adminAccountsCount), badgeType: 'count' },
-    { label: 'Role Management', to: '/dashboard/super-admin/roles', icon: KeyRound, badge: String(adminRolesCount), badgeType: 'count' },
-    { label: 'Permission Management', to: '/dashboard/super-admin/permissions', icon: Sliders, badge: '21', badgeType: 'count' },
+    { label: 'Admin Accounts', to: '/dashboard/super-admin/accounts', icon: UserCheck },
+    { label: 'Role Management', to: '/dashboard/super-admin/roles', icon: KeyRound },
+    { label: 'Permission Management', to: '/dashboard/super-admin/permissions', icon: Sliders },
     { label: 'Activity Monitoring', to: '/dashboard/super-admin/activity', icon: ActivityIcon },
     { label: 'Audit Logs', to: '/dashboard/super-admin/audit', icon: FileText },
     { label: 'Infrastructure Telemetry', to: '/dashboard/superadmin/telemetry', icon: Cpu },
@@ -657,7 +609,6 @@ export function AdminShell() {
                         </AnimatePresence>
                         <item.icon size={18} strokeWidth={1.9} aria-hidden="true" />
                         <span className="cx-nav__text">{item.label}</span>
-                        {item.badge ? <span className="adm-nav__badge">{item.badge}</span> : null}
                       </Link>
                     )
                   })}

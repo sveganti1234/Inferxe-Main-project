@@ -287,7 +287,8 @@ export function buildGpuConsolePayload({
   }
   const activeHourlySpendInr = activeDeployments.reduce((sum, d) => sum + inrRate(d), 0)
 
-  const listingRows = listings.map((l) => {
+  // 'unavailable' marks a retired listing (removed from the catalogue, kept for deployment history): not capacity.
+  const listingRows = listings.filter((l) => String(l.status || '').toLowerCase() !== 'unavailable').map((l) => {
     const prov = l.provider_id ? providerById.get(l.provider_id) : null
     return {
       id: l.id,
@@ -309,7 +310,7 @@ export function buildGpuConsolePayload({
   const totalCapacityGpus = sumQty(listingRows)
   const availableGpus = sumQty(listingRows.filter((l) => l.status === 'available'))
   const maintenanceGpus = sumQty(
-    listingRows.filter((l) => l.status === 'maintenance' || l.status === 'paused' || l.status === 'unavailable'),
+    listingRows.filter((l) => l.status === 'maintenance' || l.status === 'paused'),
   )
   // shortcut: one active deployment counts as one occupied GPU (deployments carry no GPU count column yet).
   const occupiedGpus = activeDeployments.length
@@ -604,6 +605,9 @@ export function buildLlmConsolePayload({
         is_free: ep ? Boolean(ep.is_free) : null,
         input_usd_per_1m: ep ? toNumberOrNull(ep.input_usd_per_1m) : null,
         output_usd_per_1m: ep ? toNumberOrNull(ep.output_usd_per_1m) : null,
+        commission_pct: ep ? toNumberOrNull(ep.commission_pct) : null,
+        source_url: ep && typeof ep.source_url === 'string' && ep.source_url.trim() ? ep.source_url.trim() : null,
+        updated_at: ep && typeof ep.updated_at === 'string' && ep.updated_at.trim() ? ep.updated_at.trim() : null,
         tags: Array.isArray(ep?.tags) ? ep.tags : [],
         requests: s.requests,
         success_rate_pct: s.success_rate_pct,

@@ -18,28 +18,6 @@
   background-image: none !important;
 }
 
-/* Sidebar count badges (admin accounts, roles, permissions). */
-.adm-nav__badge {
-  position: relative;
-  margin-left: auto;
-  min-width: 22px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-family: var(--cx-font-mono);
-  font-size: 0.7rem;
-  font-weight: 600;
-  text-align: center;
-  color: var(--cx-accent);
-  background: var(--cx-accent-soft);
-}
-.adm-console .cx-nav__item[aria-current='page'] .adm-nav__badge {
-  color: var(--cx-accent-ink);
-  background: rgba(0, 0, 0, 0.16);
-}
-.adm-console .is-rail .adm-nav__badge {
-  display: none;
-}
-
 /* Role chip in the account menu. */
 .adm-role-chip {
   display: inline-block;

@@ -71,14 +71,6 @@ def _is_valid_uuid(val: Any) -> bool:
         return False
 
 
-DEFAULT_GPU_CATALOG: Dict[str, Dict[str, Any]] = {
-    "gpu-101": {"name": "NVIDIA L40S", "gpu_model": "L40S", "vram": "48 GB", "region": "Mumbai, IN", "price": 100.0},
-    "gpu-102": {"name": "NVIDIA L4", "gpu_model": "L4", "vram": "24 GB", "region": "Hyderabad, IN", "price": 60.0},
-    "gpu-103": {"name": "NVIDIA A100", "gpu_model": "A100", "vram": "80 GB", "region": "Chennai, IN", "price": 210.0},
-    "gpu-104": {"name": "NVIDIA H100 SXM5", "gpu_model": "H100", "vram": "80 GB", "region": "Mumbai, IN", "price": 275.0},
-    "gpu-105": {"name": "NVIDIA H200", "gpu_model": "H200", "vram": "141 GB", "region": "Delhi, IN", "price": 340.0},
-}
-
 PRIMARY_SUPERADMIN_ID = "d9a494cb-1e8d-4bca-8142-19687fa9138b"
 PRIMARY_SUPERADMIN_EMAIL = "admin@inferxe.com"
 
@@ -1299,14 +1291,15 @@ class NotificationService:
         admin_user_id: str,
         gpu_id: str,
         new_price: float,
-        idempotency_key: Optional[str] = None
+        idempotency_key: Optional[str] = None,
+        gpu_name: Optional[str] = None,
+        old_price: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
-        Scenario A: Admin updates GPU price.
-        - Updates GPU price in database atomically with outbox event.
-        - Identifies eligible customers.
-        - Generates GPU_PRICE_UPDATE notifications for customers.
-        - Generates GPU_PRICE_AUDIT audit notifications for admins.
+        Scenario A: Admin changed a GPU listing's price (persisted in gpu_listings by the admin API).
+        - Notifies active customers (profiles) and admins, atomically with an outbox event.
+        - gpu_name / old_price come from the caller, who knows the saved listing; a legacy
+          gpu_inventory row is the only fallback. Unknown GPUs are skipped, never given invented values.
         """
         idem_key = idempotency_key or f"gpu_price_{gpu_id}_{new_price}_{int(datetime.now().timestamp())}"
 
@@ -1315,7 +1308,13 @@ class NotificationService:
 
             evt_id, is_duplicate = cls.record_outbox_event(
                 event_type="GPU_PRICE_UPDATE",
-                payload={"admin_user_id": admin_user_id, "gpu_id": gpu_id, "new_price": new_price},
+                payload={
+                    "admin_user_id": admin_user_id,
+                    "gpu_id": gpu_id,
+                    "new_price": new_price,
+                    "gpu_name": gpu_name,
+                    "old_price": old_price,
+                },
                 idempotency_key=idem_key,
                 user_id=admin_user_id,
                 cur=cur,
@@ -1324,42 +1323,38 @@ class NotificationService:
                 conn.rollback()
                 return {"status": "skipped", "message": "Duplicate price update event ignored.", "event_id": evt_id}
 
-            # Get current GPU info
-            cur.execute("SELECT id, name, price, region FROM gpu_inventory WHERE id = %s;", (gpu_id,))
-            gpu = cur.fetchone()
-            if not gpu:
-                # If not found in inventory, look up catalog defaults or fallback to NVIDIA H100
-                catalog_gpu = DEFAULT_GPU_CATALOG.get(
-                    gpu_id,
-                    {"name": "NVIDIA H100 SXM5", "gpu_model": "H100", "vram": "80 GB", "region": "Mumbai, IN", "price": 250.0}
-                )
-                old_price = float(catalog_gpu.get("price", 250.0))
-                gpu_name = catalog_gpu.get("name", "GPU")
-                cur.execute(
-                    """
-                    INSERT INTO gpu_inventory (id, name, gpu_model, vram, region, price, currency, billing_unit, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'INR', 'hr', %s)
-                    ON CONFLICT (id) DO UPDATE SET price = EXCLUDED.price, updated_at = EXCLUDED.updated_at;
-                    """,
-                    (gpu_id, gpu_name, catalog_gpu.get("gpu_model", "H100"), catalog_gpu.get("vram", "80 GB"), catalog_gpu.get("region", "Mumbai, IN"), new_price, now_iso())
-                )
-            else:
-                old_price = float(gpu["price"])
-                gpu_name = gpu.get("name") or "GPU"
-                if old_price == float(new_price):
-                    conn.commit()
+            clean_name = (gpu_name or "").strip()
+            if not clean_name or old_price is None:
+                cur.execute("SELECT id, name, price, region FROM gpu_inventory WHERE id = %s;", (gpu_id,))
+                gpu = cur.fetchone()
+                if not gpu:
+                    # Rolled back so a retry with the listing's real name and price can still use this key.
+                    conn.rollback()
                     return {
-                        "status": "noop",
-                        "message": "Price is identical. No notifications sent.",
+                        "status": "skipped",
+                        "message": "Unknown GPU listing; no notification sent (name and previous price are required).",
                         "gpu_id": gpu_id,
-                        "old_price": old_price,
-                        "new_price": new_price,
                     }
+                clean_name = clean_name or (gpu.get("name") or "").strip() or "GPU"
+                old_price = float(gpu["price"]) if old_price is None else old_price
+            old_price = float(old_price)
 
-                cur.execute(
-                    "UPDATE gpu_inventory SET price = %s, updated_at = %s WHERE id = %s;",
-                    (new_price, now_iso(), gpu_id)
-                )
+            if old_price == float(new_price):
+                conn.commit()
+                return {
+                    "status": "noop",
+                    "message": "Price is identical. No notifications sent.",
+                    "gpu_id": gpu_id,
+                    "old_price": old_price,
+                    "new_price": new_price,
+                }
+
+            # Keep a legacy gpu_inventory mirror in step if one exists; never create rows here.
+            cur.execute(
+                "UPDATE gpu_inventory SET price = %s, updated_at = %s WHERE id = %s;",
+                (new_price, now_iso(), gpu_id)
+            )
+            gpu_name = clean_name
 
             # Price increase or decrease
             event_type = "GPU_PRICE_INCREASE" if new_price > old_price else "GPU_PRICE_DECREASE"
@@ -1376,12 +1371,9 @@ class NotificationService:
                 "admin_user_id": admin_user_id,
             }
 
-            # Find all active registered customers
-            cur.execute("SELECT id FROM users WHERE role = 'customer' AND status = 'active';")
-            customers = [r["id"] for r in cur.fetchall()]
-            if not customers:
-                # Fallback to demo customer if users table empty
-                customers = ["usr_demo_customer"]
+            # Active customers live in profiles (Cognito accounts); no placeholder recipients.
+            cur.execute("SELECT user_id FROM profiles WHERE role = 'customer' AND status = 'active';")
+            customers = [r["user_id"] for r in cur.fetchall()]
 
             cust_created = cls._broadcast_notifications(
                 cur,

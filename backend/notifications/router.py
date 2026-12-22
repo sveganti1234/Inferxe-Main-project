@@ -60,6 +60,9 @@ class PriceUpdateRequest(BaseModel):
     gpu_id: str = Field(..., min_length=1)
     new_price: float = Field(..., gt=0)
     idempotency_key: Optional[str] = None
+    # The saved listing's name and price before the change (from the admin listings API).
+    gpu_name: Optional[str] = Field(default=None, max_length=128)
+    old_price: Optional[float] = Field(default=None, gt=0)
 
 class GpuListingCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
@@ -455,6 +458,8 @@ def update_gpu_price(
             gpu_id=req.gpu_id,
             new_price=req.new_price,
             idempotency_key=req.idempotency_key,
+            gpu_name=req.gpu_name,
+            old_price=req.old_price,
         )
         return result
     except Exception as exc:

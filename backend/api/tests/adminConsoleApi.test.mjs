@@ -176,6 +176,21 @@ test('buildGpuConsolePayload excludes non-INR amounts from ₹ totals and says s
   assert.ok(payload.warnings.some((w) => w.includes('USD')))
 })
 
+test('buildGpuConsolePayload leaves retired (unavailable) listings out of capacity and the listing table', () => {
+  const payload = buildGpuConsolePayload({
+    range: '24H',
+    listings: [
+      { id: 'l-live', status: 'available', quantity: 4 },
+      { id: 'l-paused', status: 'paused', quantity: 2 },
+      { id: 'l-retired', status: 'unavailable', quantity: 8 },
+    ],
+  })
+  assert.equal(payload.kpis.total_capacity_gpus, 6)
+  assert.equal(payload.kpis.available_gpus, 4)
+  assert.equal(payload.kpis.maintenance_gpus, 2)
+  assert.deepEqual(payload.listings.map((l) => l.id).sort(), ['l-live', 'l-paused'])
+})
+
 test('buildGpuConsolePayload returns null hardware metrics and empty telemetry points when no live data exists', () => {
   const payload = buildGpuConsolePayload({ range: '6H' })
   assert.equal(payload.kpis.avg_utilization_pct, null)
@@ -473,4 +488,125 @@ test('handleAdminConsoleApi falls back cleanly when gpu_providers lacks onboardi
   assert.equal(providerSelectCalls, 2)
   assert.equal(json.providers.length, 1)
   assert.equal(json.providers[0].name, 'Base Datacenter')
+})
+
+test('buildLlmConsolePayload returns commission_pct, source_url, and updated_at safely without inventing defaults', () => {
+  const nowMs = Date.parse('2026-12-17T10:00:00Z')
+  const payload = buildLlmConsolePayload({
+    range: '24H',
+    nowMs,
+    env: {},
+    endpoints: [
+      {
+        id: 'openrouter/meta/llama-3.3-70b',
+        model: 'meta/llama-3.3-70b',
+        input_usd_per_1m: 0.59,
+        output_usd_per_1m: 0.79,
+        commission_pct: 12.5,
+        source_url: '  https://openrouter.ai/models/meta/llama-3.3-70b  ',
+        updated_at: ' 2026-12-16T18:30:00Z ',
+        enabled: true,
+      },
+      {
+        id: 'groq/openai/gpt-oss-20b',
+        model: 'openai/gpt-oss-20b',
+        input_usd_per_1m: 0.17,
+        output_usd_per_1m: 0.36,
+        commission_pct: null,
+        source_url: '   ',
+        updated_at: '',
+        enabled: true,
+      },
+      {
+        id: 'cerebras/llama-3.1-8b',
+        model: 'llama-3.1-8b',
+        input_usd_per_1m: 0.1,
+        output_usd_per_1m: 0.1,
+        enabled: true,
+      },
+    ],
+    requests: [],
+  })
+
+  const full = payload.models.find((m) => m.id === 'openrouter/meta/llama-3.3-70b')
+  assert.equal(full.commission_pct, 12.5)
+  assert.equal(full.source_url, 'https://openrouter.ai/models/meta/llama-3.3-70b')
+  assert.equal(full.updated_at, '2026-12-16T18:30:00Z')
+  assert.equal(full.input_usd_per_1m, 0.59)
+  assert.equal(full.output_usd_per_1m, 0.79)
+
+  const blank = payload.models.find((m) => m.id === 'groq/openai/gpt-oss-20b')
+  assert.equal(blank.commission_pct, null)
+  assert.equal(blank.source_url, null)
+  assert.equal(blank.updated_at, null)
+
+  const missing = payload.models.find((m) => m.id === 'cerebras/llama-3.1-8b')
+  assert.equal(missing.commission_pct, null)
+  assert.equal(missing.source_url, null)
+  assert.equal(missing.updated_at, null)
+})
+
+test('buildLlmConsolePayload filters requests accurately across 24H, 7D, and 30D ranges', () => {
+  const nowMs = Date.parse('2026-12-21T10:00:00Z')
+  const requests = [
+    {
+      id: 'r-2h',
+      model_name: 'groq/openai/gpt-oss-20b',
+      provider_name: 'groq',
+      input_tokens: 100,
+      output_tokens: 50,
+      latency_ms: 200,
+      status: 'success',
+      cost: 0.1,
+      created_at: '2026-12-21T08:00:00Z',
+    },
+    {
+      id: 'r-4d',
+      model_name: 'groq/openai/gpt-oss-20b',
+      provider_name: 'groq',
+      input_tokens: 400,
+      output_tokens: 200,
+      latency_ms: 300,
+      status: 'success',
+      cost: 0.4,
+      created_at: '2026-12-17T10:00:00Z',
+    },
+    {
+      id: 'r-20d',
+      model_name: 'groq/openai/gpt-oss-20b',
+      provider_name: 'groq',
+      input_tokens: 1000,
+      output_tokens: 500,
+      latency_ms: 400,
+      status: 'success',
+      cost: 1.0,
+      created_at: '2026-12-01T10:00:00Z',
+    },
+    {
+      id: 'r-45d',
+      model_name: 'groq/openai/gpt-oss-20b',
+      provider_name: 'groq',
+      input_tokens: 9999,
+      output_tokens: 9999,
+      latency_ms: 500,
+      status: 'success',
+      cost: 9.9,
+      created_at: '2026-11-06T10:00:00Z',
+    },
+  ]
+
+  const p24 = buildLlmConsolePayload({ range: '24H', nowMs, env: {}, endpoints: [], requests })
+  assert.equal(p24.range, '24H')
+  assert.equal(p24.kpis.total_requests, 1)
+  assert.equal(p24.kpis.total_tokens, 150)
+
+  const p7 = buildLlmConsolePayload({ range: '7D', nowMs, env: {}, endpoints: [], requests })
+  assert.equal(p7.range, '7D')
+  assert.equal(p7.kpis.total_requests, 2)
+  assert.equal(p7.kpis.total_tokens, 750)
+
+  const p30 = buildLlmConsolePayload({ range: '30D', nowMs, env: {}, endpoints: [], requests })
+  assert.equal(p30.range, '30D')
+  assert.equal(p30.kpis.total_requests, 3)
+  assert.equal(p30.kpis.total_tokens, 2250)
 })

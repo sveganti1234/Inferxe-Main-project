@@ -67,6 +67,7 @@ async function requestLlmHealth<T>(path: string, init?: RequestInit): Promise<T>
   }
   const res = await fetch(`${LLM_HEALTH_BASE}${path}`, {
     ...init,
+    credentials: 'include',
     headers,
   })
   if (!res.ok) {
