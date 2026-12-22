@@ -94,7 +94,7 @@ export const PAGE_INDEX = [
   { to: '/solutions', title: 'Solutions', kw: 'developers enterprises researchers use cases' },
   { to: '/pricing', title: 'Pricing', kw: 'cost estimator rates fee inr gpu hour' },
   { to: '/llm-pricing', title: 'LLM Pricing', kw: 'llm pricing tokens inference models rate api' },
-  { to: '/docs', title: 'Docs', kw: 'documentation docs quick start guide api reference inference api keys ssh faq' },
+  { to: '/docs', title: 'Docs', kw: 'documentation docs quick start guide api reference inference api keys ssh faq gpu llm models playground pricing' },
   { to: '/security', title: 'Security & trust', kw: 'security privacy risk reliability monitoring' },
   { to: '/company', title: 'Company', kw: 'company overview automatrix gpu compute decision layer' },
   { to: '/company#about-inferxe', title: 'About Inferxe', kw: 'about inferxe automatrix who we are unified access' },

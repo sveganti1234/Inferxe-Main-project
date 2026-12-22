@@ -28,46 +28,53 @@ export interface DocPage {
   sections: DocSection[]
 }
 
+export type DocProduct = 'gpu' | 'llm'
+
 export interface DocGroup {
   title: string
+  /** Shown only under this product's tab; no product = shared by both. */
+  product?: DocProduct
   items: { slug: string; title: string; soon?: boolean }[]
 }
 
 const CONSOLE = '/dashboard/app'
 
-const CURL = `curl -X POST https://<your-inferxe-host>/api/v1/inference \\
+// The OpenAI-compatible request the LLM portal's API Keys page shows.
+const CURL = `curl https://<your-inferxe-host>/api/v1/chat/completions \\
   -H "Authorization: Bearer $INFERXE_API_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{
-    "prompt": "Explain tensor parallelism in two sentences.",
-    "max_tokens": 300,
-    "temperature": 0.2
-  }'`
+  -d '{"model": "auto", "messages": [{"role": "user", "content": "Hello"}]}'`
 
 const PYTHON = `import os
-import requests
+from openai import OpenAI
 
-response = requests.post(
-    "https://<your-inferxe-host>/api/v1/inference",
-    headers={"Authorization": f"Bearer {os.environ['INFERXE_API_KEY']}"},
-    json={
-        "prompt": "Explain tensor parallelism in two sentences.",
-        "max_tokens": 300,
-        "temperature": 0.2,
-    },
-    timeout=60,
+client = OpenAI(
+    base_url="https://<your-inferxe-host>/api/v1",
+    api_key=os.environ["INFERXE_API_KEY"],
 )
-response.raise_for_status()
-data = response.json()
-print(data["response"])
-print(data["usage"])  # prompt_tokens, completion_tokens, total_tokens`
+response = client.chat.completions.create(
+    model="auto",
+    messages=[{"role": "user", "content": "Explain tensor parallelism in two sentences."}],
+    max_tokens=300,
+)
+print(response.choices[0].message.content)
+print(response.usage)  # prompt_tokens, completion_tokens, total_tokens`
 
 const RESPONSE = `{
-  "success": true,
-  "provider": "…",
+  "id": "chatcmpl-…",
+  "object": "chat.completion",
   "model": "…",
-  "response": "Tensor parallelism splits each layer's weights across GPUs…",
-  "usage": { "prompt_tokens": 14, "completion_tokens": 52, "total_tokens": 66 }
+  "provider": "…",
+  "choices": [
+    {
+      "index": 0,
+      "message": { "role": "assistant", "content": "Tensor parallelism splits each layer's weights across GPUs…" },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": { "prompt_tokens": 14, "completion_tokens": 52, "total_tokens": 66 },
+  "cost": 0.0123,
+  "currency": "INR"
 }`
 
 export const DOC_PAGES: DocPage[] = [
@@ -115,18 +122,18 @@ export const DOC_PAGES: DocPage[] = [
         id: 'explore',
         title: 'Explore GPUs and models',
         blocks: [
-          { p: 'Open the GPU marketplace to see the GPU capacity on offer, and the LLM catalog for open-weight model specifications.' },
+          { p: 'Open the GPU marketplace in the console to see the GPU capacity on offer.' },
           { shot: '/docs/gpus.webp', url: '/dashboard/app/gpus', alt: 'The GPU marketplace' },
-          { p: 'The catalog includes a GPU memory estimator (Estimate fit) to check whether a model fits a GPU before you plan anything. See Choosing a GPU for how it works.' },
-          { shot: '/docs/models.webp', url: '/llm/models', alt: 'The LLM catalog with Estimate fit buttons' },
+          { p: 'For models, open the LLM catalog in the LLM portal: model specifications and live per-token prices for the models Inferxe serves. See Model catalogue in LLM Docs.' },
+          { shot: '/docs/llm-models.webp', url: '/llm/models', alt: 'The LLM catalog in the LLM portal' },
         ],
       },
       {
         id: 'api-key',
         title: 'Create an API key',
         blocks: [
-          { p: 'Go to API keys and click Create Demo Key. Copy the key straight away: the full key is shown only once. Store it as an environment variable rather than in your code.' },
-          { shot: '/docs/api-keys.webp', url: '/dashboard/app/api-keys', alt: 'The API keys page with no keys yet' },
+          { p: 'In the LLM portal, open API Keys, click Create API key, name the key and click Create key. Copy it straight away: the full key is shown only once. Store it as an environment variable rather than in your code.' },
+          { shot: '/docs/llm-api-keys.webp', url: '/llm/api-keys', alt: 'The API Keys page in the LLM portal with no keys yet' },
           { code: 'export INFERXE_API_KEY="<your key>"', lang: 'bash' },
         ],
       },
@@ -134,20 +141,19 @@ export const DOC_PAGES: DocPage[] = [
         id: 'first-request',
         title: 'Send your first request',
         blocks: [
-          { p: 'Send a prompt to the inference API with your key as a bearer token:' },
+          { p: 'Send a chat request to the OpenAI-compatible API with your key as a bearer token. "model": "auto" lets Inferxe choose the model:' },
           { code: CURL, lang: 'bash', title: 'cURL' },
-          { p: 'You can also try a request from the browser in the Inference playground: paste your key, write a prompt and run it. Full details are in the Inference API reference.' },
-          { shot: '/docs/playground.webp', url: '/dashboard/app/playground', alt: 'The Inference playground in demo mode' },
-          { note: 'The inference API currently runs in demo mode: replies are simulated rather than generated by a model, but requests still use your key and are recorded in your usage.' },
+          { p: 'You can also try prompts from the browser in the LLM portal’s Playground. Full details are in the Inference API reference.' },
+          { shot: '/docs/llm-playground.webp', url: '/llm/playground', alt: 'The Playground in the LLM portal' },
+          { note: 'Paid models are charged to your wallet per token; free models cost nothing. See Billing & wallet.' },
         ],
       },
       {
         id: 'usage',
         title: 'Check your usage',
         blocks: [
-          { p: 'Usage & Analytics shows request, token, latency and spend metrics for the last 24 hours, 7 days or 30 days.' },
-          { shot: '/docs/usage.webp', url: '/dashboard/app/usage', alt: 'The Usage & Analytics page' },
-          { note: 'In the current demo these figures are illustrative sample metrics, not your account’s real usage.' },
+          { p: 'Billing in the LLM portal shows your credit balance, recorded LLM spend, spend by model and wallet transactions. Orders & History lists every request with its cost.' },
+          { shot: '/docs/llm-billing.webp', url: '/llm/billing', alt: 'The Billing & credits page in the LLM portal' },
         ],
       },
     ],
@@ -166,11 +172,10 @@ export const DOC_PAGES: DocPage[] = [
             list: [
               'Overview — a summary of your workspace.',
               'GPU marketplace — GPU capacity that providers have listed.',
-              'LLM catalog — open-weight model specifications and the GPU memory estimator.',
               'Inference playground — try the inference API from the browser.',
               'API keys — create and revoke keys for the inference API.',
               'SSH keys — register SSH public keys on your account.',
-              'Usage & Analytics — request, token, latency and spend metrics (illustrative in the current demo).',
+              'Usage & Analytics — usage and spend built from your recorded deployments and wallet ledger.',
               'Billing & wallet — your balance and transactions.',
               'Settings and Profile — your name, password and account details.',
             ],
@@ -200,7 +205,7 @@ export const DOC_PAGES: DocPage[] = [
   {
     slug: 'choosing-a-gpu',
     title: 'Choosing a GPU',
-    lead: 'Use the GPU marketplace and the memory estimator to find a GPU that fits your model.',
+    lead: 'Use the GPU marketplace to find GPU capacity that fits your workload.',
     sections: [
       {
         id: 'marketplace',
@@ -209,15 +214,6 @@ export const DOC_PAGES: DocPage[] = [
           { p: 'The marketplace lists GPU capacity with its VRAM, architecture, location and status. Filter by hardware family, provider or region, sort by price, and save listings to your wishlist.' },
           { shot: '/docs/gpus.webp', url: '/dashboard/app/gpus', alt: 'The GPU marketplace' },
           { note: 'Until providers publish live capacity, the marketplace shows a clearly labelled sample dataset so you can see how listings look.' },
-        ],
-      },
-      {
-        id: 'estimator',
-        title: 'GPU memory estimator',
-        blocks: [
-          { p: 'In the LLM catalog, click Estimate fit on a model. The estimator sizes it as model weights plus KV cache plus runtime overhead, and compares that with 90% of each GPU’s memory.' },
-          { shot: '/docs/models.webp', url: '/llm/models', alt: 'The LLM catalog' },
-          { note: 'This is a rough planning figure, not a guarantee. The decode speed shown is a theoretical upper bound from memory bandwidth, not a benchmark.' },
         ],
       },
     ],
@@ -249,14 +245,15 @@ export const DOC_PAGES: DocPage[] = [
   {
     slug: 'inference-api',
     title: 'Inference API',
-    lead: 'Send a prompt and get a completion with one authenticated POST request.',
+    lead: 'An OpenAI-compatible chat completions API: one endpoint and one key for every model Inferxe serves.',
     sections: [
       {
         id: 'endpoint',
         title: 'Endpoint and authentication',
         blocks: [
-          { code: 'POST /api/v1/inference\nAuthorization: Bearer <INFERXE_API_KEY>\nContent-Type: application/json', lang: 'http' },
-          { p: 'Use a key from the API keys page — not your console sign-in. The API keys page shows the full endpoint URL for your account.' },
+          { code: 'POST /api/v1/chat/completions\nAuthorization: Bearer <INFERXE_API_KEY>\nContent-Type: application/json', lang: 'http' },
+          { p: 'Use a key from API Keys in the LLM portal, not your sign-in. Because the API is OpenAI-compatible, you can point any OpenAI SDK at the base URL https://<your-inferxe-host>/api/v1.' },
+          { p: 'Optionally send an Idempotency-Key header: a retried request with the same key is rejected (409) instead of being run and charged twice.' },
         ],
       },
       {
@@ -267,28 +264,50 @@ export const DOC_PAGES: DocPage[] = [
             table: {
               head: ['Field', 'Type', 'Description'],
               rows: [
-                ['prompt', 'string, required', 'The text to send to the model.'],
-                ['max_tokens', 'integer, 1–4096', 'Optional. Maximum tokens to generate.'],
-                ['temperature', 'number, 0–2', 'Optional. Higher values give more varied output.'],
+                ['model', 'string, required', '"auto" lets Inferxe choose; a model name routes it across providers; "<provider>/<model>" uses that provider only.'],
+                ['messages', 'array, required', '1–50 messages with role system, user or assistant; at least one user message.'],
+                ['max_tokens', 'integer, 1–4096', 'Optional, default 1024. Maximum tokens to generate.'],
+                ['temperature', 'number, 0–2', 'Optional, default 0.7. Higher values give more varied output.'],
+                ['stream', 'boolean', 'Optional, default false. Stream the reply as server-sent events.'],
+                ['route', 'string', 'Optional: "cheapest" (default) or "fastest", when several providers serve the model.'],
               ],
             },
           },
-          { note: 'The service currently chooses the model itself; a model name in the request is not used. Every response reports the model that actually ran.' },
+          {
+            list: [
+              'A conversation can be up to 100,000 characters in total.',
+              'User messages can include images (inline PNG, JPEG or WebP; up to 8 images and 8 MB) for models that accept them.',
+              'Other OpenAI fields are accepted and ignored.',
+            ],
+          },
+          { note: 'Free models are used only when you name them. "auto" and routing never pick a free model for you.' },
         ],
       },
       {
         id: 'response',
         title: 'Response',
-        blocks: [{ code: RESPONSE, lang: 'json' }],
+        blocks: [
+          { p: 'The response follows the OpenAI chat completion format, plus the provider that answered and what the request cost in INR (cost, input_cost, output_cost, currency). The figures below are an example.' },
+          { code: RESPONSE, lang: 'json' },
+          { p: 'With "stream": true you receive chat.completion.chunk events. The last event has the usage and cost, followed by data: [DONE].' },
+        ],
+      },
+      {
+        id: 'models',
+        title: 'List models',
+        blocks: [
+          { code: 'GET /api/v1/models', lang: 'http' },
+          { p: 'Returns every model you can call, including "auto", with its input and output price in INR per 1M tokens. An unknown model name returns 404.' },
+        ],
       },
       {
         id: 'examples',
         title: 'Examples',
         blocks: [
           { code: CURL, lang: 'bash', title: 'cURL' },
-          { code: PYTHON, lang: 'python', title: 'Python' },
-          { p: 'Or try it without code in the Inference playground:' },
-          { shot: '/docs/playground.webp', url: '/dashboard/app/playground', alt: 'The Inference playground' },
+          { code: PYTHON, lang: 'python', title: 'Python (OpenAI SDK)' },
+          { p: 'Or try prompts without code in the LLM portal’s Playground:' },
+          { shot: '/docs/llm-playground.webp', url: '/llm/playground', alt: 'The Playground in the LLM portal' },
         ],
       },
       {
@@ -299,11 +318,15 @@ export const DOC_PAGES: DocPage[] = [
             table: {
               head: ['Status', 'Meaning'],
               rows: [
-                ['401', 'The API key was rejected: it may be invalid, revoked or expired.'],
-                ['403', 'This account is not allowed to run inference.'],
+                ['401', 'The API key is missing or was rejected: it may be invalid, revoked or expired.'],
+                ['402', 'Not enough wallet credits for a paid model, or your monthly spending limit is reached. Nothing is charged.'],
+                ['403', 'The key is not allowed to run inference.'],
+                ['404', 'Unknown model. List models with GET /api/v1/models.'],
+                ['409', 'The Idempotency-Key was already used.'],
                 ['422', 'The request body is invalid — check the fields above.'],
-                ['429', 'Rate limited. Wait a moment and try again.'],
-                ['502 / 503', 'The inference service or its model provider is temporarily unavailable.'],
+                ['429', 'Rate limited. Wait (see the Retry-After header) and try again.'],
+                ['502', 'Every provider tried for the model failed.'],
+                ['503', 'The model or its provider is not enabled, or the service is busy. Try again.'],
                 ['504', 'The model provider timed out. Try again.'],
               ],
             },
@@ -321,8 +344,16 @@ export const DOC_PAGES: DocPage[] = [
         id: 'create',
         title: 'Create a key',
         blocks: [
-          { p: 'On the API keys page, click Create Demo Key and copy the key immediately. The full key is shown only once; afterwards the console shows only a masked version.' },
-          { shot: '/docs/api-keys.webp', url: '/dashboard/app/api-keys', alt: 'The API keys page' },
+          { p: 'In the LLM portal, open API Keys and click Create API key. Give the key a name, click Create key, then Copy key. This is the only time the full key is shown: Inferxe stores only a hash.' },
+          { shot: '/docs/llm-api-keys.webp', url: '/llm/api-keys', alt: 'The API Keys page in the LLM portal' },
+          { p: 'One key works for every model and provider on Inferxe. Requests made with a key are billed to your account. Keys start with inf_live_.' },
+        ],
+      },
+      {
+        id: 'list',
+        title: 'Your keys',
+        blocks: [
+          { p: 'The list shows each key’s name, when it was created, when it was last used and whether it is Active or Revoked. The same keys appear on the API Keys page of the GPU console.' },
         ],
       },
       {
@@ -341,28 +372,44 @@ export const DOC_PAGES: DocPage[] = [
       {
         id: 'revoke',
         title: 'Revoke a key',
-        blocks: [{ p: 'Revoke a key from the API keys page. Requests using it are then rejected with a 401 error.' }],
+        blocks: [{ p: 'Click Revoke next to a key and confirm with Revoke key. Requests using it are rejected immediately with a 401 error. This cannot be undone.' }],
       },
     ],
   },
   {
     slug: 'billing',
     title: 'Billing & wallet',
-    lead: 'How the wallet and usage charges work today.',
+    lead: 'How your wallet works and how model calls are charged per token.',
     sections: [
       {
         id: 'wallet',
         title: 'Wallet',
         blocks: [
-          { p: 'Billing & wallet shows your balance and transaction history. Add money credits your wallet straight away as a demo — no real payment is taken, and real payments are not available yet.' },
-          { shot: '/docs/billing.webp', url: '/dashboard/app/billing', alt: 'The Billing & wallet page' },
+          { p: 'Your account has one wallet of credits in INR. Top it up with Add credits on the Billing page of the LLM portal (or Billing & wallet in the GPU console). Where online payments are enabled you pay with Paytm, and credits are added once Paytm confirms the payment. Where demo top-ups are enabled, credits are added without a payment.' },
+          { shot: '/docs/llm-billing.webp', url: '/llm/billing', alt: 'The Billing & credits page in the LLM portal' },
         ],
       },
       {
-        id: 'pricing',
-        title: 'Inference pricing',
+        id: 'tokens',
+        title: 'Per-token billing',
         blocks: [
-          { p: 'Pricing is not configured yet. Inference requests are recorded without a cost and are not charged to your wallet, so the console shows “Pricing not configured” instead of a number.' },
+          { p: 'Each model has an input and an output rate in INR per 1M tokens, with Inferxe’s commission included. A request costs its input tokens at the input rate plus its output tokens at the output rate. Free models cost ₹0.' },
+          {
+            list: [
+              'Before a paid model is called, Inferxe holds the most the request could cost on your wallet.',
+              'When the reply finishes, the actual cost is charged once and the rest of the hold is released.',
+              'If your balance cannot cover a paid request, it is refused with 402 and nothing is charged.',
+              'If you set a monthly spending limit and reach it, paid requests are refused with 402.',
+            ],
+          },
+          { p: 'Rates are on the Pricing page. Every API response includes what the request cost.' },
+        ],
+      },
+      {
+        id: 'history',
+        title: 'Where to see charges',
+        blocks: [
+          { p: 'Billing in the LLM portal shows recorded LLM spend, spend by model and every wallet transaction. Orders & History lists each request with its cost.' },
         ],
       },
     ],
@@ -383,7 +430,7 @@ export const DOC_PAGES: DocPage[] = [
       {
         id: 'which-model',
         title: 'Which model answers my requests?',
-        blocks: [{ p: 'The inference service currently chooses the model. Every response reports the model that actually ran.' }],
+        blocks: [{ p: 'The one you name in the model field. With "auto", Inferxe chooses. Every response reports the model and provider that answered.' }],
       },
       {
         id: 'deploy',
@@ -393,7 +440,7 @@ export const DOC_PAGES: DocPage[] = [
       {
         id: 'playground',
         title: 'Why is the playground disabled?',
-        blocks: [{ p: 'It runs only when the inference service reports that its model provider is configured. When it is not, running is disabled and the console says why. Nothing is ever simulated.' }],
+        blocks: [{ p: 'The Playground answers only when a model provider is configured on the server; otherwise it says Chat is unavailable. If the server runs in demo mode, the Playground says so and its replies are simulated.' }],
       },
       {
         id: 'account',
@@ -418,6 +465,215 @@ export const DOC_PAGES: DocPage[] = [
       },
     ],
   },
+
+  // LLM portal (/llm). Screenshots: public/docs/llm-*.webp, captured from the portal (account name hidden).
+  {
+    slug: 'llm-overview',
+    title: 'LLM portal overview',
+    lead: 'The LLM portal is where you browse models, try them in the Playground, create API keys and manage credits.',
+    sections: [
+      {
+        id: 'open',
+        title: 'Open the portal',
+        blocks: [
+          { p: 'Go to /llm. If you are not signed in, you are taken to the sign-in screen and returned to the portal afterwards.' },
+          { p: 'The first time you open it, the portal asks which account to use: Continue as <your name>, or Use another account.' },
+        ],
+      },
+      {
+        id: 'sections',
+        title: 'Portal sections',
+        blocks: [
+          {
+            list: [
+              'Overview — your credit balance and inference activity.',
+              'LLM Catalog — model specifications and live prices for the models Inferxe serves.',
+              'Wishlist — models you have saved.',
+              'Playground — chat with the models from the browser.',
+              'API Keys — create and revoke keys for the OpenAI-compatible API.',
+              'Orders & History — your inference records, usage costs and wallet activity.',
+              'Billing — credits, LLM spend, per-token pricing and transactions.',
+              'Settings & Account — your account details.',
+              'Support — support requests are not open yet.',
+            ],
+          },
+        ],
+      },
+      {
+        id: 'dashboard',
+        title: 'The overview page',
+        blocks: [
+          { shot: '/docs/llm-overview.webp', url: '/llm', alt: 'The LLM portal overview' },
+          { p: 'The overview shows your credit balance (in INR, with a Low balance tag and an Add credits link), your recorded spend, tokens used and requests, and your top models. These figures come from your account.' },
+          { note: 'The “Spend and tokens per day” chart and “Recent requests” stay empty for now. The portal never shows sample figures.' },
+        ],
+      },
+      {
+        id: 'api',
+        title: 'Calling models from code',
+        blocks: [
+          { p: 'Keys from the portal’s API Keys page work with the OpenAI-compatible API. Use "model": "auto" to let Inferxe choose, or a model name from the catalogue:' },
+          { code: CURL, lang: 'bash', title: 'cURL' },
+          { p: 'Requests made with a key are billed to your account.' },
+        ],
+      },
+    ],
+  },
+  {
+    slug: 'llm-models',
+    title: 'Model catalogue',
+    lead: 'Browse and compare models, and see live prices for the ones Inferxe serves.',
+    sections: [
+      {
+        id: 'browse',
+        title: 'Browse and search',
+        blocks: [
+          { p: 'The LLM Catalog (/llm/models) lists models with their parameters, family, weights size and KV cache per token. Search by model, family or architecture, or filter by family.' },
+          { p: 'For each model Inferxe serves, the card shows the cheapest live input and output price per 1M tokens and a Try in Playground button. Other models show “Not served on Inferxe yet”.' },
+          { shot: '/docs/llm-models.webp', url: '/llm/models', alt: 'The LLM catalog' },
+          { note: 'Model sizes are static reference figures. Prices are live from the gateway.' },
+        ],
+      },
+      {
+        id: 'compare',
+        title: 'Compare models',
+        blocks: [{ p: 'Click Compare on up to three models to see their family, parameters, architecture and KV cache per token side by side. You can also save a model to your Wishlist.' }],
+      },
+      {
+        id: 'details',
+        title: 'Model details',
+        blocks: [
+          { p: 'Open a model to see its description, endpoint, an API usage example, its price per 1M tokens from each provider (the cheapest is tagged) and its details. Details that are not known are shown as “Not verified”. Try it out opens the Playground with that model pinned.' },
+          { note: 'Models that Inferxe does not serve have no endpoint or price; their details are for planning a self-hosted deployment. The Deploy button opens the GPU console, where deploying a model is not available yet.' },
+        ],
+      },
+    ],
+  },
+  {
+    slug: 'llm-playground',
+    title: 'Playground',
+    lead: 'Chat with the models Inferxe serves, from the browser.',
+    sections: [
+      {
+        id: 'routing',
+        title: 'Automatic routing or a pinned model',
+        blocks: [
+          { p: 'By default, auto routing picks a model for each message. To use one model, click Try in Playground in the catalogue; the Playground then says which model it is pinned to.' },
+          { p: 'Each reply shows the provider, the model that answered and the tokens it used.' },
+          { shot: '/docs/llm-playground.webp', url: '/llm/playground', alt: 'The Playground with suggested prompts' },
+        ],
+      },
+      {
+        id: 'chat',
+        title: 'Sending messages',
+        blocks: [
+          { p: 'Pick a suggested prompt or type your own and press Enter. Use Stop to end a reply early and New chat to start again.' },
+          {
+            table: {
+              head: ['Limit', 'Value'],
+              rows: [
+                ['Message length', '4,000 characters'],
+                ['Messages per conversation', '20'],
+                ['Conversation length', '100,000 characters'],
+                ['Reply length', '1,024 tokens'],
+              ],
+            },
+          },
+          { note: 'Conversations are not saved. Do not share passwords or personal data. There are no temperature or system-prompt controls yet.' },
+        ],
+      },
+      {
+        id: 'errors',
+        title: 'When the Playground cannot answer',
+        blocks: [
+          {
+            table: {
+              head: ['Message', 'Meaning'],
+              rows: [
+                ['Demo mode', 'The server has no model key, so replies are simulated and no model is called.'],
+                ['Chat is unavailable', 'No model provider is configured on the server.'],
+                ['Insufficient wallet credits', 'Add credits in Billing to continue.'],
+                ['Too many requests', 'Wait a moment and try again.'],
+                ['Took too long', 'The model timed out. Try again.'],
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  },
+  {
+    slug: 'llm-usage-billing',
+    title: 'Usage & billing',
+    lead: 'Your credits, LLM spend and wallet activity, on the Billing page of the LLM portal.',
+    sections: [
+      {
+        id: 'credits',
+        title: 'Credits',
+        blocks: [
+          { p: 'Paid model calls deduct from your credit balance in INR. Free-tier models cost ₹0. How each request is charged is explained in Billing & wallet.' },
+          { shot: '/docs/llm-billing.webp', url: '/llm/billing', alt: 'The Billing & credits page' },
+          { p: 'Click Add credits to top up. Where online payments are enabled you pay with Paytm, and the credits are added once Paytm confirms the payment. Where demo top-ups are enabled, credits are added without a payment.' },
+        ],
+      },
+      {
+        id: 'spend',
+        title: 'Spend and usage',
+        blocks: [
+          {
+            list: [
+              'Recorded LLM spend and LLM spend by model.',
+              'Per-token model pricing — input and output prices per 1M tokens.',
+              'Wallet transactions, filterable by credits and charges.',
+              'Payment gateway orders.',
+            ],
+          },
+          { p: 'Orders & History lists every inference request with its cost, and can be filtered by date, status, model and provider.' },
+        ],
+      },
+      {
+        id: 'limit',
+        title: 'Spending limit and alerts',
+        blocks: [
+          { p: 'Set an optional monthly spending limit in INR and turn on low-balance and spending alerts. Once the limit is reached, paid requests are refused with a 402 error.' },
+          { note: 'Invoices are not available yet.' },
+        ],
+      },
+    ],
+  },
+  {
+    slug: 'llm-pricing',
+    title: 'Pricing',
+    lead: 'Live per-token rates for the models on the Inferxe gateway.',
+    sections: [
+      {
+        id: 'rates',
+        title: 'Token rates',
+        blocks: [
+          { p: 'The public LLM pricing page (/llm-pricing) lists customer rates in INR per 1M tokens, commission included. Switch between input and output rates, search, filter by provider and sort.' },
+          { shot: '/docs/llm-pricing.webp', url: '/llm-pricing', alt: 'Live token rates on the LLM pricing page' },
+          { p: 'The same rates appear in the catalogue and under Per-token model pricing on the Billing page.' },
+        ],
+      },
+      {
+        id: 'tiers',
+        title: 'Billing tiers',
+        blocks: [
+          {
+            table: {
+              head: ['Tier', 'Meaning'],
+              rows: [
+                ['Pay-as-you-go', 'Charged per token from your credits.'],
+                ['Free (dev & testing)', 'No charge (₹0).'],
+                ['Unpriced', 'No rate is configured, so the model is shown as Unavailable.'],
+              ],
+            },
+          },
+          { p: 'A model whose provider is not configured is shown as “Provider not configured”.' },
+        ],
+      },
+    ],
+  },
 ]
 
 export const DOC_GROUPS: DocGroup[] = [
@@ -431,6 +687,7 @@ export const DOC_GROUPS: DocGroup[] = [
   },
   {
     title: 'Guides',
+    product: 'gpu',
     items: [
       { slug: 'choosing-a-gpu', title: 'Choosing a GPU' },
       { slug: 'ssh-keys', title: 'SSH keys' },
@@ -438,11 +695,31 @@ export const DOC_GROUPS: DocGroup[] = [
     ],
   },
   {
+    title: 'LLM portal',
+    product: 'llm',
+    items: [
+      { slug: 'llm-overview', title: 'Overview' },
+      { slug: 'llm-models', title: 'Model catalogue' },
+      { slug: 'llm-playground', title: 'Playground' },
+      { slug: 'llm-fine-tuning', title: 'Fine-tuning', soon: true },
+      { slug: 'llm-deployments', title: 'Model deployment', soon: true },
+    ],
+  },
+  {
     title: 'API reference',
+    product: 'llm',
     items: [
       { slug: 'inference-api', title: 'Inference API' },
       { slug: 'api-keys', title: 'API keys' },
       { slug: 'python-sdk', title: 'Python SDK', soon: true },
+    ],
+  },
+  {
+    title: 'Usage & pricing',
+    product: 'llm',
+    items: [
+      { slug: 'llm-usage-billing', title: 'Usage & billing' },
+      { slug: 'llm-pricing', title: 'Pricing' },
     ],
   },
   {
