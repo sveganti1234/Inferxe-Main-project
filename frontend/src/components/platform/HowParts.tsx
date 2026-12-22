@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion'
 import { Activity, Gauge, ListChecks, Plug, RefreshCw, ScanSearch, ServerCog, type LucideIcon } from 'lucide-react'
 import { modelById } from '../../data/gpus'
@@ -88,10 +88,11 @@ export function TraceCard() {
 }
 
 /* ── Five stages, told as a scroll story with a sticky visual ── */
-type Status = 'live' | 'next' | 'later'
+export type Status = 'live' | 'next' | 'later'
 const STATUS_LABEL: Record<Status, string> = { live: 'Live today', next: 'Coming next', later: 'Later' }
 
-export const STAGES: { icon: LucideIcon; title: string; body: string; status: Status }[] = [
+export type Stage = { icon: LucideIcon; title: string; body: string; status: Status }
+export const STAGES: Stage[] = [
   {
     icon: ListChecks,
     title: 'Describe the workload',
@@ -252,7 +253,8 @@ function LearnVisual() {
 
 const VISUALS = [DescribeVisual, FilterVisual, ScoreVisual, AdapterVisual, LearnVisual]
 
-export function StageStory() {
+/** Scroll story; other pages pass their own stages with one visual per stage. */
+export function StageStory({ stages = STAGES, visuals = VISUALS }: { stages?: Stage[]; visuals?: ComponentType[] } = {}) {
   const [active, setActive] = useState(0)
   const refs = useRef<(HTMLElement | null)[]>([])
   useEffect(() => {
@@ -262,15 +264,15 @@ export function StageStory() {
     refs.current.forEach((el) => el && io.observe(el))
     return () => io.disconnect()
   }, [])
-  const Visual = VISUALS[active]
+  const Visual = visuals[active]
   return (
     <div className="hw-story">
       <div className="hw-story__stick">
         <Tilt strength={0.3}>
           <div className="hw-stage">
             <div className="hw-stage__head">
-              <span>Step {active + 1} of 5</span>
-              <span className={`hw-pill hw-pill--${STAGES[active].status}`}>{STATUS_LABEL[STAGES[active].status]}</span>
+              <span>Step {active + 1} of {stages.length}</span>
+              <span className={`hw-pill hw-pill--${stages[active].status}`}>{STATUS_LABEL[stages[active].status]}</span>
             </div>
             <AnimatePresence mode="wait">
               <motion.div
@@ -284,7 +286,7 @@ export function StageStory() {
               </motion.div>
             </AnimatePresence>
             <div className="hw-stage__dots" aria-hidden>
-              {STAGES.map((_, i) => (
+              {stages.map((_, i) => (
                 <i key={i} className={i === active ? 'is-on' : i < active ? 'is-past' : ''} />
               ))}
             </div>
@@ -292,8 +294,8 @@ export function StageStory() {
         </Tilt>
       </div>
       <ol className="hw-story__steps">
-        {STAGES.map((s, i) => {
-          const V = VISUALS[i]
+        {stages.map((s, i) => {
+          const V = visuals[i]
           return (
             <li key={s.title} ref={(el) => void (refs.current[i] = el)} data-i={i} className={i === active ? 'is-active' : ''}>
               <span className="hw-step__icon">

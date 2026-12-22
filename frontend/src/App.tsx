@@ -16,6 +16,7 @@ const Home = lazy(() => import('./pages/Home'))
 const Platform = lazy(() => import('./pages/Platform'))
 const HowItWorks = lazy(() => import('./pages/HowItWorks'))
 const Gpus = lazy(() => import('./pages/Gpus'))
+const LlmPortal = lazy(() => import('./pages/LlmPortal'))
 const Solutions = lazy(() => import('./pages/Solutions'))
 const Pricing = lazy(() => import('./pages/Pricing'))
 const Security = lazy(() => import('./pages/Security'))
@@ -323,6 +324,7 @@ export default function App() {
               <Route path="/platform" element={<Platform />} />
               <Route path="/how-it-works" element={<HowItWorks />} />
               <Route path="/gpus" element={<Gpus />} />
+              <Route path="/llm-portal" element={<LlmPortal />} />
               <Route path="/solutions" element={<Solutions />} />
               <Route path="/pricing" element={<Pricing />} />
               <Route path="/security" element={<Security />} />

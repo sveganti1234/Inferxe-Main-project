@@ -2,6 +2,7 @@ import {
   Layers,
   Workflow,
   Cpu,
+  MessageSquareCode,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -37,9 +38,10 @@ export const NAV: NavItem[] = [
   {
     label: 'Product',
     items: [
-      { to: '/platform', title: 'Platform', desc: 'Check GPU fit, compare options, call models', icon: Layers },
-      { to: '/how-it-works', title: 'How it works', desc: 'Five steps from request to running GPU', icon: Workflow },
+      { to: '/platform', title: 'Platform', desc: 'Rent GPUs or call LLMs from one account', icon: Layers },
+      { to: '/how-it-works', title: 'How it works', desc: 'How GPUs are chosen and LLM calls are billed', icon: Workflow },
       { to: '/gpus', title: 'GPU catalogue', desc: 'GPU specs, fit calculator and rates', icon: Cpu },
+      { to: '/llm-portal', title: 'LLM Portal', desc: 'Many models, one API key, pay per token', icon: MessageSquareCode },
     ],
   },
   { label: 'Solutions', to: '/solutions' },
@@ -56,6 +58,7 @@ export const FOOTER_COLS = [
       { to: '/platform', label: 'Platform' },
       { to: '/how-it-works', label: 'How it works' },
       { to: '/gpus', label: 'GPU catalogue' },
+      { to: '/llm-portal', label: 'LLM Portal' },
       { to: '/pricing', label: 'Pricing' },
     ],
   },
@@ -83,6 +86,7 @@ export const PAGE_INDEX = [
   { to: '/', title: 'Home', kw: 'overview inferxe one api many gpu providers' },
   { to: '/platform', title: 'Platform', kw: 'marketplace gpu fit recommendation compare providers deploy model api notebooks cost adapter vllm' },
   { to: '/how-it-works', title: 'How it works', kw: 'workflow architecture lifecycle simulator pipeline' },
+  { to: '/llm-portal', title: 'LLM Portal', kw: 'llm models api key playground tokens openai compatible' },
   { to: '/gpus', title: 'GPU catalogue', kw: 'nvidia l4 l40s h100 h200 b200 gb200 vram calculator' },
   { to: '/solutions', title: 'Solutions', kw: 'developers enterprises researchers use cases' },
   { to: '/pricing', title: 'Pricing', kw: 'cost estimator rates fee inr gpu hour' },

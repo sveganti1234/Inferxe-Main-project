@@ -268,8 +268,10 @@ export default function UsersList() {
                           </div>
                           <div>
                             <div style={{ fontWeight: 600, color: 'var(--ink)' }}>{u.fullName}</div>
-                            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--ink-3)' }}>
-                              @{u.username} · {u.email}
+                            {/* Long generated handles (@cust_<uuid>) must wrap, or they push the Actions column off-screen. */}
+                            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--ink-3)', maxWidth: 260, overflowWrap: 'anywhere' }}>
+                              <div>@{u.username}</div>
+                              <div>{u.email}</div>
                             </div>
                           </div>
                         </div>
