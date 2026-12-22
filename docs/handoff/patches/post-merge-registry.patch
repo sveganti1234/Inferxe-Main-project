@@ -1,0 +1,645 @@
+diff --git a/database/migrations/MIGRATIONS.md b/database/migrations/MIGRATIONS.md
+index e784bb6..f7a67d1 100644
+--- a/database/migrations/MIGRATIONS.md
++++ b/database/migrations/MIGRATIONS.md
+@@ -8,7 +8,7 @@ This records which migration files are reflected in the shared Supabase producti
+ 
+ - **Never rename or renumber a file listed as applied.** Other environments and the documents refer to these names.
+ - **The numbers are not unique.** `004` is used five times and `009` twice. Order within a number is the order in the table below, which is the order of their dependencies.
+-- **The next free number is `042`** (`028` is reserved for the order-status change held for business decisions). Numbers 013-018 are each used twice (two independent chains, 2026-12-01); `database/scripts/migrate.py status` tracks all of them. Take the next number when you add a file, and add a row here in the same commit.
++- **The next free number is `046`** (`028` is reserved for the order-status change held for business decisions). Numbers 013-018 are each used twice (two independent chains, 2026-12-01); `database/scripts/migrate.py status` tracks all of them. Take the next number when you add a file, and add a row here in the same commit.
+ - **New environments:** follow `docs/DATABASE_RECOVERY_CHECKLIST.md`, starting with `000_baseline_schema.sql`.
+ - **Test every new or changed migration** with `py -3.12 database/scripts/test_migrations.py`, which builds temporary local databases only, and add its file to the `APPLIED` or `PROPOSED` list in that script. Details are in the recovery checklist, section F.
+ - **Apply nothing to production without the owner's and the database owner's approval.** Run each file's pre-check first and record the result here.
+@@ -68,10 +68,14 @@ This records which migration files are reflected in the shared Supabase producti
+ | 036_refund_link_counts_only_effective_credits.sql | Anjana | **NOT applied** | Added 2026-12-12. Needs 033. **Applied to inferxe_Development 2026-12-12** (live verification 30/30; rehearsed 43/43, rollback exact; local suite 327/0/2). Replaces only the function `wallet_transactions_refund_link()`: 033 counted linked credits with status `failed`/`reversed` against a debit's refundable amount, so the refund route's failure record was refused (IXL05) and a recorded failed attempt used up headroom for a later legitimate refund. The same-customer / credit-against-a-debit rule still applies to every linked row; the amount cap now ignores `failed` and `reversed` rows (every other status, including NULL, still counts). No row changed. Found by the live HTTP validation. Rollback: re-run section C of 033 (its function text). |
+ | 037_llm_reservation_source_and_subpaisa_carry.sql | Phase 2 Stage 1 (2026-12-15) | **NOT applied (draft)** | Proposed Phase 2 migration (needs 025 and 032): sets `source = 'llm_inference'` and `transaction_reference` on `llm_inference` settlements in `wallet_settle`; adds `wallet_subpaisa_balances`, append-only `wallet_subpaisa_entries`, and `wallet_settle_llm_usage()`. |
+ | 038_saved_llm_models.sql | LLM portal | **NOT applied (draft)** | Creates the service-role-only, customer-scoped `saved_llm_models` table for persistent LLM model wishlists. Included in `000_baseline_schema.sql` for new environments; this migration supports existing databases. No production application approval recorded. |
+-| 038_gpu_prepaid_billing_and_coupons.sql | Prepaid GPU Billing (2026-12-15) | **NOT applied on prod** | Added 2026-12-15 (**applied to inferxe_Development 2026-12-15**). Needs 024, 025, 027, 032. Extends `wallet_reserve()` TTL ceiling up to 8 days (`691,200s`) for `kind='gpu_runtime'`; adds `coupons` (`INFERXE10`, `FRIEND15`, `LAUNCH50`) and `coupon_redemptions`; adds `duration_hours`, `reserved_until`, `wallet_reservation_id`, `order_id`, `coupon_code`, `billing_mode` on `deployments`; adds `gpu_settle_reservation()` and `gpu_release_reservation()`. |
+-| 039_provider_onboarding.sql | Provider onboarding | **NOT applied on prod** | Applied to `inferxe_Development`. Extends `public.gpu_providers` with datacenter onboarding columns (`company_name`, `contact_name`, `business_email`, `operating_regions`, `integration_mechanism`, `onboarding_status`, `submitted_at`, `reviewed_at`, `reviewed_by`, `rejection_reason`), checks, indexes, and strict `service_role`-only RLS/grants. Keeps operational `status` separate from `onboarding_status`. |
++| 038_gpu_prepaid_billing_and_coupons.sql | Prepaid GPU Billing (2026-12-15) | **NOT applied on prod** | Added 2026-12-15. The note "applied to inferxe_Development 2026-12-15" is **contradicted by the 2026-12-16 dev schema dump** (none of its tables, columns or functions are there): treat it as **NOT applied on dev** until `migrate.py status` reads it applied (registered 2026-12-17). Before applying: check for duplicate non-null `orders.deployment_id` values (they would break `orders_deployment_key`) and existing `deployments` rows against the new CHECKs. Needs 024, 025, 027, 032. Its seeds have no `max_uses`, `per_user_limit` or `valid_until` (limits are a pending business decision). Extends `wallet_reserve()` TTL ceiling up to 8 days (`691,200s`) for `kind='gpu_runtime'`; adds `coupons` (`INFERXE10`, `FRIEND15`, `LAUNCH50`) and `coupon_redemptions`; adds `duration_hours`, `reserved_until`, `wallet_reservation_id`, `order_id`, `coupon_code`, `billing_mode` on `deployments`; adds `gpu_settle_reservation()` and `gpu_release_reservation()`. |
++| 039_provider_onboarding.sql | Provider onboarding | **NOT applied on prod** | Applied to `inferxe_Development`. Extends `public.gpu_providers` with datacenter onboarding columns (`company_name`, `contact_name`, `business_email`, `operating_regions`, `integration_mechanism`, `onboarding_status`, `submitted_at`, `reviewed_at`, `reviewed_by`, `rejection_reason`), checks, indexes, and strict `service_role`-only RLS/grants. Keeps operational `status` separate from `onboarding_status`. Its `idx_gpu_providers_reviewed_by_fk` (and 040's `idx_gpu_providers_archived_by_fk`) made 022's marker read "not applied"; the 022 marker excludes both since 2026-12-17. |
+ | 040_provider_archival.sql | Provider onboarding | **NOT applied on prod** | Applied to `inferxe_Development`. Adds `archived_at` and `archived_by` (FK to `admin_users(id)`) plus partial/FK indexes on `public.gpu_providers` for safe archival of approved providers or providers with listings, rentals, or financial history. |
+ | 041_serverless_endpoints_and_jobs.sql | Serverless Phase 1 (2026-12-16) | **NOT applied (draft)** | Creates service-role-only, customer-scoped `serverless_endpoints`, `serverless_jobs`, and `serverless_endpoint_events` tables with RLS enabled and idempotency unique indexes. Strictly separate from Dedicated GPU `public.deployments`. |
++| 042_provider_operational_status.sql | Anjana, with Diya (2026-12-17) | **NOT applied anywhere** | Needs 039, 040. `gpu_providers.operational_status` (adds `suspended`; default `pending`) becomes the provider state; legacy `status` is a one-way mirror (trigger + CHECK). A write of `status` alone, or of both columns with different values, fails with IXP01: **ship Diya's provider-route change in the same window** (archive must write `operational_status`). Adds `owner_user_id` (Cognito subject, FK `profiles(user_id)` RESTRICT). Backfill keeps `updated_at`. |
++| 043_gpu_catalogue_listing_source.sql | Anjana (2026-12-17) | **NOT applied anywhere** | Needs 042. `gpu_listings.listing_source` (`platform`/`provider`, existing rows `platform`), provider listings start `paused`, source/provider immutable (IXP02/IXP03), `provider_id` FK SET NULL -> RESTRICT, view `customer_gpu_catalog` (security_invoker, `service_role` SELECT only) as the single customer eligibility rule. |
++| 044_gpu_order_projection.sql | Anjana (2026-12-17) | **NOT applied anywhere** | Needs 038 GPU prepaid. Replaces `gpu_settle_reservation`/`gpu_release_reservation` (same signatures and grants) so the linked order becomes `completed`/`cancelled` in the same transaction, locking `orders` before `wallets`; finished deployment orders never reopen (IXO01). Rollback: its header, then re-run 038. |
++| 045_coupon_reserve.sql | Anjana (2026-12-17) | **NOT applied anywhere** | Needs 038 GPU prepaid. `coupon_reserve` (row lock, database time, limits, idempotent by reservation key), `coupon_attach_redemption`, `coupon_release_redemption`; `service_role` only; adds the two FK indexes 038 left out. Callers must fail closed. |
+ | backend/sql/001_make_profile_avatars_private.sql | Anjana | applied (per checklist) | |
+ 
+ ## Tables created outside migrations (schema drift)
+diff --git a/database/scripts/migrate.py b/database/scripts/migrate.py
+index a1376d8..1ed0c51 100644
+--- a/database/scripts/migrate.py
++++ b/database/scripts/migrate.py
+@@ -1,6 +1,6 @@
+ """
+ Status and one-at-a-time application of the pending migrations (005_admin_permissions, 007, 008, 013-018 in both chains,
+-019, 020, 021, 022, 023, 024, 025, 026, 027, 029, 030, 031, 032, 033, 034, 035, 036, 037, 038; 028 is held for business decisions), for the operator who has the
++019, 020, 021, 022, 023, 024, 025, 026, 027, 029, 030, 031, 032, 033, 034, 035, 036, 037, 038, 038 GPU prepaid, 039-045; 028 is held for business decisions), for the operator who has the
+ approvals. It never reads .env files: the target is MIGRATION_DATABASE_URL, set by hand for the session.
+ 
+   status                       read-only session (refused writes): which migrations are applied, and what each needs
+@@ -152,7 +155,49 @@ PENDING = {
+     "038_saved_llm_models.sql": (
+         "select to_regclass('public.saved_llm_models') is not null",
+         [], "Pending owner/database approval"),
++    # GPU prepaid billing and coupons (upstream). Its MIGRATIONS.md row said "applied to dev 2026-12-15", but the
++    # 2026-12-16 dev schema dump has none of its objects: trust this marker, not the note.
++    "038_gpu_prepaid_billing_and_coupons.sql": (
++        "select to_regclass('public.coupons') is not null and to_regclass('public.coupon_redemptions') is not null "
++        "and to_regprocedure('public.gpu_settle_reservation(text,uuid,uuid,uuid,numeric,text)') is not null "
++        "and to_regprocedure('public.gpu_release_reservation(text,uuid,text)') is not null",
++        ["024_wallet_balance_floor_and_append_only_ledger.sql", "025_wallet_reservations.sql",
++         "027_gpu_usage_billing.sql", "032_wallet_hold_protection.sql"], "Anjana (GPU prepaid owners)"),
++    "039_provider_onboarding.sql": (
++        "select exists (select 1 from information_schema.columns where table_schema = 'public' "
++        "and table_name = 'gpu_providers' and column_name = 'onboarding_status') "
++        "and exists (select 1 from pg_constraint where conname = 'gpu_providers_onboarding_status_check')",
++        [], "Diya (provider onboarding)"),
++    "040_provider_archival.sql": (
++        "select exists (select 1 from information_schema.columns where table_schema = 'public' "
++        "and table_name = 'gpu_providers' and column_name = 'archived_at') "
++        "and exists (select 1 from pg_constraint where conname = 'gpu_providers_archived_by_fkey')",
++        [], "Diya (provider onboarding)"),
++    "041_serverless_endpoints_and_jobs.sql": (
++        "select to_regclass('public.serverless_endpoints') is not null and to_regclass('public.serverless_jobs') is not null "
++        "and to_regclass('public.serverless_endpoint_events') is not null",
++        [], "Serverless owners"),
++    "042_provider_operational_status.sql": (
++        "select exists (select 1 from pg_constraint where conname = 'gpu_providers_status_mirrors_operational') "
++        "and exists (select 1 from pg_trigger where tgname = 'gpu_providers_sync_legacy_status' and not tgisinternal)",
++        ["039_provider_onboarding.sql", "040_provider_archival.sql"], "Anjana and Diya"),
++    "043_gpu_catalogue_listing_source.sql": (
++        "select to_regclass('public.customer_gpu_catalog') is not null "
++        "and exists (select 1 from pg_constraint where conname = 'gpu_listings_listing_source_valid') "
++        "and exists (select 1 from pg_trigger where tgname = 'gpu_listings_guard' and not tgisinternal)",
++        ["042_provider_operational_status.sql"], "Anjana and Diya"),
++    "044_gpu_order_projection.sql": (
++        "select to_regprocedure('public.gpu_lock_deployment_order(text,uuid,uuid)') is not null "
++        "and exists (select 1 from pg_trigger where tgname = 'orders_deployment_status_guard' and not tgisinternal)",
++        ["038_gpu_prepaid_billing_and_coupons.sql"], "Anjana (GPU prepaid owners informed)"),
++    "045_coupon_reserve.sql": (
++        "select to_regprocedure('public.coupon_reserve(text,text,numeric,text,text)') is not null "
++        "and to_regprocedure('public.coupon_release_redemption(text,uuid)') is not null",
++        ["038_gpu_prepaid_billing_and_coupons.sql"], "Anjana (GPU prepaid owners informed)"),
+ }
++# Every dependency must itself be registered, or `apply` could never see it applied.
++_UNREGISTERED = sorted({d for _m, deps, _w in PENDING.values() for d in deps} - set(PENDING))
++assert not _UNREGISTERED, f"dependencies missing from PENDING: {_UNREGISTERED}"
+ NEEDED_BY = {
+     "009_deployment_provider_instances.sql": "GPU provider deployment lifecycle (deployment events and provider instance tracking)",
+     "008_routing_decisions.sql": "GET /api/v1/recommend/decisions (502 without it); POST /recommend records decisions",
+@@ -201,6 +246,18 @@ NEEDED_BY = {
+     "037_llm_reservation_source_and_subpaisa_carry.sql": "Phase 2 LLM reservation settlement source ('llm_inference') and "
+                                                          "persistent sub-paisa carry (wallet_settle_llm_usage)",
+     "038_saved_llm_models.sql": "persistent account-scoped LLM model wishlist",
++    "038_gpu_prepaid_billing_and_coupons.sql": "prepaid GPU deployments: 8-day gpu_runtime holds, coupons, deployment billing "
++                                               "columns, atomic settle/release (the Deployments page needs it)",
++    "039_provider_onboarding.sql": "provider onboarding columns and review workflow (admin provider pages)",
++    "040_provider_archival.sql": "provider archival columns (archive route)",
++    "041_serverless_endpoints_and_jobs.sql": "serverless endpoints, jobs and events",
++    "042_provider_operational_status.sql": "operational_status as the provider state (legacy status mirrored; status-only "
++                                           "writes fail with IXP01: ship Diya's route change with it)",
++    "043_gpu_catalogue_listing_source.sql": "platform/provider listing source, listing guard and customer_gpu_catalog "
++                                            "(the single customer catalogue eligibility rule)",
++    "044_gpu_order_projection.sql": "deployment orders completed/cancelled atomically with settlement/release; finished "
++                                    "deployment orders never reopen (IXO01)",
++    "045_coupon_reserve.sql": "atomic coupon reservation with limits before the wallet hold (fail closed)",
+ }
+ 
+ 
+diff --git a/database/scripts/test_migrations.py b/database/scripts/test_migrations.py
+index 90d0243..2921211 100644
+--- a/database/scripts/test_migrations.py
++++ b/database/scripts/test_migrations.py
+@@ -91,8 +91,13 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
+             # 036: found by the live HTTP validation (failed refund records were refused by 033's trigger).
+             "036_refund_link_counts_only_effective_credits.sql",
+             # 037: Phase 2 Stage 1 LLM reservation source & persistent sub-paisa carry.
+-            "037_llm_reservation_source_and_subpaisa_carry.sql", "038_saved_llm_models.sql",
+-            "041_serverless_endpoints_and_jobs.sql"]
++            "037_llm_reservation_source_and_subpaisa_carry.sql",
++            # GPU prepaid billing and provider onboarding (upstream, registered 2026-12-17); 042-045 (GPU catalogue
++            # reconciliation, 2026-12-17): written and tested locally, not applied anywhere.
++            "038_gpu_prepaid_billing_and_coupons.sql", "038_saved_llm_models.sql", "039_provider_onboarding.sql",
++            "040_provider_archival.sql", "041_serverless_endpoints_and_jobs.sql",
++            "042_provider_operational_status.sql", "043_gpu_catalogue_listing_source.sql",
++            "044_gpu_order_projection.sql", "045_coupon_reserve.sql"]
+ GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
+                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
+ 
+@@ -299,8 +304,9 @@ def recovery(srv, r):
+     print("### 1b. End state")
+     r.ok("56 public tables (32 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+          " llm_model_endpoints, deployment_events, wallet_subpaisa_balances, wallet_subpaisa_entries"
+-         " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables + 3 serverless tables)",
+-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 56)
++         " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables + 3 serverless tables"
++         " + 2 coupon tables from 038 GPU prepaid)",
++         one(cur, "select count(*) from pg_tables where schemaname='public'"), 58)
+     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
+                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
+     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "
+@@ -314,7 +320,7 @@ def recovery(srv, r):
+                   "(select 1 from pg_index i where i.indrelid=c.conrelid and cardinality(c.conkey) <= i.indnkeyatts "
+                   "and (i.indkey::int2[])[0:cardinality(c.conkey)-1] @> c.conkey)"), 0)
+     r.ok("022-037: every numeric column of a public table has a validated check that refuses NaN "
+-         "(19 + 3 from 023 + 5 from 025 + 3 from 027 + 2 from 029 + 5 from 037; still 19 named *_not_nan)",
++         "(19 + 3 from 023 + 5 from 025 + 3 from 027 + 2 from 029 + 5 from 037 + 4 from 038 GPU prepaid; still 19 named *_not_nan)",
+          (one(cur, "select count(*) from information_schema.columns c join information_schema.tables t using (table_schema, table_name) "
+                    "where c.table_schema='public' and t.table_type='BASE TABLE' and c.data_type='numeric'"),
+           one(cur, "select count(*) from information_schema.columns c join information_schema.tables t using (table_schema, table_name) "
+@@ -323,7 +329,7 @@ def recovery(srv, r):
+                    "where k.contype = 'c' and k.convalidated and k.conrelid = format('public.%I', c.table_name)::regclass "
+                    "and a.attname = c.column_name and pg_get_constraintdef(k.oid) like '%NaN%')"),
+           one(cur, "select count(*) from pg_constraint where connamespace='public'::regnamespace and conname like '%\\_not\\_nan'")),
+-         (37, 37, 19))
++         (41, 41, 19))
+     cur.execute("select column_name from information_schema.columns where table_name='inference_requests' and column_name in "
+                 "('requested_model','request_group_id','attempt_no','route','input_cost','output_cost','currency','usd_inr_rate')")
+     r.ok("023: the 8 inference_requests columns", len(cur.fetchall()), 8)
+@@ -600,9 +606,9 @@ def migrate_tool(srv, r):
+ 
+     rc, out = run("status")
+     # 035 reads applied on a server without pg_cron (this local cluster): there is nothing to schedule here.
+-    r.ok("status: all 32 pending migrations (both chains, 005, 019-027, 029-034, 036-037) reported NOT applied; 035 reads "
++    r.ok("status: all 32 pending migrations (both chains, 005, 019-027, 029-034, 036-037) reported NOT applied, plus 038 GPU prepaid and 039-045; 035 reads "
+          "applied without pg_cron and 038 is present from the baseline", (rc, out.count("NOT applied"), "applied      035" in out,
+-         "applied      038" in out), (0, 32, True, True))
++         "applied      038" in out), (0, 40, True, True))
+     rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
+     r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
+          (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
+@@ -635,7 +641,7 @@ def migrate_tool(srv, r):
+     rc, out = run("apply", "023_inference_billing_detail_and_wallet_integrity.sql", "--confirm", "023_inference_billing_detail_and_wallet_integrity.sql")
+     r.ok("apply 023 refused while 022 is missing", (rc != 0, "needs 022_fk_indexes_and_numeric_nan_guards.sql" in out), (True, True))
+     rc, out = run("status")
+-    r.ok("status after: 10 applied including baseline 038, 25 pending", (out.count("NOT applied"), out.count("  applied ")), (25, 10))
++    r.ok("status after: 10 applied including baseline 038, 33 pending", (out.count("NOT applied"), out.count("  applied ")), (33, 10))
+     r.ok("status shows 019's low-traffic warning", "apply at low traffic" in out, True)
+     r.ok("status never writes: no new objects from a status run",
+          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
+@@ -661,7 +667,7 @@ def migrate_tool(srv, r):
+     rc, out = run("apply", "022_fk_indexes_and_numeric_nan_guards.sql", "--confirm", "022_fk_indexes_and_numeric_nan_guards.sql")
+     r.ok("apply 022 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
+     rc, out = run("status")
+-    r.ok("status after 022: 12 applied, 23 pending", (out.count("NOT applied"), out.count("  applied ")), (23, 12))
++    r.ok("status after 022: 12 applied, 31 pending", (out.count("NOT applied"), out.count("  applied ")), (31, 12))
+     name = "023_inference_billing_detail_and_wallet_integrity.sql"
+     rc, out = run("apply", name, "--confirm", name)
+     r.ok("apply 023: applied and verified", (rc, "applied and verified" in out), (0, True))
+@@ -697,8 +703,8 @@ def migrate_tool(srv, r):
+          ("ok", "23514", "23514", "23514", "23514"))
+     cur.execute("rollback")
+     rc, out = run("status")
+-    r.ok("status after 023: 13 applied, 22 pending; 022 still reads applied (023 names do not match its marker)",
+-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (22, 13, True))
++    r.ok("status after 023: 13 applied, 30 pending; 022 still reads applied (023 names do not match its marker)",
++         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (30, 13, True))
+     name = "025_wallet_reservations.sql"
+     rc, out = run("apply", name, "--confirm", name)
+     r.ok("apply 025 refused while 024 is missing", (rc != 0, "needs 024_wallet_balance_floor_and_append_only_ledger.sql" in out), (True, True))
+@@ -720,16 +726,31 @@ def migrate_tool(srv, r):
+     rc, out = run("apply", name, "--confirm", name)
+     r.ok("apply 036 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
+     rc, out = run("status")
+-    r.ok("status after 036: 24 applied, 11 pending; 022 and 023 still read applied",
+-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (11, 24, True, True))
++    r.ok("status after 036: 24 applied, 19 pending; 022 and 023 still read applied",
++         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (19, 24, True, True))
+     name = "037_llm_reservation_source_and_subpaisa_carry.sql"
+     rc, out = run("apply", name, "--confirm", name)
+     r.ok("apply 037: applied and verified", (rc, "applied and verified" in out), (0, True))
+     rc, out = run("apply", name, "--confirm", name)
+     r.ok("apply 037 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
+     rc, out = run("status")
+-    r.ok("status after 037: 25 applied, 10 pending; 022 and 023 still read applied",
+-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (10, 25, True, True))
++    r.ok("status after 037: 25 applied, 18 pending; 022 and 023 still read applied",
++         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (18, 25, True, True))
++    # 038 GPU prepaid, 039-045: dependencies enforced by the tool, and 039/040's idx_*_fk indexes do not flip 022.
++    rc, out = run("apply", "042_provider_operational_status.sql", "--confirm", "042_provider_operational_status.sql")
++    r.ok("apply 042 refused while 039 and 040 are missing",
++         (rc != 0, "needs 039_provider_onboarding.sql, 040_provider_archival.sql" in out), (True, True))
++    rc, out = run("apply", "044_gpu_order_projection.sql", "--confirm", "044_gpu_order_projection.sql")
++    r.ok("apply 044 refused while 038 GPU prepaid is missing",
++         (rc != 0, "needs 038_gpu_prepaid_billing_and_coupons.sql" in out), (True, True))
++    for name in ("039_provider_onboarding.sql", "040_provider_archival.sql", "042_provider_operational_status.sql",
++                 "043_gpu_catalogue_listing_source.sql", "038_gpu_prepaid_billing_and_coupons.sql",
++                 "044_gpu_order_projection.sql", "045_coupon_reserve.sql", "041_serverless_endpoints_and_jobs.sql"):
++        rc, out = run("apply", name, "--confirm", name)
++        r.ok(f"apply {name[:3]} ({name[4:20]}): applied and verified", (rc, "applied and verified" in out), (0, True))
++    rc, out = run("status")
++    r.ok("status after 038-045: 33 applied, 10 pending; 022 and 023 still read applied",
++         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (10, 33, True, True))
+     env.pop("MIGRATION_DATABASE_URL")
+     rc, out = run("status")
+     r.ok("without MIGRATION_DATABASE_URL the tool stops (it never reads .env)", (rc != 0, "MIGRATION_DATABASE_URL" in out), (True, True))
+@@ -1555,6 +1576,389 @@ def wallet_reservations_037(srv, r):
+ 
+ # ── 2. migration 014 on a production-shaped table ────────────────────────────────────────────────────────────────────
+ 
++def gpu_catalogue_042_045(srv, r):
++    """038 GPU prepaid + 039-041 registered; 042 provider status, 043 catalogue, 044 order projection, 045 coupons."""
++    import json
++    import threading
++    import time
++    db = DB_PREFIX + "gpucat"
++    conn = srv.fresh_db(db)
++    cur = conn.cursor()
++    print("### 1j. 042-045: provider operational status, catalogue, deployment order projection, coupon reservation")
++    late = ["042_provider_operational_status.sql", "043_gpu_catalogue_listing_source.sql",
++            "044_gpu_order_projection.sql", "045_coupon_reserve.sql"]
++    for m in APPLIED + PROPOSED:
++        if m == "SEED":
++            cur.execute(SEED_ADMIN)
++            continue
++        if m in late:
++            continue
++        rc, err = srv.psql_file(db, MIGRATIONS / m)
++        assert rc == 0, (m, err)
++
++    def rows(sql, args=()):
++        cur.execute(sql, args)
++        return [tuple(x) for x in cur.fetchall()]
++
++    # Data that exists before 042/043 (dev has admin-created listings and providers in the 4 legacy states).
++    cur.execute("""
++      INSERT INTO public.profiles (user_id, email, full_name) VALUES
++        ('u-a', 'a@example.test', 'A'), ('u-b', 'b@example.test', 'B'), ('u-c', 'c@example.test', 'C'),
++        ('u-own', 'own@example.test', 'Owner');
++      INSERT INTO public.wallets (user_id, balance, currency, updated_at) VALUES
++        ('u-a', 5000.00, 'INR', '2026-12-15T00:00:00Z'), ('u-b', 5000.00, 'INR', '2026-12-15T00:00:00Z');
++      INSERT INTO public.gpu_providers (id, name, slug, status, onboarding_status) VALUES
++        ('00000000-0000-0000-0000-0000000000a1', 'Act', 'act', 'active', 'approved'),
++        ('00000000-0000-0000-0000-0000000000a2', 'Ina', 'ina', 'inactive', 'draft'),
++        ('00000000-0000-0000-0000-0000000000a3', 'Mnt', 'mnt', 'maintenance', 'approved'),
++        ('00000000-0000-0000-0000-0000000000a4', 'Pen', 'pen', 'pending', 'submitted');
++      ALTER TABLE public.gpu_providers DISABLE TRIGGER set_updated_at;
++      UPDATE public.gpu_providers SET updated_at = '2026-01-01T00:00:00Z';
++      ALTER TABLE public.gpu_providers ENABLE TRIGGER set_updated_at;
++      INSERT INTO public.gpu_listings (id, provider_id, name, gpu_model, quantity, hourly_price, status) VALUES
++        ('00000000-0000-0000-0000-0000000000b1', NULL, 'Platform', 'X', 2, 100, 'available'),
++        ('00000000-0000-0000-0000-0000000000b2', '00000000-0000-0000-0000-0000000000a1', 'Hosted on active', 'X', 1, 100, 'available'),
++        ('00000000-0000-0000-0000-0000000000b3', '00000000-0000-0000-0000-0000000000a2', 'Hosted on inactive', 'X', 1, 100, 'available'),
++        ('00000000-0000-0000-0000-0000000000b4', NULL, 'Sold out', 'X', 0, 100, 'available');
++    """)
++    r.ok("setup: provider updated_at pinned before 042",
++         one(cur, "select bool_and(updated_at = '2026-01-01T00:00:00Z') from public.gpu_providers"), True)
++    for m in late:
++        rc, err = srv.psql_file(db, MIGRATIONS / m)
++        r.ok(f"{m[:3]} applies on existing data", (rc, err if rc else ""), (0, ""))
++    for m in late:
++        rc, err = srv.psql_file(db, MIGRATIONS / m)
++        r.ok(f"{m[:3]} re-run is a no-op", (rc, err if rc else ""), (0, ""))
++
++    # ── 042 ──
++    r.ok("042: backfill copies each legacy status and keeps updated_at",
++         rows("select slug, operational_status, status, updated_at = '2026-01-01T00:00:00Z' from public.gpu_providers order by slug"),
++         [("act", "active", "active", True), ("ina", "inactive", "inactive", True),
++          ("mnt", "maintenance", "maintenance", True), ("pen", "pending", "pending", True)])
++    r.ok("042: defaults are pending on both columns",
++         one(cur, "select string_agg(column_default, ',' order by column_name) from information_schema.columns "
++                  "where table_name='gpu_providers' and column_name in ('status','operational_status')"),
++         "'pending'::text,'pending'::text")
++    cur.execute("INSERT INTO public.gpu_providers (name, slug, operational_status) VALUES ('New', 'new', 'active') RETURNING status")
++    r.ok("042: insert with operational_status only mirrors it into status", cur.fetchone()[0], "active")
++    cur.execute("INSERT INTO public.gpu_providers (name, slug) VALUES ('Diya create', 'dcreate') RETURNING status, operational_status")
++    r.ok("042: insert with neither column is pending/pending", cur.fetchone(), ("pending", "pending"))
++    r.ok("042: Diya's create route shape (status 'pending' explicitly) is accepted",
++         as_pgcode(cur, "service_role", "INSERT INTO public.gpu_providers (name, slug, status) VALUES ('D2', 'd2', 'pending')"),
++         "allowed")
++    r.ok("042: insert that sets only status='active' fails IXP01",
++         as_pgcode(cur, "service_role", "INSERT INTO public.gpu_providers (name, slug, status) VALUES ('Bad', 'bad', 'active')"),
++         "IXP01")
++    r.ok("042: today's archive route (status='inactive' alone) fails IXP01",
++         as_pgcode(cur, "service_role", "UPDATE public.gpu_providers SET status='inactive', archived_at=now() WHERE slug='act'"),
++         "IXP01")
++    r.ok("042: archive through operational_status is allowed",
++         as_pgcode(cur, "service_role", "UPDATE public.gpu_providers SET operational_status='inactive', archived_at=now() WHERE slug='act'"),
++         "allowed")
++    r.ok("042: both columns set to different values fails IXP01",
++         as_pgcode(cur, "service_role", "UPDATE public.gpu_providers SET status='maintenance', operational_status='suspended' WHERE slug='act'"),
++         "IXP01")
++    r.ok("042: both columns set to the same value is allowed",
++         as_pgcode(cur, "service_role", "UPDATE public.gpu_providers SET status='suspended', operational_status='suspended' WHERE slug='act'"),
++         "allowed")
++    cur.execute("UPDATE public.gpu_providers SET operational_status='suspended' WHERE slug='mnt' RETURNING status")
++    r.ok("042: suspended is a valid operational status and is mirrored", cur.fetchone()[0], "suspended")
++    cur.execute("UPDATE public.gpu_providers SET operational_status='maintenance' WHERE slug='mnt'")
++    r.ok("042: onboarding updates that never touch status still work (approve)",
++         as_pgcode(cur, "service_role", "UPDATE public.gpu_providers SET onboarding_status='approved', reviewed_at=now() WHERE slug='pen'"),
++         "allowed")
++    r.ok("042: with the trigger disabled the mirror CHECK still refuses a mismatch",
++         as_pgcode(cur, "postgres", "ALTER TABLE public.gpu_providers DISABLE TRIGGER gpu_providers_sync_legacy_status; "
++                                    "UPDATE public.gpu_providers SET status='inactive' WHERE slug='new'"),
++         "23514")
++    cur.execute("UPDATE public.gpu_providers SET owner_user_id='u-own' WHERE slug='pen'")
++    r.ok("042: a profile that owns a provider cannot be deleted (RESTRICT)",
++         as_pgcode(cur, "postgres", "DELETE FROM public.profiles WHERE user_id='u-own'"), "23001")
++    r.ok("042: anon/authenticated cannot execute the sync function",
++         one(cur, "select has_function_privilege('anon','public.gpu_providers_sync_legacy_status()','EXECUTE') "
++                  "or has_function_privilege('authenticated','public.gpu_providers_sync_legacy_status()','EXECUTE')"), False)
++
++    # ── 043 ──
++    cur.execute("UPDATE public.gpu_providers SET operational_status='active', archived_at=NULL WHERE slug='act'")
++    r.ok("043: every pre-existing listing becomes 'platform' with its provider_id kept",
++         rows("select name, listing_source, provider_id is not null from public.gpu_listings order by name"),
++         [("Hosted on active", "platform", True), ("Hosted on inactive", "platform", True),
++          ("Platform", "platform", False), ("Sold out", "platform", False)])
++
++    def catalog():
++        return [x[0] for x in rows("select name from public.customer_gpu_catalog order by name")]
++    r.ok("043: catalogue = available, in stock, platform without a host or on an active host", catalog(),
++         ["Hosted on active", "Platform"])
++    cur.execute("INSERT INTO public.gpu_listings (id, provider_id, listing_source, name, gpu_model, quantity, hourly_price, status) "
++                "VALUES ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000a4', 'provider', 'Prov', 'X', 1, 100, "
++                "'available') RETURNING status")
++    r.ok("043: a new provider listing is forced to 'paused'", cur.fetchone()[0], "paused")
++    cur.execute("UPDATE public.gpu_listings SET status='available' WHERE name='Prov'")
++    r.ok("043: listing of an approved but pending (not active) provider is hidden", "Prov" in catalog(), False)
++    cur.execute("UPDATE public.gpu_providers SET operational_status='active', onboarding_status='approved' WHERE slug='pen'")
++    r.ok("043: approved + active provider listing is visible", "Prov" in catalog(), True)
++    for label, sql in (("suspended", "operational_status='suspended'"), ("rejected", "onboarding_status='rejected'"),
++                       ("under review", "onboarding_status='under_review'"), ("archived", "archived_at=now()")):
++        cur.execute(f"UPDATE public.gpu_providers SET {sql} WHERE slug='pen'")
++        r.ok(f"043: provider {label} -> its listing is hidden", "Prov" in catalog(), False)
++        cur.execute("UPDATE public.gpu_providers SET operational_status='active', onboarding_status='approved', archived_at=NULL "
++                    "WHERE slug='pen'")
++    cur.execute("UPDATE public.gpu_providers SET onboarding_status='draft' WHERE slug='act'")
++    r.ok("043: a platform listing does not need its host's onboarding approval", "Hosted on active" in catalog(), True)
++    for st in ("paused", "maintenance", "unavailable"):
++        cur.execute(f"UPDATE public.gpu_listings SET status='{st}' WHERE name='Platform'")
++        r.ok(f"043: listing status {st} is hidden", "Platform" in catalog(), False)
++    cur.execute("UPDATE public.gpu_listings SET status='available' WHERE name='Platform'")
++    r.ok("043: listing_source cannot change (IXP02)",
++         as_pgcode(cur, "service_role", "UPDATE public.gpu_listings SET listing_source='provider', "
++                                        "provider_id='00000000-0000-0000-0000-0000000000a1' WHERE name='Platform'"), "IXP02")
++    r.ok("043: a provider listing cannot move to another provider (IXP03)",
++         as_pgcode(cur, "service_role", "UPDATE public.gpu_listings SET provider_id='00000000-0000-0000-0000-0000000000a1' "
++                                        "WHERE name='Prov'"), "IXP03")
++    r.ok("043: a provider listing must name its provider",
++         as_pgcode(cur, "service_role", "INSERT INTO public.gpu_listings (listing_source, name, gpu_model, quantity, hourly_price) "
++                                        "VALUES ('provider', 'P0', 'X', 1, 1)"), "23514")
++    r.ok("043: a provider with listings cannot be deleted (RESTRICT)",
++         as_pgcode(cur, "service_role", "DELETE FROM public.gpu_providers WHERE slug='pen'"), "23001")
++    r.ok("043: service_role reads the catalogue view", as_pgcode(cur, "service_role", "SELECT * FROM public.customer_gpu_catalog"),
++         "allowed")
++    r.ok("043: anon cannot read the catalogue view", as_pgcode(cur, "anon", "SELECT * FROM public.customer_gpu_catalog"), "42501")
++    r.ok("043: authenticated cannot read the catalogue view",
++         as_pgcode(cur, "authenticated", "SELECT * FROM public.customer_gpu_catalog"), "42501")
++    r.ok("043: the view exposes no onboarding, owner or provider status columns",
++         one(cur, "select count(*) from information_schema.columns where table_name='customer_gpu_catalog' and column_name in "
++                  "('onboarding_status','operational_status','owner_user_id','archived_at','business_email')"), 0)
++
++    # ── 044 ──
++    def deployment_with_order(n, order_status="running", details='{"note":"keep"}', link=True):
++        dep = f"00000000-0000-0000-0000-0000000d{n:04d}"
++        order = f"00000000-0000-0000-0000-0000000e{n:04d}"
++        cur.execute("INSERT INTO public.deployments (id, user_id, name, model_name, gpu_model, status, billing_mode) "
++                    "VALUES (%s, 'u-a', %s, 'm', 'X', 'running', 'prepaid_hold')", (dep, f"dep{n}"))
++        cur.execute("INSERT INTO public.orders (id, order_number, user_id, deployment_id, item_name, status, details, total_cost) "
++                    "VALUES (%s, %s, 'u-a', %s, 'GPU', %s, %s, 500)", (order, f"ORD-{n}", dep, order_status, details))
++        if link:
++            cur.execute("UPDATE public.deployments SET order_id=%s WHERE id=%s", (order, dep))
++        cur.execute("SELECT reservation_id FROM public.wallet_reserve('u-a', %s, 500.00, 'gpu_runtime', 90000, %s::jsonb)",
++                    (f"gpu:{dep}", json.dumps({"deployment_id": dep})))
++        return dep, order, cur.fetchone()[0]
++
++    def order_row(order):
++        cur.execute("SELECT status, details FROM public.orders WHERE id=%s", (order,))
++        st, det = cur.fetchone()
++        try:
++            det = json.loads(det)
++        except (TypeError, ValueError):
++            pass
++        return st, det
++
++    dep1, ord1, res1 = deployment_with_order(1)
++    cur.execute("SELECT status, settled_amount, released_amount, transaction_id "
++                "FROM public.gpu_settle_reservation('u-a', %s, NULL, NULL, 300.00, 'run')", (res1,))
++    st1 = cur.fetchone()
++    status, det = order_row(ord1)
++    r.ok("044: settle completes the linked order (resolved through deployments.order_id)", (st1[0], status), ("settled", "completed"))
++    r.ok("044: settlement details merged, existing keys kept",
++         (det.get("note"), det.get("payment_status"), float(det.get("actual_cost")), float(det.get("released_hold_amount")),
++          det.get("transaction_id") == str(st1[3]), "settled_at" in det),
++         ("keep", "Paid & Settled", 300.0, 200.0, True, True))
++    r.ok("044: the ledger row is linked to the resolved order",
++         one(cur, f"select order_id::text from public.wallet_transactions where id='{st1[3]}'"), ord1)
++    cur.execute("SELECT status FROM public.gpu_settle_reservation('u-a', %s, NULL, NULL, 300.00, 'run')", (res1,))
++    r.ok("044: settle replay is idempotent (one ledger row, order unchanged)",
++         (cur.fetchone()[0],
++          one(cur, f"select count(*) from public.wallet_transactions where idempotency_key='reservation:{res1}:settle'"),
++          order_row(ord1)[0]), ("settled", 1, "completed"))
++    r.ok("044: a completed deployment order cannot return to running (IXO01)",
++         as_pgcode(cur, "service_role", f"UPDATE public.orders SET status='running' WHERE id='{ord1}'"), "IXO01")
++    r.ok("044: archive and un-archive of a finished deployment order stay allowed",
++         as_pgcode(cur, "service_role", f"UPDATE public.orders SET status='archived' WHERE id='{ord1}'; "
++                                        f"UPDATE public.orders SET status='completed' WHERE id='{ord1}'"), "allowed")
++
++    dep2, ord2, res2 = deployment_with_order(2, link=False)
++    cur.execute("SELECT status FROM public.gpu_release_reservation('u-a', %s, 'launch failed')", (res2,))
++    rel = cur.fetchone()[0]
++    status, det = order_row(ord2)
++    r.ok("044: release cancels the linked order (resolved through orders.deployment_id)",
++         (rel, status, det.get("payment_status"), det.get("release_reason"), float(det.get("released_hold_amount"))),
++         ("released", "cancelled", "Released (Cancelled)", "launch failed", 500.0))
++    cur.execute("SELECT status FROM public.gpu_release_reservation('u-a', %s, 'again')", (res2,))
++    r.ok("044: release replay is idempotent and keeps the first reason",
++         (cur.fetchone()[0], order_row(ord2)[1].get("release_reason")), ("released", "launch failed"))
++    r.ok("044: settle after release fails (IXW03) and the order stays cancelled",
++         (as_pgcode(cur, "service_role", f"SELECT * FROM public.gpu_settle_reservation('u-a', '{res2}', NULL, NULL, 10.00)"),
++          order_row(ord2)[0]), ("IXW03", "cancelled"))
++
++    dep3, ord3, res3 = deployment_with_order(3, order_status="cancelled")
++    cur.execute("SELECT status FROM public.gpu_settle_reservation('u-a', %s, NULL, %s, 100.00)", (res3, ord3))
++    r.ok("044: settle never turns a cancelled order into completed", (cur.fetchone()[0], order_row(ord3)[0]),
++         ("settled", "cancelled"))
++
++    dep4, ord4, res4 = deployment_with_order(4, details="plain legacy text")
++    cur.execute("SELECT status FROM public.gpu_settle_reservation('u-a', %s, NULL, NULL, 0.00, 'nothing ran')", (res4,))
++    zs = cur.fetchone()[0]
++    status, det = order_row(ord4)
++    r.ok("044: zero settlement completes the order as 'Settled (No Charge)'; non-JSON details are preserved",
++         (zs, status, det.get("payment_status"), det.get("legacy_details")),
++         ("released", "completed", "Settled (No Charge)", "plain legacy text"))
++
++    dep5, ord5, res5 = deployment_with_order(5, order_status="pending")
++    url = srv.url(db).replace("postgresql+psycopg2://", "postgresql://")
++    outcome = {}
++
++    def settle_later():
++        c = psycopg2.connect(url, options="-c role=service_role")
++        c.autocommit = True
++        try:
++            c.cursor().execute("SELECT * FROM public.gpu_settle_reservation('u-a', %s, NULL, NULL, 200.00)", (res5,))
++            outcome["settle"] = "ok"
++        except psycopg2.Error as e:
++            outcome["settle"] = e.pgcode
++        finally:
++            c.close()
++
++    a = psycopg2.connect(url)
++    ac = a.cursor()
++    ac.execute("SET lock_timeout = '10s'")
++    ac.execute("SELECT 1 FROM public.orders WHERE id=%s FOR UPDATE", (ord5,))   # the cancel path: orders first ...
++    t = threading.Thread(target=settle_later)
++    t.start()
++    time.sleep(0.7)
++    try:
++        ac.execute("SELECT 1 FROM public.wallets WHERE user_id='u-a' FOR UPDATE")  # ... then wallets
++        ac.execute("UPDATE public.orders SET status='cancelled' WHERE id=%s", (ord5,))
++        a.commit()
++        outcome["cancel"] = "ok"
++    except psycopg2.Error as e:
++        a.rollback()
++        outcome["cancel"] = e.pgcode
++    t.join(30)
++    a.close()
++    r.ok("044: concurrent cancel (orders -> wallets) and settle: no deadlock; settle waits, then leaves the cancelled order alone",
++         (outcome.get("cancel"), outcome.get("settle"), order_row(ord5)[0]), ("ok", "ok", "cancelled"))
++    r.ok("044: helper functions are not executable by service_role, anon or authenticated",
++         one(cur, "select bool_or(has_function_privilege(r, f, 'EXECUTE')) from "
++                  "unnest(array['service_role','anon','authenticated']) r, "
++                  "unnest(array['public.gpu_project_deployment_order(uuid,text,jsonb)',"
++                  "'public.gpu_lock_deployment_order(text,uuid,uuid)']) f"), False)
++
++    # ── 045 ──
++    cur.execute("""
++      INSERT INTO public.coupons (code, discount_type, discount_value, max_discount_inr, max_uses, per_user_limit) VALUES
++        ('LIM10', 'percent', 10, 50, 2, 1);
++      INSERT INTO public.coupons (code, discount_type, discount_value, valid_from, valid_until) VALUES
++        ('OLD5', 'percent', 5, now() - interval '10 days', now() - interval '1 day'),
++        ('SOON5', 'percent', 5, now() + interval '1 day', NULL);
++      INSERT INTO public.coupons (code, discount_type, discount_value, min_subtotal_inr, portal_scope, is_active) VALUES
++        ('MIN1K', 'flat_inr', 100, 1000, 'gpu', true), ('LLMONLY', 'percent', 5, 0, 'llm', true),
++        ('OFF5', 'percent', 5, 0, 'gpu', false), ('FLAT500', 'flat_inr', 500, 0, 'all', true),
++        ('PCT10', 'percent', 10, 0, 'gpu', true);
++      INSERT INTO public.coupons (code, discount_type, discount_value, max_uses) VALUES ('CONC3', 'percent', 1, 3);
++    """)
++
++    def reserve(user, code, base, key, scope="gpu"):
++        cur.execute("SELECT redemption_id, discount_amount_inr, created FROM public.coupon_reserve(%s, %s, %s, %s, %s)",
++                    (user, code, base, key, scope))
++        return cur.fetchone()
++
++    rid, disc, created = reserve("u-a", "lim10", 1000, "k1")
++    r.ok("045: percent discount capped by max_discount_inr; code is case-insensitive", (float(disc), created), (50.0, True))
++    again = reserve("u-a", "LIM10", 1000, "k1")
++    r.ok("045: the same key returns the same redemption (created=false)", (again[0], again[2]), (rid, False))
++    r.ok("045: the same key with another amount fails IXC06",
++         as_pgcode(cur, "service_role", "SELECT * FROM public.coupon_reserve('u-a', 'LIM10', 200, 'k1')"), "IXC06")
++    r.ok("045: the same key with another coupon fails IXC06",
++         as_pgcode(cur, "service_role", "SELECT * FROM public.coupon_reserve('u-a', 'PCT10', 1000, 'k1')"), "IXC06")
++    r.ok("045: per_user_limit reached fails IXC05",
++         as_pgcode(cur, "service_role", "SELECT * FROM public.coupon_reserve('u-a', 'LIM10', 1000, 'k2')"), "IXC05")
++    rid_b = reserve("u-b", "LIM10", 1000, "kb")[0]
++    r.ok("045: max_uses reached fails IXC04",
++         as_pgcode(cur, "service_role", "SELECT * FROM public.coupon_reserve('u-c', 'LIM10', 1000, 'kc')"), "IXC04")
++    cur.execute("SELECT public.coupon_release_redemption('u-b', %s), public.coupon_release_redemption('u-b', %s)", (rid_b, rid_b))
++    r.ok("045: release is idempotent (true, then false) and frees a use", cur.fetchone(), (True, False))
++    r.ok("045: after the release another user can reserve", reserve("u-c", "LIM10", 1000, "kc")[2], True)
++    r.ok("045: a released key cannot be reused (IXC06)",
++         as_pgcode(cur, "service_role", "SELECT * FROM public.coupon_reserve('u-b', 'LIM10', 1000, 'kb')"), "IXC06")
++    cur.execute("UPDATE public.coupon_redemptions SET created_at = now() - interval '2 hours' WHERE reservation_key='kc'")
++    r.ok("045: an unlinked reservation older than 1 hour stops counting", reserve("u-b", "LIM10", 1000, "kb2")[2], True)
++    for code, want, label in (("OLD5", "IXC02", "expired"), ("SOON5", "IXC02", "not yet valid"), ("OFF5", "IXC01", "inactive"),
++                              ("NOPE", "IXC01", "unknown"), ("LLMONLY", "IXC01", "out-of-scope"),
++                              ("MIN1K", "IXC03", "below-minimum")):
++        r.ok(f"045: {label} coupon fails {want}",
++             as_pgcode(cur, "service_role", f"SELECT * FROM public.coupon_reserve('u-a', '{code}', 500, 'x-{code}')"), want)
++    r.ok("045: flat discount never exceeds the base", float(reserve("u-a", "FLAT500", 300, "f1")[1]), 300.0)
++    r.ok("045: an 'all' scope coupon works for llm", reserve("u-a", "FLAT500", 300, "f2", "llm")[2], True)
++    r.ok("045: percent rounds half-up to the paisa (10% of 1.05 = 0.11)", float(reserve("u-a", "PCT10", 1.05, "p1")[1]), 0.11)
++    r.ok("045: invalid base (sub-paisa) fails 22023",
++         as_pgcode(cur, "service_role", "SELECT * FROM public.coupon_reserve('u-a', 'PCT10', 1.001, 'p2')"), "22023")
++    r.ok("045: anon cannot execute coupon_reserve",
++         as_pgcode(cur, "anon", "SELECT * FROM public.coupon_reserve('u-a', 'PCT10', 100, 'p3')"), "42501")
++    r.ok("045: service_role cannot DELETE redemptions (038 grants SELECT/INSERT/UPDATE only)",
++         as_pgcode(cur, "service_role", "DELETE FROM public.coupon_redemptions"), "42501")
++
++    wins, errs = [], []
++    lock = threading.Lock()
++
++    def conc(i):
++        c = psycopg2.connect(url, options="-c role=service_role")
++        c.autocommit = True
++        try:
++            c.cursor().execute("SELECT * FROM public.coupon_reserve('u-a', 'CONC3', 100, %s)", (f"conc-{i}",))
++            with lock:
++                wins.append(i)
++        except psycopg2.Error as e:
++            with lock:
++                errs.append(e.pgcode)
++        finally:
++            c.close()
++    threads = [threading.Thread(target=conc, args=(i,)) for i in range(8)]
++    for th in threads:
++        th.start()
++    for th in threads:
++        th.join(30)
++    r.ok("045: 8 concurrent reservations of a max_uses=3 coupon: exactly 3 succeed, 5 fail IXC04",
++         (len(wins), sorted(set(errs)), len(errs)), (3, ["IXC04"], 5))
++
++    dep6, ord6, res6 = deployment_with_order(6)
++    rid6 = reserve("u-a", "PCT10", 500, f"gpu:{dep6}")[0]
++    cur.execute("SELECT public.coupon_attach_redemption('u-a', %s, %s, NULL), public.coupon_attach_redemption('u-a', %s, %s, NULL)",
++                (rid6, dep6, rid6, dep6))
++    r.ok("045: attach links the deployment, repeat is idempotent", cur.fetchone(), (True, True))
++    cur.execute("SELECT * FROM public.gpu_settle_reservation('u-a', %s, NULL, NULL, 450.00)", (res6,))
++    r.ok("045 + 038/044: settlement marks the attached redemption applied and links the order",
++         rows(f"select status, order_id::text from public.coupon_redemptions where id='{rid6}'"), [("applied", ord6)])
++    dep7, ord7, res7 = deployment_with_order(7)
++    rid7 = reserve("u-a", "PCT10", 500, f"gpu:{dep7}")[0]
++    cur.execute("SELECT public.coupon_attach_redemption('u-a', %s, %s, %s)", (rid7, dep7, ord7))
++    cur.execute("SELECT * FROM public.gpu_release_reservation('u-a', %s, 'stopped before start')", (res7,))
++    r.ok("045 + 038/044: release marks the attached redemption released and cancels the order",
++         (one(cur, f"select status from public.coupon_redemptions where id='{rid7}'"), order_row(ord7)[0]), ("released", "cancelled"))
++    # Rollback sections (the operator's copy-paste text), newest first, then a clean re-apply.
++    for m in reversed(late):
++        try:
++            cur.execute(rollback_sql(m, "-- Rollback"))
++            ok_rb = "ok"
++        except psycopg2.Error as e:
++            ok_rb = e.pgcode or type(e).__name__
++        r.ok(f"{m[:3]} rollback section runs", ok_rb, "ok")
++        if m.startswith("044"):
++            rc, err = srv.psql_file(db, MIGRATIONS / "038_gpu_prepaid_billing_and_coupons.sql")
++            r.ok("044 rollback: re-running 038 restores its settle/release functions", (rc, err if rc else ""), (0, ""))
++    r.ok("rollback leaves none of 042-045's objects",
++         one(cur, "select (to_regclass('public.customer_gpu_catalog') is null) and "
++                  "(to_regprocedure('public.coupon_reserve(text,text,numeric,text,text)') is null) and "
++                  "(to_regprocedure('public.gpu_lock_deployment_order(text,uuid,uuid)') is null) and "
++                  "not exists (select 1 from information_schema.columns where table_name in ('gpu_providers','gpu_listings') "
++                  "and column_name in ('operational_status','owner_user_id','listing_source')) and "
++                  "(select confdeltype from pg_constraint where conname='gpu_listings_provider_id_fkey') = 'n' and "
++                  "pg_get_functiondef('public.gpu_settle_reservation(text,uuid,uuid,uuid,numeric,text)'::regprocedure) "
++                  "not like '%gpu_lock_deployment_order%'"), True)
++    for m in late:
++        rc, err = srv.psql_file(db, MIGRATIONS / m)
++        r.ok(f"{m[:3]} re-applies after its rollback", (rc, err if rc else ""), (0, ""))
++    conn.close()
++
++
+ def gpu_014_production_shaped(srv, r):
+     print("### 2. Migration 014 on a production-shaped gpu_health_history (ORM-created, as in production)")
+     from sqlalchemy import create_engine, text
+@@ -1787,6 +2191,7 @@ def main():
+         migrate_tool(srv, results)
+         billing_024_029(srv, results)
+         wallet_reservations_037(srv, results)
++        gpu_catalogue_042_045(srv, results)
+         gpu_014_production_shaped(srv, results)
+         gpu_014_from_010(srv, results)
+         baseline_noop(srv, results, workdir)
+@@ -1794,7 +2199,7 @@ def main():
+         pending_on_production_schema(srv, results, args.production_schema_dump)
+     finally:
+         if not args.keep:
+-            for name in ("recovery", "016", "017", "tool", "billing", "res037", "014", "014b", "noop", "prodcopy"):
++            for name in ("recovery", "016", "017", "tool", "billing", "res037", "gpucat", "014", "014b", "noop", "prodcopy"):
+                 try:
+                     srv.drop_db(DB_PREFIX + name)
+                 except psycopg2.Error:

@@ -650,6 +650,25 @@ class RunPodGpuProvider(RestGpuProvider):
     ) -> Dict[str, Any]:
         return await self.serverless.cancel_job(provider_endpoint_id, provider_job_id)
 
+    serverless_scaling_metrics: tuple[str, ...] = ("queue-depth", "concurrency")
+
+    def normalize_serverless_endpoint_status(self, raw_status: Any, *, max_workers: int = 1):
+        from providers.runpod.serverless import map_runpod_endpoint_status
+
+        return map_runpod_endpoint_status(raw_status, max_workers=max_workers)
+
+    def normalize_serverless_job_status(self, raw_status: Any):
+        from providers.runpod.serverless import map_runpod_job_status
+
+        return map_runpod_job_status(raw_status)
+
+    def resolve_serverless_endpoint_url(
+        self,
+        remote: Dict[str, Any],
+        provider_endpoint_id: str,
+    ) -> Optional[str]:
+        return self.serverless.resolve_endpoint_url(remote, provider_endpoint_id)
+
     async def get_serverless_billing_remote(
         self,
         *,

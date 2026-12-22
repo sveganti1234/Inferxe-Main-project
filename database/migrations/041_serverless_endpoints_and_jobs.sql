@@ -101,12 +101,22 @@ ALTER TABLE public.serverless_endpoints ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.serverless_jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.serverless_endpoint_events ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON TABLE public.serverless_endpoints FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON TABLE public.serverless_jobs FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON TABLE public.serverless_endpoint_events FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.serverless_endpoints FROM PUBLIC;
+REVOKE ALL ON TABLE public.serverless_jobs FROM PUBLIC;
+REVOKE ALL ON TABLE public.serverless_endpoint_events FROM PUBLIC;
 
 DO $$
 BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON TABLE public.serverless_endpoints FROM anon;
+        REVOKE ALL ON TABLE public.serverless_jobs FROM anon;
+        REVOKE ALL ON TABLE public.serverless_endpoint_events FROM anon;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        REVOKE ALL ON TABLE public.serverless_endpoints FROM authenticated;
+        REVOKE ALL ON TABLE public.serverless_jobs FROM authenticated;
+        REVOKE ALL ON TABLE public.serverless_endpoint_events FROM authenticated;
+    END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
         GRANT ALL ON TABLE public.serverless_endpoints TO service_role;
         GRANT ALL ON TABLE public.serverless_jobs TO service_role;

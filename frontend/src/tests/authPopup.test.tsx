@@ -1,6 +1,6 @@
 /**
- * Sign-in / sign-up open as a popup over the public page the visitor is on; a direct visit to /login
- * still gets the full-screen page.
+ * Sign-in / sign-up always open as a popup: over the public page the visitor is on, or over the homepage on a
+ * direct visit, a refresh or a redirect from a protected page.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
@@ -93,12 +93,21 @@ describe('auth popup', () => {
       username: 'cust_old', email: 'old@example.test', createdAt: Date.now(),
     }))
     await renderApp('/signup?email=old%40example.test')
-    expect(await waitFor(() => host.textContent?.includes('Verify your email') ?? false)).toBe(true)
+    expect(await waitFor(() => modal()?.textContent?.includes('Verify your email') ?? false)).toBe(true)
   })
 
-  it('shows the full-screen page on a direct visit to /login', async () => {
-    await renderApp('/login')
-    expect(await waitFor(() => !!host.querySelector('.auth-page form.auth-form'))).toBe(true)
-    expect(modal()).toBeNull()
+  it.each([
+    ['/login', 'Sign in to Inferxe'],
+    ['/signup', 'Create your account'],
+    ['/forgot-password', 'Reset your password'],
+    ['/dashboard/users', 'Sign in to Inferxe'], // signed out: the guard redirects to /login
+  ])('a direct visit to %s opens the popup over the homepage and closes to it', async (path, title) => {
+    await renderApp(path)
+    expect(await waitFor(() => modal()?.textContent?.includes(title) ?? false)).toBe(true)
+    expect(await waitFor(() => !!host.querySelector('#main .hero__cta-primary'))).toBe(true)
+
+    await act(async () => { document.querySelector<HTMLButtonElement>('.auth-modal__close')!.click() })
+    expect(await waitFor(() => !modal())).toBe(true)
+    expect(host.querySelector('#main .hero__cta-primary')).not.toBeNull()
   })
 })

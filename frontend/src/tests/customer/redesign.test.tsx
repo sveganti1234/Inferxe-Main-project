@@ -104,9 +104,9 @@ describe('Overview composition (original layout, real data only)', () => {
     // nothing from the old hardcoded demo identity or stale instance names; Overview now includes Usage & Analytics
     expect(text()).not.toMatch(/qwen-chat-staging|llama-support-api|blackwell|novatech|62\.5|sahith|verdelo/i)
     expect(text()).toContain('Usage & Analytics')
-    expect(text()).toContain('Request Throughput Profile')
-    expect(text()).toContain('Workload Breakdown')
-    expect(text()).toContain('GPU usage - last 24h')
+    expect(text()).toContain('Current burn')
+    expect(text()).toContain('GPUs by type')
+    expect(text()).not.toMatch(/Your GPU fleet|Total Requests|Tokens Processed|Request Throughput|Prompt Input Tokens|Qwen2\.5|nemotron/i)
     expect(document.querySelector('.cx-announce')).toBeNull()
   })
 

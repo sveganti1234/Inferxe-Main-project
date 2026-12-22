@@ -159,7 +159,7 @@ class SupabaseServerlessRepository:
             if pg_code == "23505" or status_code == 409:
                 raise ServerlessConflictError("Duplicate serverless resource or idempotency key.")
             if pg_code in ("PGRST205", "42P01") or status_code >= 500 or status_code in (401, 403):
-                raise ServerlessStoreUnavailableError("Serverless storage is unavailable or migration 039 is not applied.")
+                raise ServerlessStoreUnavailableError("Serverless storage is unavailable or migration 041 is not applied.")
             raise ServerlessStoreError("Serverless database rejected the request.")
         if not resp_body:
             return None

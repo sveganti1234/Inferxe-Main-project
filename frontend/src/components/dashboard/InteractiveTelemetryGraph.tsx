@@ -50,24 +50,24 @@ export type TelemetryPointStatus =
 export interface TelemetryPoint {
   time: string
   timestamp: string
-  /** GPU compute utilization (%) */
-  utilization: number
-  /** GPU VRAM utilization (%) */
-  vram: number
+  /** GPU compute utilization (%); null when no sample exists */
+  utilization: number | null
+  /** GPU VRAM utilization (%); null when no sample exists */
+  vram: number | null
   /** Optional absolute VRAM used (GB) */
   vramUsedGb?: number
   /** Optional total VRAM capacity (GB) */
   vramTotalGb?: number
   /** Average GPU core temperature (°C) */
-  temperature: number
+  temperature: number | null
   /** Average GPU power draw (W) */
-  power: number
+  power: number | null
   /** Optional inference throughput (k tok/s) */
-  throughput?: number
+  throughput?: number | null
   /** Optional legacy compute load (%) */
   load?: number
   /** Optional hourly spend (₹/hr) */
-  spend?: number
+  spend?: number | null
   /** Optional P95 latency string */
   latency?: string
   /** Optional active GPU count */
@@ -119,7 +119,7 @@ interface MetricConfig {
   icon: typeof Activity
   decimals: number
   formatter: (val: number) => string
-  getValue: (pt: TelemetryPoint) => number
+  getValue: (pt: TelemetryPoint) => number // NaN when the point has no sample
 }
 
 const DEFAULT_METRICS: MetricType[] = ['utilization', 'vram', 'temperature', 'power']
@@ -141,6 +141,14 @@ const SR_ONLY_STYLE: CSSProperties = {
   border: 0,
 }
 
+/** A reading the bucket has no sample for is shown as n/a, never as 0. */
+function fmtReading(v: number | null | undefined, format: (n: number) => string): string {
+  return typeof v === 'number' && Number.isFinite(v) ? format(v) : 'n/a'
+}
+const pct1 = (n: number) => `${n.toFixed(1)}%`
+const degC = (n: number) => `${Math.round(n)}°C`
+const watts = (n: number) => `${Math.round(n)} W`
+
 const METRIC_CONFIGS: Record<MetricType, MetricConfig> = {
   utilization: {
     key: 'utilization',
@@ -150,7 +158,7 @@ const METRIC_CONFIGS: Record<MetricType, MetricConfig> = {
     icon: Cpu,
     decimals: 1,
     formatter: (v) => `${v.toFixed(1)}%`,
-    getValue: (pt) => pt.utilization,
+    getValue: (pt) => pt.utilization ?? NaN,
   },
   vram: {
     key: 'vram',
@@ -160,7 +168,7 @@ const METRIC_CONFIGS: Record<MetricType, MetricConfig> = {
     icon: Layers,
     decimals: 1,
     formatter: (v) => `${v.toFixed(1)}%`,
-    getValue: (pt) => pt.vram,
+    getValue: (pt) => pt.vram ?? NaN,
   },
   temperature: {
     key: 'temperature',
@@ -170,7 +178,7 @@ const METRIC_CONFIGS: Record<MetricType, MetricConfig> = {
     icon: Flame,
     decimals: 0,
     formatter: (v) => `${Math.round(v)}°C`,
-    getValue: (pt) => pt.temperature,
+    getValue: (pt) => pt.temperature ?? NaN,
   },
   power: {
     key: 'power',
@@ -180,7 +188,7 @@ const METRIC_CONFIGS: Record<MetricType, MetricConfig> = {
     icon: Zap,
     decimals: 0,
     formatter: (v) => `${Math.round(v)} W`,
-    getValue: (pt) => pt.power,
+    getValue: (pt) => pt.power ?? NaN,
   },
   throughput: {
     key: 'throughput',
@@ -190,7 +198,7 @@ const METRIC_CONFIGS: Record<MetricType, MetricConfig> = {
     icon: TrendingUp,
     decimals: 1,
     formatter: (v) => `${v.toFixed(1)} k tok/s`,
-    getValue: (pt) => pt.throughput ?? 0,
+    getValue: (pt) => pt.throughput ?? NaN,
   },
   load: {
     key: 'load',
@@ -200,7 +208,7 @@ const METRIC_CONFIGS: Record<MetricType, MetricConfig> = {
     icon: Activity,
     decimals: 1,
     formatter: (v) => `${v.toFixed(1)}%`,
-    getValue: (pt) => pt.load ?? pt.utilization,
+    getValue: (pt) => pt.load ?? pt.utilization ?? NaN,
   },
   spend: {
     key: 'spend',
@@ -210,7 +218,7 @@ const METRIC_CONFIGS: Record<MetricType, MetricConfig> = {
     icon: Zap,
     decimals: 0,
     formatter: (v) => `₹${Math.round(v)}/hr`,
-    getValue: (pt) => pt.spend ?? 0,
+    getValue: (pt) => pt.spend ?? NaN,
   },
 }
 
@@ -414,7 +422,7 @@ function InteractiveTelemetryGraphInner({
     dataSource ?? (isUsingDemoFallback ? 'demo' : 'live')
   const isDemo = effectiveSource === 'demo'
 
-  const rawData: TelemetryPoint[] = useMemo(() => {
+  const sourceData: TelemetryPoint[] = useMemo(() => {
     if (isUsingDemoFallback) {
       return DEMO_TELEMETRY_DATA[timeRange]
     }
@@ -429,6 +437,11 @@ function InteractiveTelemetryGraphInner({
 
   const effectiveMetric = metricsList.includes(activeMetric) ? activeMetric : metricsList[0]
   const metricCfg = METRIC_CONFIGS[effectiveMetric]
+  // Points with no sample for this metric are dropped, never plotted as 0; none left shows the empty state.
+  const rawData = useMemo(
+    () => sourceData.filter((pt) => Number.isFinite(metricCfg.getValue(pt))),
+    [sourceData, metricCfg],
+  )
 
   // Compute true summary statistics across the FULL raw dataset (before LTTB downsampling)
   const { rawMin, rawMax, avgVal } = useMemo(() => {
@@ -640,7 +653,7 @@ function InteractiveTelemetryGraphInner({
     : `${title || `Telemetry over ${timeRange}`} — ${metricCfg.label}. No telemetry points available.`
 
   const srReadout = activePoint
-    ? `${activePoint.data.timestamp}: ${metricCfg.label} ${metricCfg.formatter(activePoint.value)}, GPU Utilization ${activePoint.data.utilization.toFixed(1)}%, VRAM ${activePoint.data.vram.toFixed(1)}%, Temperature ${Math.round(activePoint.data.temperature)}°C, Power ${Math.round(activePoint.data.power)} W, Status ${activePoint.data.status}.`
+    ? `${activePoint.data.timestamp}: ${metricCfg.label} ${metricCfg.formatter(activePoint.value)}, GPU Utilization ${fmtReading(activePoint.data.utilization, pct1)}, VRAM ${fmtReading(activePoint.data.vram, pct1)}, Temperature ${fmtReading(activePoint.data.temperature, degC)}, Power ${fmtReading(activePoint.data.power, watts)}, Status ${activePoint.data.status}.`
     : ''
 
   const axisPoints = useMemo(() => {
@@ -913,16 +926,16 @@ function InteractiveTelemetryGraphInner({
                 <span className="dash-telemetry-stat-label">Temp</span>
                 <span
                   className="dash-telemetry-stat-val"
-                  style={{ color: activePoint.data.temperature >= 75 ? '#ef4444' : 'var(--ink-2)' }}
+                  style={{ color: (activePoint.data.temperature ?? 0) >= 75 ? '#ef4444' : 'var(--ink-2)' }}
                 >
-                  {Math.round(activePoint.data.temperature)}°C
+                  {fmtReading(activePoint.data.temperature, degC)}
                 </span>
               </div>
 
               <div className="dash-telemetry-stat-item">
                 <span className="dash-telemetry-stat-label">Power</span>
                 <span className="dash-telemetry-stat-val" style={{ color: 'var(--ink-2)' }}>
-                  {Math.round(activePoint.data.power)} W
+                  {fmtReading(activePoint.data.power, watts)}
                 </span>
               </div>
 
@@ -1155,21 +1168,21 @@ function InteractiveTelemetryGraphInner({
 
                 <div className="dash-graph-tooltip__grid">
                   <span className="dash-graph-tooltip__meta-label">GPU Utilization:</span>
-                  <span className="dash-graph-tooltip__meta-val">{activePoint.data.utilization.toFixed(1)}%</span>
+                  <span className="dash-graph-tooltip__meta-val">{fmtReading(activePoint.data.utilization, pct1)}</span>
 
                   <span className="dash-graph-tooltip__meta-label">VRAM Usage:</span>
                   <span className="dash-graph-tooltip__meta-val">
-                    {activePoint.data.vram.toFixed(1)}%
+                    {fmtReading(activePoint.data.vram, pct1)}
                     {activePoint.data.vramUsedGb !== undefined && activePoint.data.vramTotalGb !== undefined
                       ? ` (${activePoint.data.vramUsedGb}/${activePoint.data.vramTotalGb} GB)`
                       : ''}
                   </span>
 
                   <span className="dash-graph-tooltip__meta-label">Temperature:</span>
-                  <span className="dash-graph-tooltip__meta-val">{Math.round(activePoint.data.temperature)}°C</span>
+                  <span className="dash-graph-tooltip__meta-val">{fmtReading(activePoint.data.temperature, degC)}</span>
 
                   <span className="dash-graph-tooltip__meta-label">Power Draw:</span>
-                  <span className="dash-graph-tooltip__meta-val">{Math.round(activePoint.data.power)} W</span>
+                  <span className="dash-graph-tooltip__meta-val">{fmtReading(activePoint.data.power, watts)}</span>
 
                   {activePoint.data.activeNodes !== undefined && (
                     <>

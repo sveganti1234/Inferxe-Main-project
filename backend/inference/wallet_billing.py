@@ -44,6 +44,9 @@ logger = logging.getLogger("inferxe.wallet_billing")
 
 RESERVATION_TTL_SECONDS = 900
 GPU_SETTLEMENT_BUFFER_SECONDS = 86400
+# Pre-038 wallet_reserve() capped every kind at 86,400s. Migration 038 raises gpu_runtime to 691,200s.
+GPU_RESERVATION_MAX_TTL_SECONDS = 691200
+LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS = 86400
 _PAISA = Decimal("0.01")
 # Chat-template tokens a provider may add around each message and the reply (an upper bound, not an estimate).
 _TEMPLATE_TOKENS_PER_MESSAGE = 16
@@ -69,6 +72,7 @@ _REFUSALS: Dict[str, Tuple[int, str]] = {
     "IXW04": (409, "The wallet reservation for this request expired."),
     "IXW05": (409, "This Idempotency-Key was already used for a different request."),
     "IXW06": (402, "Insufficient available wallet balance: part of the balance is reserved for active workloads."),
+    "IXW07": (402, "Monthly spending limit reached for this account. Contact support to raise the limit."),
     "IXU01": (409, "This usage is not chargeable."),
     "IXU02": (404, "Usage record not found."),
     "IXU04": (409, "Notebook GPU billing is not enabled."),
@@ -255,6 +259,10 @@ class PostgresWalletRpc:
             "SELECT public.wallet_available_balance(:p_user_id) AS available",
             (("p_user_id", None),),
         ),
+        "wallet_spend_limit_remaining": (
+            "SELECT public.wallet_spend_limit_remaining(:p_user_id) AS available",
+            (("p_user_id", None),),
+        ),
     }
 
     def __init__(self, engine: Optional[Any] = None) -> None:
@@ -291,7 +299,13 @@ class PostgresWalletRpc:
             if refusal:
                 raise BillingError(refusal[0], refusal[1], code) from None
             if code == "22023":
-                raise BillingError(400, "Invalid billing parameter for wallet reservation.", code) from None
+                # The database's own reason (e.g. "ttl_seconds must be 30..86400": migration 038_gpu_prepaid is missing)
+                reason = getattr(getattr(getattr(err, "orig", None), "diag", None), "message_primary", None)
+                logger.error("Postgres wallet RPC %s rejected its parameters: %s", function, reason or "no reason given")
+                if function == "wallet_reserve":
+                    raise BillingError(400, "The wallet hold for this request was refused by the billing database. "
+                                            "No money was held. Please contact support.", code) from None
+                raise BillingError(400, "The billing database refused this wallet operation.", code) from None
             raise BillingError(503, "Wallet billing is temporarily unavailable. Retry shortly.", code) from err
         if not rows:
             return None
@@ -303,7 +317,7 @@ class PostgresWalletRpc:
                 row[k] = v.isoformat()
             elif v is not None and k in ("reservation_id", "transaction_id", "usage_id"):
                 row[k] = str(v)
-        return row["available"] if function == "wallet_available_balance" else row
+        return row["available"] if "available" in row else row
 
     def charge_usage(self, usage_id: str) -> Dict[str, Any]:
         return self.call("usage_charge", {"p_usage_id": usage_id})
@@ -349,6 +363,20 @@ def get_wallet_rpc() -> Optional[Any]:
         return None
 
 
+def require_spend_headroom(rpc: Any, user_id: str) -> None:
+    """Refuse (402) pay-as-you-go GPU time once the customer's monthly spending limit is used up. These runs are charged
+    afterwards without a hold, so the database's check on new holds (migration 046) does not see them."""
+    try:
+        remaining = rpc.call("wallet_spend_limit_remaining", {"p_user_id": user_id})
+    except BillingError as err:
+        if err.code in ("42883", "PGRST202"):  # migration 046 is not applied yet
+            logger.warning("Monthly spending limits are not enforced: migration 046 is not applied.")
+            return
+        raise
+    if remaining is not None and Decimal(str(remaining)) <= 0:
+        raise BillingError(*_REFUSALS["IXW07"], "IXW07")
+
+
 def reserve_gpu_deployment(
     rpc: Any,
     *,
@@ -358,21 +386,41 @@ def reserve_gpu_deployment(
     ttl_seconds: int,
     metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Reserve `amount_inr` from the customer's wallet for a prepaid GPU deployment."""
+    """Reserve `amount_inr` from the customer's wallet for a prepaid GPU deployment.
+
+    Uses the post-038 gpu_runtime TTL ceiling when the database supports it. If the
+    database still has the pre-038 86,400s ceiling, retries once with that legacy max
+    so short prepaid deploys are not blocked by \"Invalid billing parameter\".
+    """
     amount = settle_amount(amount_inr)
     if amount <= 0:
         raise BillingError(400, "Reservation amount must be greater than zero.")
-    row = rpc.call(
-        "wallet_reserve",
-        {
-            "p_user_id": user_id,
-            "p_reference": reference,
-            "p_amount": str(amount),
-            "p_kind": "gpu_runtime",
-            "p_ttl_seconds": int(ttl_seconds),
-            "p_metadata": metadata or {},
-        },
-    )
+    requested_ttl = max(30, min(int(ttl_seconds), GPU_RESERVATION_MAX_TTL_SECONDS))
+    payload = {
+        "p_user_id": user_id,
+        "p_reference": reference,
+        "p_amount": str(amount),
+        "p_kind": "gpu_runtime",
+        "p_ttl_seconds": requested_ttl,
+        "p_metadata": metadata or {},
+    }
+    try:
+        row = rpc.call("wallet_reserve", payload)
+    except BillingError as err:
+        if (
+            err.code == "22023"
+            and requested_ttl > LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS
+        ):
+            logger.warning(
+                "wallet_reserve rejected gpu_runtime TTL %s (22023); "
+                "retrying with legacy ceiling %s. Apply migration 038_gpu_prepaid_billing_and_coupons.sql.",
+                requested_ttl,
+                LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS,
+            )
+            payload = {**payload, "p_ttl_seconds": LEGACY_WALLET_RESERVE_MAX_TTL_SECONDS}
+            row = rpc.call("wallet_reserve", payload)
+        else:
+            raise
     if not isinstance(row, dict) or not row.get("reservation_id"):
         raise BillingError(503, "Wallet billing returned an invalid response.")
     return row
@@ -1038,6 +1086,8 @@ def reserve_for_llm_request(
             detail="Billing reservation service is temporarily unavailable. Please retry shortly.",
         )
 
+    if status_code == 402 and isinstance(body, dict) and body.get("detail") == "monthly_spend_limit_reached":
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=_REFUSALS["IXW07"][1])
     if status_code == 402 or status_code == 404:
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,

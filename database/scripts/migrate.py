@@ -85,7 +85,17 @@ PENDING = {
     "022_fk_indexes_and_numeric_nan_guards.sql": (
         r"select (select count(*) from pg_constraint where connamespace = 'public'::regnamespace "
         r"and conname like '%\_not\_nan') = 19 and (select count(*) from pg_class where relkind = 'i' "
-        r"and relnamespace = 'public'::regnamespace and relname like 'idx\_%\_fk') = 23",
+        # 022's own 23 index names: later idx_*_fk indexes (e.g. gpu_providers review columns) must not hide it
+        r"and relnamespace = 'public'::regnamespace and relname = any (array["
+        r"'idx_api_keys_organization_id_fk', 'idx_audit_logs_organization_id_fk', 'idx_deployments_listing_id_fk', "
+        r"'idx_deployments_organization_id_fk', 'idx_gpu_listings_provider_id_fk', 'idx_inference_requests_api_key_id_fk', "
+        r"'idx_inference_requests_deployment_id_fk', 'idx_inference_requests_organization_id_fk', "
+        r"'idx_notebook_sessions_deployment_id_fk', 'idx_order_reviews_user_id_fk', 'idx_orders_deployment_id_fk', "
+        r"'idx_orders_organization_id_fk', 'idx_routing_decisions_api_key_id_fk', 'idx_routing_decisions_organization_id_fk', "
+        r"'idx_saved_gpu_listings_listing_id_fk', 'idx_usage_records_deployment_id_fk', 'idx_usage_records_order_id_fk', "
+        r"'idx_usage_records_organization_id_fk', 'idx_user_access_policies_organization_id_fk', "
+        r"'idx_wallet_accounts_organization_id_fk', 'idx_wallet_transactions_order_id_fk', "
+        r"'idx_wallet_transactions_parent_transaction_id_fk', 'idx_wallet_transactions_wallet_id_fk'])) = 23",
         ["008_routing_decisions.sql", "018_payment_orders.sql", "020_llm_model_endpoints.sql"], "Anjana"),
     # Added 2026-12-11. All three parts (columns, unique index, wallet foreign key) must exist.
     "023_inference_billing_detail_and_wallet_integrity.sql": (
@@ -152,7 +162,66 @@ PENDING = {
     "038_saved_llm_models.sql": (
         "select to_regclass('public.saved_llm_models') is not null",
         [], "Pending owner/database approval"),
+    "038_gpu_prepaid_billing_and_coupons.sql": (
+        # Post-038 wallet_reserve allows gpu_runtime TTL above the legacy 86400 ceiling.
+        "select coalesce((select pg_get_functiondef(f::oid) like '%691200%' "
+        "from to_regprocedure('public.wallet_reserve(text,text,numeric,text,integer,jsonb)') f "
+        "where f is not null), false) "
+        "and to_regprocedure('public.gpu_settle_reservation(text,uuid,uuid,uuid,numeric,text)') is not null "
+        "and to_regclass('public.coupons') is not null",
+        ["024_wallet_balance_floor_and_append_only_ledger.sql", "025_wallet_reservations.sql",
+         "027_gpu_usage_billing.sql", "032_wallet_hold_protection.sql"],
+        "Prepaid GPU Billing"),
+    "041_serverless_endpoints_and_jobs.sql": (
+        "select to_regclass('public.serverless_endpoints') is not null "
+        "and to_regclass('public.serverless_jobs') is not null "
+        "and to_regclass('public.serverless_endpoint_events') is not null",
+        [], "Pending local/dev approval"),
+    "039_provider_onboarding.sql": (
+        "select exists (select 1 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'gpu_providers' and column_name = 'onboarding_status') "
+        "and exists (select 1 from pg_constraint where conname = 'gpu_providers_onboarding_status_check')",
+        [], "Provider onboarding (Diya)"),
+    "040_provider_archival.sql": (
+        "select exists (select 1 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'gpu_providers' and column_name = 'archived_at') "
+        "and exists (select 1 from pg_constraint where conname = 'gpu_providers_archived_by_fkey')",
+        [], "Provider onboarding (Diya)"),
+    "042_provider_operational_status.sql": (
+        "select exists (select 1 from pg_constraint where conname = 'gpu_providers_status_mirrors_operational') "
+        "and exists (select 1 from pg_trigger where tgname = 'gpu_providers_sync_legacy_status' and not tgisinternal)",
+        ["039_provider_onboarding.sql", "040_provider_archival.sql"], "Anjana and Diya"),
+    "043_gpu_catalogue_listing_source.sql": (
+        "select to_regclass('public.customer_gpu_catalog') is not null "
+        "and exists (select 1 from information_schema.columns where table_schema = 'public' "
+        "and table_name = 'gpu_listings' and column_name = 'catalogue_activated_at') "
+        "and exists (select 1 from pg_trigger where tgname = 'gpu_listings_guard' and not tgisinternal)",
+        ["042_provider_operational_status.sql"], "Anjana and Diya"),
+    "044_gpu_order_projection.sql": (
+        "select to_regprocedure('public.gpu_lock_deployment_order(text,uuid,uuid)') is not null "
+        "and exists (select 1 from pg_trigger where tgname = 'orders_deployment_status_guard' and not tgisinternal)",
+        ["038_gpu_prepaid_billing_and_coupons.sql"], "Anjana (GPU prepaid owners informed)"),
+    "045_coupon_reserve.sql": (
+        "select to_regprocedure('public.coupon_reserve(text,text,numeric,text,text)') is not null "
+        "and to_regprocedure('public.coupon_release_redemption(text,uuid)') is not null",
+        ["038_gpu_prepaid_billing_and_coupons.sql"], "Anjana (GPU prepaid owners informed)"),
+    "046_enforce_monthly_spend_limit.sql": (
+        # The refund-aware version (refunds linked by parent_transaction_id restore the limit); the first draft read
+        # as not applied, and re-running the file replaces it.
+        "select coalesce((select pg_get_functiondef(f::oid) like '%parent_transaction_id%' "
+        "from to_regprocedure('public.wallet_spend_limit_remaining(text)') f where f is not null), false) "
+        "and exists (select 1 from pg_trigger where tgname = 'wallet_reservations_spend_limit' and not tgisinternal)",
+        ["025_wallet_reservations.sql"], "Admin user limits (Divya), revised by Anjana"),
+    "048_gpu_capacity_overrides.sql": (
+        "select to_regclass('public.gpu_capacity_overrides') is not null "
+        "and to_regclass('public.gpu_capacity_override_history') is not null "
+        "and (select count(*) from pg_trigger where not tgisinternal and tgname in ('gpu_capacity_overrides_guard', "
+        "'gpu_capacity_overrides_audit', 'gpu_capacity_override_history_append_only')) = 3",
+        [], "Anjana (GPU capacity allocation)"),
 }
+# Every dependency must itself be registered, or `apply` could never see it applied.
+_UNREGISTERED = sorted({d for _m, deps, _w in PENDING.values() for d in deps} - set(PENDING))
+assert not _UNREGISTERED, f"dependencies missing from PENDING: {_UNREGISTERED}"
 NEEDED_BY = {
     "009_deployment_provider_instances.sql": "GPU provider deployment lifecycle (deployment events and provider instance tracking)",
     "008_routing_decisions.sql": "GET /api/v1/recommend/decisions (502 without it); POST /recommend records decisions",
@@ -201,6 +270,21 @@ NEEDED_BY = {
     "037_llm_reservation_source_and_subpaisa_carry.sql": "Phase 2 LLM reservation settlement source ('llm_inference') and "
                                                          "persistent sub-paisa carry (wallet_settle_llm_usage)",
     "038_saved_llm_models.sql": "persistent account-scoped LLM model wishlist",
+    "038_gpu_prepaid_billing_and_coupons.sql": "prepaid GPU wallet holds with runtime TTL up to 8 days, "
+                                               "promotional coupons, and gpu_settle/gpu_release reservation helpers",
+    "041_serverless_endpoints_and_jobs.sql": "Serverless GPU endpoint, job, and event persistence (serverless routes fail with 503 without it)",
+    "039_provider_onboarding.sql": "provider onboarding columns and review workflow (admin provider pages)",
+    "040_provider_archival.sql": "provider archival columns (archive route)",
+    "042_provider_operational_status.sql": "operational_status (pending/active/suspended/inactive) as the provider state; "
+                                           "legacy status mirrored, status-only writes fail with IXP01",
+    "043_gpu_catalogue_listing_source.sql": "platform/provider listing source, listing guard, catalogue activation and "
+                                            "customer_gpu_catalog (the single customer catalogue eligibility rule)",
+    "044_gpu_order_projection.sql": "deployment orders completed/cancelled atomically with settlement/release; finished "
+                                    "deployment orders never reopen (IXO01)",
+    "045_coupon_reserve.sql": "atomic coupon reservation with limits before the wallet hold (fail closed)",
+    "046_enforce_monthly_spend_limit.sql": "user_access_policies.monthly_spend_limit enforced on every wallet hold "
+                                           "(IXW07 -> 402); refunds restore the limit",
+    "048_gpu_capacity_overrides.sql": "admin GPU capacity overrides (available/paused/maintenance per live offer, spot included) with an append-only history; nothing reads them until the offer-selection change ships",
 }
 
 

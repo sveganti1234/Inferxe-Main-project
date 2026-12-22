@@ -68,6 +68,22 @@ const finite = (value) => {
   return Number.isFinite(n) ? n : null
 }
 
+/**
+ * Net spend this month, as migration 046 counts it: each completed debit minus the completed credits linked to
+ * it by parent_transaction_id (refunds; 033/036 keep them the same customer's and never above the debit), never
+ * below 0 per debit. Credits without a link to one of these debits (top-ups, adjustments) are ignored.
+ */
+export function netMonthSpend(debits, linkedCredits, currency) {
+  const refunded = new Map()
+  for (const c of linkedCredits || []) {
+    if (!c.parent_transaction_id) continue
+    refunded.set(c.parent_transaction_id, (refunded.get(c.parent_transaction_id) || 0) + Math.abs(finite(c.amount) ?? 0))
+  }
+  return (debits || [])
+    .filter((t) => (str(t.currency)?.trim() || 'INR') === currency)
+    .reduce((sum, t) => sum + Math.max(0, Math.abs(finite(t.amount) ?? 0) - (refunded.get(t.id) || 0)), 0)
+}
+
 async function getCustomerProfile(supabase, customerId) {
   const result = await supabase.from('profiles').select(CUSTOMER_PROFILE_SELECT).eq('user_id', customerId).eq('role', 'customer').maybeSingle()
   if (result.error) throw result.error
@@ -80,7 +96,7 @@ async function getCustomerAccount(supabase, customerId, now) {
   if (!profile) return null
   const monthStart = new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString()
 
-  const [organization, wallet, transactions, monthDebits, deployments, policy, budget, plan, history, paymentOrders] = await Promise.all([
+  const [organization, wallet, transactions, monthDebits, monthRefunds, deployments, policy, budget, plan, history, paymentOrders] = await Promise.all([
     profile.organization_id
       ? supabase.from('organizations').select('id, name').eq('id', profile.organization_id).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -93,10 +109,19 @@ async function getCustomerAccount(supabase, customerId, now) {
       .limit(50),
     supabase
       .from('wallet_transactions')
-      .select('amount, currency')
+      .select('id, amount, currency')
       .eq('user_id', customerId)
       .eq('direction', 'debit')
       .eq('status', 'completed')
+      .gte('created_at', monthStart),
+    // A refund is always created after its debit, so this month's debits can only have refunds from this month on.
+    supabase
+      .from('wallet_transactions')
+      .select('amount, parent_transaction_id')
+      .eq('user_id', customerId)
+      .eq('direction', 'credit')
+      .eq('status', 'completed')
+      .not('parent_transaction_id', 'is', null)
       .gte('created_at', monthStart),
     supabase
       .from('deployments')
@@ -122,16 +147,14 @@ async function getCustomerAccount(supabase, customerId, now) {
         .limit(50),
     ).catch(() => ({ data: [], error: null })),
   ])
-  for (const r of [organization, wallet, transactions, monthDebits, deployments, policy, budget, plan, history]) {
+  for (const r of [organization, wallet, transactions, monthDebits, monthRefunds, deployments, policy, budget, plan, history]) {
     if (r.error) throw r.error
   }
   const paymentOrderRows = paymentOrders && !paymentOrders.error && Array.isArray(paymentOrders.data) ? paymentOrders.data : []
 
   const walletCurrency = str(wallet.data?.currency)?.trim() || null
   const spendCurrency = walletCurrency || 'INR'
-  const monthSpend = (monthDebits.data || [])
-    .filter((t) => (str(t.currency)?.trim() || 'INR') === spendCurrency)
-    .reduce((sum, t) => sum + Math.abs(finite(t.amount) ?? 0), 0)
+  const monthSpend = netMonthSpend(monthDebits.data, monthRefunds.data, spendCurrency)
   const trialEnds = plan.data?.trial_ends_at ? Date.parse(plan.data.trial_ends_at) : NaN
 
   return {

@@ -173,7 +173,7 @@ class InMemoryCursor:
                 tx_id, uid, amt, bal_after, idem, desc, c_at, u_at = params
                 tx_type, direction, status_val, parent_id = "usage_charge", "debit", "completed", None
             elif "VALUES (%s, %s, 'refund', 'credit'" in s:
-                tx_id, uid, amt, bal_after, _curr, idem, desc, c_at, u_at, parent_id = params
+                tx_id, uid, amt, bal_after, _curr, idem, desc, c_at, u_at, _source, parent_id = params[:11]
                 tx_type, direction, status_val = "refund", "credit", "completed"
             elif "parent_transaction_id) VALUES (%s, %s, %s, %s, %s, %s, 'INR', 'failed'" in s:
                 tx_id, uid, tx_type, direction, amt, bal_after, idem, desc, c_at, u_at, parent_id = params

@@ -20,6 +20,7 @@ import { DashboardLayout } from '../../components/dashboard/DashboardLayout'
 import {
   AVAILABLE_MODELS,
   AVAILABLE_PROVIDERS,
+  RATE_LIMIT_PRESETS,
   ROLE_DEFINITIONS,
   createUser,
 } from '../../lib/userStore'
@@ -47,14 +48,6 @@ const SPEND_PRESETS = [
   { label: '₹50,000', value: '50000' },
   { label: '₹1,00,000', value: '100000' },
   { label: 'Unlimited', value: '' },
-]
-
-const RATE_LIMIT_PRESETS = [
-  '60 RPM (Standard Developer)',
-  '120 RPM (Production Microservice)',
-  '300 RPM (High-Throughput Workload)',
-  '600 RPM (Large Scale Cluster)',
-  '1,200 RPM (Enterprise Dedicated)',
 ]
 
 export default function AddUser() {

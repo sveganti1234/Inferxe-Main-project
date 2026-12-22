@@ -333,3 +333,43 @@ class BaseGpuProvider(ABC):
             "checked_at": datetime.now(timezone.utc),
             "data_source": "mock" if self.is_mock else "provider",
         }
+
+    # --- Optional provider-neutral Serverless GPU normalization hooks ---
+
+    serverless_scaling_metrics: tuple[str, ...] = ("queue-depth", "concurrency")
+
+    def normalize_serverless_endpoint_status(self, raw_status: Any, *, max_workers: int = 1) -> Any:
+        from providers.serverless import normalize_serverless_endpoint_status
+
+        return normalize_serverless_endpoint_status(raw_status, max_workers=max_workers)
+
+    def normalize_serverless_job_status(self, raw_status: Any) -> Any:
+        from providers.serverless import normalize_serverless_job_status
+
+        return normalize_serverless_job_status(raw_status)
+
+    def resolve_serverless_endpoint_url(
+        self,
+        remote: Dict[str, Any],
+        provider_endpoint_id: str,
+    ) -> Optional[str]:
+        if isinstance(remote, dict):
+            url = remote.get("endpoint_url") or remote.get("url")
+            if url:
+                return str(url)
+        return None
+
+    def extract_serverless_worker_and_request_counts(
+        self,
+        remote: Dict[str, Any],
+        *,
+        fallback_active: int = 0,
+        fallback_reqs: int = 0,
+    ) -> tuple[int, int]:
+        from providers.serverless import extract_serverless_worker_and_request_counts
+
+        return extract_serverless_worker_and_request_counts(
+            remote,
+            fallback_active=fallback_active,
+            fallback_reqs=fallback_reqs,
+        )

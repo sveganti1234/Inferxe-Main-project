@@ -246,6 +246,33 @@ def _send_via_internal_http_8002(
         return None, True
 
 
+def _shared_notifications_engine():
+    """
+    The inference SQLAlchemy engine, when it is a psycopg2 engine on the same database the notifications
+    service writes to; otherwise None. This process (8001) never opens the notifications psycopg2 pool:
+    a second pool here would take extra Supavisor Session-mode slots of the shared database user.
+    """
+    from urllib.parse import unquote, urlsplit
+
+    from inference.database import LEGACY_SQL_CONFIGURED, engine
+    from backend.notifications import db as notif_db
+
+    if not LEGACY_SQL_CONFIGURED or engine.dialect.name != "postgresql" or engine.dialect.driver != "psycopg2":
+        return None
+    dsn = notif_db._resolve_notifications_dsn()
+    if not dsn.startswith(("postgresql://", "postgres://")):
+        return None
+    target = urlsplit(dsn)
+    url = engine.url
+    same_database = (
+        (url.host or "").lower() == (target.hostname or "").lower()
+        and (url.port or 5432) == (target.port or 5432)
+        and (url.database or "") == unquote(target.path.lstrip("/"))
+        and (url.username or "") == unquote(target.username or "")
+    )
+    return engine if same_database else None
+
+
 def _insert_via_postgres(
     *,
     user_id: str,
@@ -258,14 +285,16 @@ def _insert_via_postgres(
 ) -> Optional[Dict[str, Any]]:
     from psycopg2.extras import RealDictCursor
 
-    from backend.notifications import db as notif_db
     from backend.notifications.service import NotificationService
 
-    dsn = notif_db._resolve_notifications_dsn()
-    if not dsn or not dsn.startswith(("postgresql://", "postgres://")):
+    shared_engine = _shared_notifications_engine()
+    if shared_engine is None:
         return None
 
-    with notif_db.DBConnection(autocommit=False) as conn:
+    # A pooled connection of the inference engine; closing it returns it to that pool, rolled back if uncommitted.
+    pooled = shared_engine.raw_connection()
+    try:
+        conn = pooled.driver_connection
         cur = conn.cursor(cursor_factory=RealDictCursor)
         cur.execute("SELECT 1 FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
         if cur.fetchone() is None:
@@ -318,6 +347,8 @@ def _insert_via_postgres(
             "metadata": metadata,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+    finally:
+        pooled.close()
 
 
 def insert_customer_notification_safe(
@@ -364,10 +395,7 @@ def insert_customer_notification_safe(
             return http_result
 
     try:
-        from backend.notifications import db as notif_db
-
-        dsn = notif_db._resolve_notifications_dsn()
-        if dsn and dsn.startswith(("postgresql://", "postgres://")):
+        if _shared_notifications_engine() is not None:
             return _insert_via_postgres(
                 user_id=clean_user_id,
                 title=str(title),
@@ -529,9 +557,20 @@ def emit_deployment_lifecycle_notification(
                 detail = f" {reason}" if reason else " Provisioning exceeded the allowed timeout."
                 message = f'Model deployment "{dep_name}" ({model_desc} on {gpu_model}{where}) timed out.{detail}'
         elif event == "initiated":
-            message = f'Deployment "{dep_name}" ({gpu_model}{where}) has been initiated and is provisioning.'
+            reserved_amt = (
+                deployment.get("reserved_amount_inr")
+                or meta.get("reserved_amount_inr")
+                or (meta.get("quote") or {}).get("total_inr")
+            )
+            reserve_note = (
+                f" ₹{float(reserved_amt):,.2f} has been reserved from your wallet."
+                if reserved_amt
+                else ""
+            )
+            message = f'GPU deployment "{dep_name}" ({gpu_model}{where}) initiated.{reserve_note} Provisioning now.'
         elif event == "running":
-            message = f'Deployment "{dep_name}" ({gpu_model}{where}) is now running and ready.'
+            # Consolidated into the initial deployment notification to avoid duplicate toasts.
+            return None
         elif event == "failed":
             detail = f" Reason: {reason}" if reason else ""
             message = f'Deployment "{dep_name}" ({gpu_model}{where}) failed.{detail}'
@@ -588,6 +627,53 @@ def emit_deployment_lifecycle_notification(
             deployment.get("id") if isinstance(deployment, dict) else None,
             exc,
         )
+        return None
+
+
+def emit_deployment_expiry_reminder_notification(
+    *,
+    user_id: str,
+    deployment: Dict[str, Any],
+    reserved_until: Any,
+    remaining_seconds: int = 600,
+) -> Optional[Dict[str, Any]]:
+    """Emit a single 10-minute GPU reservation expiry reminder notification."""
+    try:
+        dep_id = str(deployment.get("id") or "").strip()
+        clean_uid = str(user_id or deployment.get("user_id") or "").strip()
+        if not dep_id or not clean_uid:
+            return None
+        dep_name = str(deployment.get("name") or f"deployment-{dep_id[:8]}").strip()
+        gpu_model = str(deployment.get("gpu_model") or "GPU").strip()
+        mins = max(1, (int(remaining_seconds) + 59) // 60)
+        expiry_iso = reserved_until.isoformat() if hasattr(reserved_until, "isoformat") else str(reserved_until)
+        title = "GPU Reservation Ending Soon"
+        message = (
+            f"Your {gpu_model} deployment {dep_name} will automatically stop in "
+            f"{mins} minute{'s' if mins != 1 else ''}. "
+            "Extend your reservation to continue using this GPU."
+        )
+        metadata: Dict[str, Any] = {
+            "portal": "gpu",
+            "deployment_id": dep_id,
+            "deployment_name": dep_name,
+            "gpu_model": gpu_model,
+            "reserved_until": expiry_iso,
+            "remaining_minutes": mins,
+            "event": "reservation_ending_soon",
+        }
+        idem = f"gpu_dep:{dep_id}:expiry_reminder:{expiry_iso}"
+        return insert_customer_notification_safe(
+            user_id=clean_uid,
+            title=title,
+            message=message,
+            notification_type="GPU_DEPLOYMENT",
+            related_entity_id=dep_id,
+            metadata=metadata,
+            idempotency_key=idem,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Unexpected error emitting GPU expiry reminder notification: %s", exc)
         return None
 
 
@@ -887,10 +973,8 @@ def emit_gpu_billing_notification(
         key_entity = str(transaction_id or reservation_id or "none").strip()
 
         if clean_event == "held":
-            notif_type = "WALLET_DEBIT"
-            title = "Wallet Hold Authorized"
-            dur_note = f" ({int(duration_hours)}h reservation)" if duration_hours else ""
-            message = f'₹{amount_inr:,.2f} reserved from your wallet for GPU deployment "{dep_name}"{dur_note}.'
+            # Consolidated into the initial GPU deployment notification.
+            return None
         elif clean_event == "settled":
             notif_type = "WALLET_DEBIT"
             title = "Wallet Debit Successful"

@@ -810,6 +810,10 @@ export function createAdminAuthMiddleware(config = {}) {
     if (parsedPath === '/api/admin/providers' || parsedPath.startsWith('/api/admin/providers/')) {
       return next()
     }
+    // GPU capacity overrides (migration 048) live in api/adminCapacityOverridesApi.js (via supabaseApi.js).
+    if (parsedPath === '/api/admin/capacity-overrides' || parsedPath.startsWith('/api/admin/capacity-overrides/')) {
+      return next()
+    }
 
     const isAdminRoute = parsedPath.startsWith('/api/admin')
     const isSuperAdminRoute = parsedPath.startsWith('/api/superadmin')

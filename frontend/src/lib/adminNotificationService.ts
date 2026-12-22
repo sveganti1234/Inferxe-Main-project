@@ -249,7 +249,13 @@ export interface PriceUpdateResponse {
 export async function updateAdminGpuPrice(
   gpuId: string,
   newPrice: number,
-  options: { idempotencyKey?: string; signal?: AbortSignal } = {}
+  options: {
+    idempotencyKey?: string
+    signal?: AbortSignal
+    /** The listing's name and price before the change; without them the service skips unknown GPUs. */
+    gpuName?: string
+    oldPrice?: number
+  } = {}
 ): Promise<{
   ok: boolean
   data?: PriceUpdateResponse
@@ -271,13 +277,15 @@ export async function updateAdminGpuPrice(
   }
 
   const url = resolveNotificationUrl('/api/notifications/price-update')
-  const payload: { gpu_id: string; new_price: number; idempotency_key?: string } = {
+  const payload: { gpu_id: string; new_price: number; idempotency_key?: string; gpu_name?: string; old_price?: number } = {
     gpu_id: cleanGpuId,
     new_price: numericPrice,
   }
   if (options.idempotencyKey) {
     payload.idempotency_key = options.idempotencyKey
   }
+  if (options.gpuName?.trim()) payload.gpu_name = options.gpuName.trim()
+  if (typeof options.oldPrice === 'number' && options.oldPrice > 0) payload.old_price = options.oldPrice
 
   try {
     const res = await fetch(url, {
@@ -316,16 +324,28 @@ export interface GpuListingItem {
   id: string
   name: string
   gpu_model: string
-  gpu: string
+  gpu?: string
   vram: string
   region: string
   price: number
   quantity: number
   currency: string
-  billing_unit: string
+  billing_unit?: string
+  /** gpu_listings.status: available | paused | maintenance */
   status: string
   architecture?: string | null
-  updated_at: string
+  bandwidth?: string | null
+  tflops?: string | null
+  provider_id?: string | null
+  provider_name?: string | null
+  /** True when customers can currently see and rent this listing. */
+  customer_visible?: boolean
+  updated_at: string | null
+}
+
+export interface EligibleGpuProvider {
+  id: string
+  name: string
 }
 
 export interface GpuListingCreatePayload {
@@ -335,15 +355,110 @@ export interface GpuListingCreatePayload {
   region?: string
   price: number
   quantity?: number
+  /** Required: an approved, active provider (see fetchAdminGpuListings().eligibleProviders). */
+  provider_id: string
   listing_id?: string
   currency?: string
   billing_unit?: string
   idempotency_key?: string
 }
 
+export interface GpuListingPatch {
+  price?: number
+  quantity?: number
+  status?: 'available' | 'paused' | 'maintenance'
+  /** The listing's updated_at as last loaded; the server refuses the change (409) if it has moved on. */
+  expected_updated_at?: string | null
+}
+
+type ListingRequestFailure = { ok: false; error: string; status?: number; body?: Record<string, unknown> | null }
+
+async function adminListingRequest<T>(path: string, init: RequestInit): Promise<{ ok: true; data: T } | ListingRequestFailure> {
+  if (!getSession()?.token) return { ok: false, error: 'Unauthenticated: No admin session active.' }
+  try {
+    const res = await fetch(path, { ...init, credentials: 'include', headers: getAdminAuthHeaders() })
+    const body = await res.json().catch(() => null)
+    if (!res.ok || !body || body.ok === false) {
+      return { ok: false, error: String(body?.error || body?.detail || `HTTP ${res.status}`), status: res.status, body }
+    }
+    return { ok: true, data: body as T }
+  } catch (err) {
+    if (init.signal?.aborted) return { ok: false, error: 'Request aborted' }
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error occurred.' }
+  }
+}
+
+/** Admin inventory from gpu_listings, plus the providers a new listing may be assigned to. */
+export async function fetchAdminGpuListings(
+  signal?: AbortSignal,
+): Promise<{ ok: true; listings: GpuListingItem[]; eligibleProviders: EligibleGpuProvider[] } | { ok: false; error: string }> {
+  const res = await adminListingRequest<{ listings?: GpuListingItem[]; eligible_providers?: EligibleGpuProvider[] }>(
+    '/api/admin/data/gpu-listings',
+    { method: 'GET', signal },
+  )
+  if (!res.ok) return { ok: false, error: res.error }
+  if (!Array.isArray(res.data.listings)) return { ok: false, error: 'Unexpected response from the listings service.' }
+  return { ok: true, listings: res.data.listings, eligibleProviders: res.data.eligible_providers || [] }
+}
+
+/**
+ * Persist price, quantity and/or status changes to gpu_listings. When another admin changed the listing
+ * since `expected_updated_at`, nothing is saved and `conflict` carries the current listing.
+ */
+export async function updateAdminGpuListing(
+  listingId: string,
+  patch: GpuListingPatch,
+): Promise<
+  | { ok: true; listing: GpuListingItem; previous?: { price: number; quantity: number; status: string } }
+  | { ok: false; error: string; conflict?: GpuListingItem }
+> {
+  const res = await adminListingRequest<{ listing: GpuListingItem; previous?: { price: number; quantity: number; status: string } }>(
+    `/api/admin/data/gpu-listings/${encodeURIComponent(listingId)}`,
+    { method: 'PATCH', body: JSON.stringify(patch) },
+  )
+  if (!res.ok) {
+    const current = res.status === 409 ? (res.body?.listing as GpuListingItem | undefined) : undefined
+    return current ? { ok: false, error: res.error, conflict: current } : { ok: false, error: res.error }
+  }
+  try {
+    window.dispatchEvent(new CustomEvent('inferxe_gpu_listings_change'))
+  } catch {}
+  return { ok: true, listing: res.data.listing, previous: res.data.previous }
+}
+
+/**
+ * Remove a listing: deleted, or retired when deployments reference it ('gone' = already removed).
+ * With `expectedUpdatedAt`, the server refuses (conflict) if another admin changed the listing since.
+ */
+export async function removeAdminGpuListing(
+  listingId: string,
+  expectedUpdatedAt?: string | null,
+): Promise<
+  | { ok: true; action: 'deleted' | 'retired' | 'gone'; message: string }
+  | { ok: false; error: string; conflict?: GpuListingItem }
+> {
+  const query = expectedUpdatedAt ? `?expected_updated_at=${encodeURIComponent(expectedUpdatedAt)}` : ''
+  const res = await adminListingRequest<{ action: 'deleted' | 'retired'; message: string }>(
+    `/api/admin/data/gpu-listings/${encodeURIComponent(listingId)}${query}`,
+    { method: 'DELETE' },
+  )
+  // A retry after a lost response, or another admin removing it first: the goal is already met.
+  if (!res.ok && res.status === 404) return { ok: true, action: 'gone', message: 'This listing had already been removed.' }
+  if (!res.ok) {
+    const current = res.status === 409 ? (res.body?.listing as GpuListingItem | undefined) : undefined
+    return current ? { ok: false, error: res.error, conflict: current } : { ok: false, error: res.error }
+  }
+  try {
+    window.dispatchEvent(new CustomEvent('inferxe_gpu_listings_change'))
+  } catch {}
+  return { ok: true, action: res.data.action, message: res.data.message }
+}
+
 export interface GpuListingCreateResponse {
   status: 'success' | 'skipped' | string
   message: string
+  /** True when this listing_id had already been saved (a retried request); no new listing was created. */
+  duplicate?: boolean
   listing?: GpuListingItem
   admin_notifications_created?: number
   event_id?: string
@@ -376,6 +491,10 @@ export async function createAdminGpuListing(
   if (isNaN(numericPrice) || numericPrice <= 0) {
     return { ok: false, error: 'Rate per hour must be a valid number greater than 0.' }
   }
+  const providerId = (payload.provider_id || '').trim()
+  if (!providerId) {
+    return { ok: false, error: 'Select an approved, active provider for this listing.' }
+  }
 
   // Persist to gpu_listings via the Vite/admin API so the customer GPU portal can show the card.
   // (The notifications service on :8002 writes gpu_inventory only and is often offline in local npm run dev.)
@@ -390,6 +509,7 @@ export async function createAdminGpuListing(
     quantity: numericQuantity,
     currency: payload.currency || 'INR',
     billing_unit: payload.billing_unit || 'hr',
+    provider_id: providerId,
   }
 
   if (payload.listing_id) {

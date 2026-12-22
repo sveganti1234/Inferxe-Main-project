@@ -40,11 +40,19 @@ CREATE INDEX IF NOT EXISTS idx_deployment_events_user_created
 ALTER TABLE public.deployment_events ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.deployment_events FROM anon, authenticated;
 
+-- History is append-only for the application: the code only inserts and reads (approved by Anjana 2026-12-16).
+-- Deleting a deployment still removes its events through ON DELETE CASCADE (done by the database, not by service_role).
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-        GRANT ALL ON TABLE public.deployment_events TO service_role;
+        REVOKE ALL ON TABLE public.deployment_events FROM service_role;
+        GRANT SELECT, INSERT ON TABLE public.deployment_events TO service_role;
     END IF;
 END $$;
 
 COMMIT;
+
+-- Rollback (only while nothing depends on the history):
+-- BEGIN;
+-- DROP TABLE IF EXISTS public.deployment_events;
+-- COMMIT;

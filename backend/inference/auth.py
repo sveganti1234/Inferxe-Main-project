@@ -171,25 +171,8 @@ def assert_profile_active(user_id: str) -> None:
                 ).mappings().first()
             if prow is not None:
                 rows = [{"status": prow.get("status")}]
-        else:
-            import sys as _sys
-            from pathlib import Path as _Path
-
-            _root_dir = str(_Path(__file__).resolve().parents[2])
-            if _root_dir not in _sys.path:
-                _sys.path.insert(0, _root_dir)
-            from backend.notifications.db import DBConnection, _resolve_notifications_dsn
-
-            dsn = _resolve_notifications_dsn()
-            if dsn and dsn.startswith(("postgresql://", "postgres://")):
-                pg_checked = True
-                with DBConnection(autocommit=True) as conn:
-                    cur = conn.cursor()
-                    cur.execute("SELECT status FROM profiles WHERE user_id = %s LIMIT 1;", (user_id,))
-                    prow = cur.fetchone()
-                if prow is not None:
-                    status_val = prow["status"] if isinstance(prow, dict) else prow[0]
-                    rows = [{"status": status_val}]
+        # Without a PostgreSQL engine the check goes to Supabase REST below. It never opens the notifications
+        # psycopg2 pool: that would be a second pool in this process on the same Supavisor user.
     except Exception as pg_err:
         logger.warning("PostgreSQL profile status lookup failed (%s); falling back to Supabase REST.", type(pg_err).__name__)
         pg_checked = False

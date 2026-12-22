@@ -174,9 +174,16 @@ export default function LlmHealthDashboard() {
         offset: 0,
       })
       setHistory(histRes.items)
-      setBanner(
-        `Health check completed: ${res.healthy_count} healthy, ${res.degraded_count} degraded, ${res.unhealthy_count} unhealthy.`,
-      )
+      if (res.persisted === false) {
+        setBanner(
+          res.persistence_warning ||
+            'Health check completed, but saving history to the database failed.',
+        )
+      } else {
+        setBanner(
+          `Health check completed: ${res.healthy_count} healthy, ${res.degraded_count} degraded, ${res.unhealthy_count} unhealthy.`,
+        )
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to run LLM health check.')
     } finally {
@@ -261,10 +268,7 @@ export default function LlmHealthDashboard() {
   return (
     <DashboardLayout
       pageTitle="LLM Health & Diagnostic Engine"
-      breadcrumb={[
-        { label: 'Platform Administration', to: '/dashboard' },
-        { label: 'LLM Health Engine' },
-      ]}
+      breadcrumb={[]}
     >
       <div style={{ maxWidth: '1440px', margin: '0 auto', width: '100%', paddingBottom: '48px' }}>
         {/* Top Header Bar */}

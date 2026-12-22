@@ -1,20 +1,45 @@
 // @ts-nocheck
 import './support/networkGuard.mjs'  // test isolation guard: must stay the first import (tests/testSafety.test.mjs checks)
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import {
-  computeActivityStatus,
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test, { after } from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
+
+const prevCustomerDbPath = process.env.CUSTOMER_DB_PATH
+const isolatedDbPath = path.join(os.tmpdir(), `inferxe_activity_status_test_${Date.now()}_${Math.random().toString(36).slice(2)}.db`)
+// Set CUSTOMER_DB_PATH before importing customerDatabase.js because module init invokes getDatabase()
+process.env.CUSTOMER_DB_PATH = isolatedDbPath
+
+const {
   formatCustomerRecord,
   registerCustomerSession,
   removeCustomerSession,
   hasOtherActiveSessions,
-} from '../database/supabaseCustomerService.js'
-import {
+} = await import('../database/supabaseCustomerService.js')
+const {
+  closeDatabase,
+  getDatabase,
   recordSessionHeartbeat,
   removeSession,
   hasOtherActiveSessionsDb,
-  computeActivityStatus as computeActivityStatusSqlite,
-} from '../database/customerDatabase.js'
+} = await import('../database/customerDatabase.js')
+
+function removeDbFiles(dbPath) {
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      fs.unlinkSync(`${dbPath}${suffix}`)
+    } catch {}
+  }
+}
+
+after(() => {
+  closeDatabase()
+  if (prevCustomerDbPath === undefined) delete process.env.CUSTOMER_DB_PATH
+  else process.env.CUSTOMER_DB_PATH = prevCustomerDbPath
+  removeDbFiles(isolatedDbPath)
+})
 
 test('1. Durga sri Anajna Devi chenchani case: Registered Nov 10, never logged in, migration last_seen is Inactive', () => {
   const chenchaniProfile = {
@@ -222,4 +247,49 @@ test('in-memory session registry keeps at most 20 sessions per customer (session
   for (let i = 1; i <= 20; i++) removeCustomerSession(key, `s${i}`)
   removeSession({ session_id: 's0' })
   assert.equal(hasOtherActiveSessions(key, null), false)
+})
+
+test('migration 6 repairs legacy customer_sessions table without losing rows when version 5 was marked applied', () => {
+  const legacyDbPath = path.join(os.tmpdir(), `inferxe_legacy_sessions_test_${Date.now()}_${Math.random().toString(36).slice(2)}.db`)
+  try {
+    const legacy = new DatabaseSync(legacyDbPath)
+    legacy.exec(`
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+      CREATE TABLE customers (customer_id TEXT PRIMARY KEY, full_name TEXT NOT NULL, email TEXT UNIQUE NOT NULL);
+      CREATE TABLE customer_sessions (
+        session_id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL,
+        token_hash TEXT,
+        login_at TEXT NOT NULL,
+        logout_at TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        ip_address TEXT,
+        user_agent TEXT,
+        FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE CASCADE
+      );
+      INSERT INTO customers (customer_id, full_name, email) VALUES ('cust-1', 'Legacy User', 'legacy@inferxe.com');
+      INSERT INTO customer_sessions (session_id, customer_id, login_at, status) VALUES ('sess-legacy-1', 'cust-1', '2026-11-01T10:00:00Z', 'active');
+    `)
+    const insMig = legacy.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
+    for (let v = 1; v <= 5; v += 1) insMig.run(v, `00${v}_legacy`, '2026-11-01T00:00:00Z')
+    legacy.close()
+
+    closeDatabase()
+    process.env.CUSTOMER_DB_PATH = legacyDbPath
+    const upgraded = getDatabase()
+    const cols = new Set(upgraded.prepare("PRAGMA table_info('customer_sessions')").all().map((c) => c.name))
+    assert.ok(cols.has('cognito_sub'))
+    assert.ok(cols.has('email'))
+    assert.ok(cols.has('last_seen_at'))
+    assert.ok(cols.has('created_at'))
+    const legacyRow = upgraded.prepare('SELECT session_id, customer_id FROM customer_sessions WHERE session_id = ?').get('sess-legacy-1')
+    assert.equal(legacyRow.customer_id, 'cust-1')
+
+    recordSessionHeartbeat({ session_id: 'sess-new-1', cognito_sub: 'sub-repaired', email: 'legacy@inferxe.com' })
+    assert.equal(hasOtherActiveSessionsDb({ cognito_sub: 'sub-repaired', email: 'legacy@inferxe.com', excluded_session_id: 'other' }), true)
+  } finally {
+    closeDatabase()
+    process.env.CUSTOMER_DB_PATH = isolatedDbPath
+    removeDbFiles(legacyDbPath)
+  }
 })

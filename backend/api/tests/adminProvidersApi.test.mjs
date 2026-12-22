@@ -19,9 +19,12 @@ const PROVIDER_UUID = '11111111-1111-4111-8111-111111111111'
 
 const superAdmin = { id: SUPERADMIN_ID, email: 'admin@inferxe.com', role: 'superadmin' }
 
-function makeSupabaseDouble(seed = {}) {
+// schema: undefined = permissive (older tests); 'pre042' = no operational_status column and the old status CHECK;
+// '042' = migration 042's mirror trigger (legacy status follows operational_status, a status-only change fails IXP01).
+function makeSupabaseDouble(seed = {}, { schema } = {}) {
   const tables = {
-    gpu_providers: [...(seed.gpu_providers || [])],
+    gpu_providers: (seed.gpu_providers || []).map((row) =>
+      schema === '042' ? { operational_status: row.status ?? 'pending', ...row } : { ...row }),
     gpu_listings: [...(seed.gpu_listings || [])],
     deployments: [...(seed.deployments || [])],
     orders: [...(seed.orders || [])],
@@ -49,6 +52,13 @@ function makeSupabaseDouble(seed = {}) {
           updated_at: item.updated_at || new Date(NOW).toISOString(),
           ...item,
         }
+        if (tableName === 'gpu_providers' && schema === '042') {
+          row.operational_status ??= 'pending'
+          if (row.status !== undefined && row.status !== 'pending' && row.status !== row.operational_status) {
+            return { data: null, error: { code: 'IXP01', message: 'conflicting status and operational_status' } }
+          }
+          row.status = row.operational_status
+        }
         tables[tableName].push(row)
         inserted.push(structuredClone(row))
       }
@@ -70,8 +80,29 @@ function makeSupabaseDouble(seed = {}) {
 
     if (state.op === 'update') {
       const matched = applyFilters(tables[tableName])
+      if (tableName === 'gpu_providers' && schema === 'pre042') {
+        if ('operational_status' in state.payload) {
+          return { data: null, error: { code: 'PGRST204', message: "Could not find the 'operational_status' column of 'gpu_providers' in the schema cache" } }
+        }
+        if ('status' in state.payload && !['active', 'inactive', 'pending', 'maintenance'].includes(state.payload.status)) {
+          return { data: null, error: { code: '23514', message: 'new row violates check constraint "gpu_providers_status_check"' } }
+        }
+      }
+      if (tableName === 'gpu_providers' && schema === '042') {
+        for (const row of matched) {
+          const next = { ...row, ...state.payload }
+          const opChanged = next.operational_status !== row.operational_status
+          if (!opChanged && next.status !== row.status) {
+            return { data: null, error: { code: 'IXP01', message: 'gpu_providers.status is read-only; update operational_status instead' } }
+          }
+          if (opChanged && next.status !== row.status && next.status !== next.operational_status) {
+            return { data: null, error: { code: 'IXP01', message: 'conflicting status and operational_status in one update' } }
+          }
+        }
+      }
       for (const row of matched) {
         Object.assign(row, structuredClone(state.payload))
+        if (tableName === 'gpu_providers' && schema === '042') row.status = row.operational_status
       }
       const cloned = matched.map((r) => structuredClone(r))
       if (state.single || state.maybeSingle) {
@@ -801,4 +832,170 @@ test('gpu_infrastructure metadata: persists manufacturer, multi-model list & cus
   )
   assert.equal(rBadMfg.statusCode, 400)
   assert.equal(rBadMfg.json().code, 'VALIDATION_ERROR')
+})
+
+test('POST /operational-status: Super Admin activates approved providers only, never touches onboarding status, and audits', async () => {
+  const base = {
+    name: 'Ops Provider', slug: 'ops-provider', region: 'Mumbai', company_name: 'Ops Provider',
+    contact_name: 'Ops', business_email: 'ops@provider.in', operating_regions: ['Mumbai'],
+    integration_mechanism: 'REST API Adapter', archived_at: null,
+  }
+  const UNAPPROVED = '33333333-3333-4333-8333-333333333333'
+  const ARCHIVED = '44444444-4444-4444-8444-444444444444'
+  const supabase = makeSupabaseDouble({
+    gpu_providers: [
+      { ...base, id: PROVIDER_UUID, status: 'pending', onboarding_status: 'approved' },
+      { ...base, id: UNAPPROVED, slug: 'u', status: 'pending', onboarding_status: 'under_review' },
+      { ...base, id: ARCHIVED, slug: 'a', status: 'inactive', onboarding_status: 'approved', archived_at: '2026-12-16T00:00:00Z' },
+    ],
+  })
+  const call = async (id, body, admin = superAdmin) => {
+    const r = res()
+    const path = `/api/admin/providers/${id}/operational-status`
+    await handleAdminProvidersApi(req('POST', path, body), r, path, { supabase, admin, now: NOW })
+    return r
+  }
+  const row = (id) => supabase.tables.gpu_providers.find((p) => p.id === id)
+
+  // Activate: approved + pending -> active; onboarding untouched; audit written
+  const rActivate = await call(PROVIDER_UUID, { status: 'active' })
+  assert.equal(rActivate.statusCode, 200)
+  assert.equal(rActivate.json().provider.status, 'active')
+  assert.equal(rActivate.json().provider.onboarding_status, 'approved')
+  assert.equal(row(PROVIDER_UUID).status, 'active')
+  const audit = supabase.tables.audit_logs.at(-1)
+  assert.equal(audit.action, 'admin.provider.operational_status_changed')
+  assert.equal(audit.target_id, PROVIDER_UUID)
+  assert.equal(audit.details.previous_operational_status, 'pending')
+  assert.equal(audit.details.operational_status, 'active')
+  assert.equal(audit.details.administrator_id, SUPERADMIN_ID)
+
+  // Maintenance and Deactivate are allowed (Deactivate sends 'inactive', stored as 'suspended'; only archiving makes a
+  // provider inactive), and repeating the current status is refused
+  assert.equal((await call(PROVIDER_UUID, { status: 'maintenance' })).json().provider.status, 'maintenance')
+  assert.equal((await call(PROVIDER_UUID, { status: 'inactive' })).json().provider.status, 'suspended')
+  assert.equal(supabase.tables.audit_logs.at(-1).details.requested_status, 'inactive')
+  const rSame = await call(PROVIDER_UUID, { status: 'inactive' })
+  assert.equal(rSame.statusCode, 409)
+  assert.equal(rSame.json().code, 'STATUS_UNCHANGED')
+  assert.equal(row(PROVIDER_UUID).onboarding_status, 'approved')
+
+  // Not approved -> activation refused, but maintenance/deactivate stay possible
+  const rUnapproved = await call(UNAPPROVED, { status: 'active' })
+  assert.equal(rUnapproved.statusCode, 409)
+  assert.equal(rUnapproved.json().code, 'PROVIDER_NOT_APPROVED')
+  assert.equal(row(UNAPPROVED).status, 'pending')
+  assert.equal(row(UNAPPROVED).onboarding_status, 'under_review')
+
+  // Archived -> refused
+  const rArchived = await call(ARCHIVED, { status: 'active' })
+  assert.equal(rArchived.statusCode, 409)
+  assert.equal(rArchived.json().code, 'PROVIDER_ARCHIVED')
+  assert.equal(row(ARCHIVED).status, 'inactive')
+
+  // Validation: bad status, 'pending', extra fields (no onboarding_status smuggling), bad id, wrong method
+  for (const body of [{ status: 'pending' }, { status: 'deleted' }, {}]) {
+    const r = await call(PROVIDER_UUID, body)
+    assert.equal(r.statusCode, 400)
+    assert.equal(r.json().code, 'INVALID_OPERATIONAL_STATUS')
+  }
+  const rExtra = await call(PROVIDER_UUID, { status: 'active', onboarding_status: 'approved' })
+  assert.equal(rExtra.statusCode, 400)
+  assert.equal(rExtra.json().code, 'INVALID_FIELDS')
+  assert.equal((await call('not-a-uuid', { status: 'active' })).statusCode, 400)
+  const rGet = res()
+  const opPath = `/api/admin/providers/${PROVIDER_UUID}/operational-status`
+  await handleAdminProvidersApi(req('GET', opPath), rGet, opPath, { supabase, admin: superAdmin, now: NOW })
+  assert.equal(rGet.statusCode, 405)
+
+  // Non-superadmin is refused even if the handler is reached directly
+  const rAdmin = await call(PROVIDER_UUID, { status: 'active' }, { id: REGULAR_ADMIN_ID, role: 'admin' })
+  assert.equal(rAdmin.statusCode, 403)
+  assert.equal(row(PROVIDER_UUID).status, 'suspended')
+})
+
+test('POST /operational-status through the middleware: regular admin gets 403', async () => {
+  process.env.ADMIN_SESSION_SECRET = 'test-secret-key-at-least-32-characters-long'
+  const supabase = makeSupabaseDouble({
+    admin_users: [{ id: REGULAR_ADMIN_ID, email: 'ops@inferxe.internal', role: 'admin', is_active: true, session_version: 1 }],
+    admin_sessions: [{ id: 'sid-admin', admin_user_id: REGULAR_ADMIN_ID, session_version: 1, expires_at: '2030-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', revoked_at: null }],
+    gpu_providers: [{ id: PROVIDER_UUID, name: 'P', slug: 'p', status: 'pending', onboarding_status: 'approved', archived_at: null }],
+  })
+  const token = createAdminToken(
+    { sub: REGULAR_ADMIN_ID, role: 'admin', sid: 'sid-admin', sv: 1, exp: Math.floor(Date.now() / 1000) + 600 },
+    process.env.ADMIN_SESSION_SECRET,
+  )
+  const r = res()
+  await createSupabaseApiMiddleware({ supabase })(
+    req('POST', `/api/admin/providers/${PROVIDER_UUID}/operational-status`, { status: 'active' }, { authorization: `Bearer ${token}` }),
+    r,
+    () => {},
+  )
+  assert.equal(r.statusCode, 403)
+  assert.equal(supabase.tables.gpu_providers[0].status, 'pending')
+})
+
+test('migration 042: create, activate, suspend and archive write operational_status (no IXP01); before 042 they fall back to status', async () => {
+  const base = {
+    name: 'Mirror Co', region: 'Mumbai', company_name: 'Mirror Co', contact_name: 'M', business_email: 'm@mirror.in',
+    operating_regions: ['Mumbai'], integration_mechanism: 'REST API Adapter', archived_at: null, onboarding_status: 'approved',
+  }
+  const run = async (supabase, method, path, body) => {
+    const r = res()
+    await handleAdminProvidersApi(req(method, path, body), r, path, { supabase, admin: superAdmin, now: NOW })
+    return r
+  }
+  const op = (id) => `/api/admin/providers/${id}/operational-status`
+
+  // After 042: the double refuses a status-only change, exactly like the trigger.
+  const s042 = makeSupabaseDouble({ gpu_providers: [{ ...base, id: PROVIDER_UUID, slug: 'm', status: 'pending' }] }, { schema: '042' })
+  const legacyOnly = await s042.from('gpu_providers').update({ status: 'active' }).eq('id', PROVIDER_UUID).select().single()
+  assert.equal(legacyOnly.error?.code, 'IXP01')
+  const row = () => s042.tables.gpu_providers[0]
+
+  const rActive = await run(s042, 'POST', op(PROVIDER_UUID), { status: 'active' })
+  assert.equal(rActive.statusCode, 200, rActive.body)
+  assert.deepEqual([row().operational_status, row().status, rActive.json().provider.status], ['active', 'active', 'active'])
+  const rSuspend = await run(s042, 'POST', op(PROVIDER_UUID), { status: 'suspended' })
+  assert.equal(rSuspend.statusCode, 200, rSuspend.body)
+  assert.deepEqual([row().operational_status, row().status], ['suspended', 'suspended'])
+  assert.equal(s042.tables.audit_logs.at(-1).details.previous_operational_status, 'active')
+  assert.equal(s042.tables.audit_logs.at(-1).details.operational_status, 'suspended')
+  // Reactivate: a suspended provider can be activated again (it stays approved).
+  assert.equal((await run(s042, 'POST', op(PROVIDER_UUID), { status: 'active' })).statusCode, 200)
+  // Deactivate (the UI sends 'inactive') suspends; it never archives. Reactivate restores active.
+  const rDeactivate = await run(s042, 'POST', op(PROVIDER_UUID), { status: 'inactive' })
+  assert.equal(rDeactivate.statusCode, 200, rDeactivate.body)
+  assert.deepEqual([row().operational_status, row().status, row().archived_at], ['suspended', 'suspended', null])
+  assert.equal((await run(s042, 'POST', op(PROVIDER_UUID), { status: 'active' })).statusCode, 200)
+  assert.equal(row().operational_status, 'active')
+
+  // Archive (approved provider -> archived, never deleted): operational_status inactive, status mirrors it.
+  const rArchive = await run(s042, 'DELETE', `/api/admin/providers/${PROVIDER_UUID}`)
+  assert.equal(rArchive.statusCode, 200, rArchive.body)
+  assert.equal(rArchive.json().action, 'archived')
+  assert.deepEqual([row().operational_status, row().status, Boolean(row().archived_at)], ['inactive', 'inactive', true])
+  assert.equal(s042.tables.gpu_providers.length, 1) // nothing deleted
+
+  // Create still works under 042 (status 'pending' equals the operational_status default).
+  const rCreate = await run(s042, 'POST', '/api/admin/providers', {
+    company_name: 'New Co', contact_name: 'Nina Rao', business_email: 'n@new.in', operating_regions: ['Pune'], integration_mechanism: 'REST API Adapter',
+  })
+  assert.equal(rCreate.statusCode, 201, rCreate.body)
+  assert.deepEqual([s042.tables.gpu_providers[1].operational_status, s042.tables.gpu_providers[1].status], ['pending', 'pending'])
+
+  // Before 042: activate and archive fall back to status alone; suspend is refused with a clear 409.
+  const sPre = makeSupabaseDouble({ gpu_providers: [{ ...base, id: PROVIDER_UUID, slug: 'm', status: 'pending' }] }, { schema: 'pre042' })
+  assert.equal((await run(sPre, 'POST', op(PROVIDER_UUID), { status: 'active' })).statusCode, 200)
+  assert.equal(sPre.tables.gpu_providers[0].status, 'active')
+  assert.equal('operational_status' in sPre.tables.gpu_providers[0], false)
+  const rPreSuspend = await run(sPre, 'POST', op(PROVIDER_UUID), { status: 'suspended' })
+  assert.equal(rPreSuspend.statusCode, 409)
+  assert.equal(rPreSuspend.json().code, 'MIGRATION_042_REQUIRED')
+  const rPreDeactivate = await run(sPre, 'POST', op(PROVIDER_UUID), { status: 'inactive' })
+  assert.deepEqual([rPreDeactivate.statusCode, rPreDeactivate.json().code], [409, 'MIGRATION_042_REQUIRED'])
+  assert.equal(sPre.tables.gpu_providers[0].status, 'active')
+  const rPreArchive = await run(sPre, 'DELETE', `/api/admin/providers/${PROVIDER_UUID}`)
+  assert.equal(rPreArchive.statusCode, 200, rPreArchive.body)
+  assert.deepEqual([sPre.tables.gpu_providers[0].status, Boolean(sPre.tables.gpu_providers[0].archived_at)], ['inactive', true])
 })

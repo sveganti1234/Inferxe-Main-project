@@ -74,7 +74,7 @@ import { EmptyState, ErrorState, LoadingBlock } from '../ui/states'
 
 type StatusFilter = 'all' | 'running' | 'provisioning' | 'stopped'
 
-const PRESET_DURATIONS = [4, 12, 24, 72] as const
+const PRESET_DURATIONS = [1, 4, 12, 24, 72] as const
 const DEFAULT_DURATION_HOURS = 24
 const MIN_DURATION_HOURS = 1
 const MAX_DURATION_HOURS = 168
