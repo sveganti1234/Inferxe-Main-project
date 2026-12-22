@@ -14,6 +14,12 @@ const SUPERADMIN = { id: 'd9a494cb-1e8d-4bca-8142-19687fa9138b', role: 'superadm
 const ADMIN = { id: '22222222-2222-4222-8222-222222222222', role: 'admin' }
 const MISSING = '99999999-9999-4999-8999-999999999999'
 const KEYS = ['provider_id', 'gpu_id', 'region']
+// The columns migration 048 defines; selecting any other column fails like PostgREST does (42703).
+const COLUMNS = {
+  gpu_capacity_overrides: ['id', 'provider_id', 'gpu_id', 'region', 'status', 'reason', 'updated_by', 'version', 'created_at', 'updated_at'],
+  gpu_capacity_override_history: ['id', 'override_id', 'provider_id', 'gpu_id', 'region', 'action', 'previous_status', 'new_status',
+    'old_version', 'new_version', 'reason', 'changed_by', 'changed_at'],
+}
 
 function makeDouble({ missingTable = false } = {}) {
   const tables = { gpu_capacity_overrides: [], gpu_capacity_override_history: [] }
@@ -21,7 +27,7 @@ function makeDouble({ missingTable = false } = {}) {
   const uuid = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`
   const audit = (row, old) => tables.gpu_capacity_override_history.push({
     id: uuid(), override_id: row.id, provider_id: row.provider_id, gpu_id: row.gpu_id, region: row.region,
-    action: old ? 'updated' : 'created', old_status: old?.status ?? null, new_status: row.status,
+    action: old ? 'updated' : 'created', previous_status: old?.status ?? null, new_status: row.status,
     old_version: old?.version ?? null, new_version: row.version, reason: row.reason, changed_by: row.updated_by,
     changed_at: new Date().toISOString(),
   })
@@ -29,7 +35,7 @@ function makeDouble({ missingTable = false } = {}) {
   function from(table) {
     const st = { filters: [], op: 'select' }
     const q = {
-      select() { return q },
+      select(cols) { st.cols = cols; return q },
       eq(field, value) { st.filters.push([field, value]); return q },
       order(field, { ascending = true } = {}) { st.order = [field, ascending]; return q },
       insert(row) { st.op = 'insert'; st.payload = row; return q },
@@ -41,6 +47,8 @@ function makeDouble({ missingTable = false } = {}) {
     const match = (row) => st.filters.every(([f, v]) => row[f] === v)
     async function run() {
       if (missingTable) return { data: null, error: { code: 'PGRST205', message: `Could not find the table 'public.${table}'` } }
+      const unknown = (st.cols && st.cols !== '*' ? st.cols.split(',').map((c) => c.trim()) : []).filter((c) => !COLUMNS[table].includes(c))
+      if (unknown.length) return { data: null, error: { code: '42703', message: `column ${table}.${unknown[0]} does not exist` } }
       const rows = tables[table]
       let out
       if (st.op === 'insert') {
@@ -176,7 +184,8 @@ test('restore sets available, keeps the row and its history; DELETE is refused',
   assert.deepEqual([del.statusCode, del.json().code], [405, 'DELETE_NOT_ALLOWED'])
   assert.equal(supabase.tables.gpu_capacity_overrides.length, 1)
   const one = (await call(supabase, 'GET', `${BASE}/${id}`)).json()
-  assert.deepEqual(one.history.map((h) => `${h.new_version}:${h.new_status}`), ['2:available', '1:paused'])
+  assert.deepEqual(one.history.map((h) => `${h.new_version}:${h.previous_status}:${h.new_status}`), ['2:paused:available', '1:null:paused'])
+  assert.ok(one.history.every((h) => !('old_status' in h)), 'history uses previous_status, as migration 048 names it')
   const list = (await call(supabase, 'GET', `${BASE}?status=available`)).json()
   assert.deepEqual(list.overrides.map((o) => o.id), [id])
   assert.equal((await call(supabase, 'GET', `${BASE}?status=bogus`)).statusCode, 400)

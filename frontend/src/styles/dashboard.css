@@ -2213,6 +2213,20 @@
   background: var(--ink-4);
 }
 
+.dash-status-dot--pending::before {
+  background: #fbbf24;
+}
+
+.dash-status-dot--suspended::before {
+  background: #ff6b5e;
+  box-shadow: 0 0 6px rgba(255, 107, 94, 0.6);
+}
+
+.dash-status-dot--unknown::before {
+  background: transparent;
+  border: 1px dashed var(--ink-4);
+}
+
 /* ── Overview Telemetry & Marketplace Graph (Picture 2 Reference) ── */
 .dash-overview-grid {
   display: flex;

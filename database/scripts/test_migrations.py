@@ -1929,9 +1929,19 @@ def capacity_048(srv, r):
     r.ok("048: service_role creates an override; the version a client sends is ignored (starts at 1)",
          created[1][1:], (1, "paused"))
     r.ok("048: the trigger wrote the 'created' history row (status, version, reason and admin id)",
-         one(cur, f"select string_agg(concat_ws('|', action, old_status, new_status, old_version, new_version, reason, "
+         one(cur, f"select string_agg(concat_ws('|', action, previous_status, new_status, old_version, new_version, reason, "
                   f"changed_by), ',') from public.gpu_capacity_override_history where override_id = '{oid}'"),
          "created|paused|1|rack swap|admin-1")
+    r.ok("048 history columns: previous_status/new_status, reason, changed_by, changed_at (no old_status)",
+         one(cur, "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns "
+                  "where table_schema = 'public' and table_name = 'gpu_capacity_override_history'"),
+         "id,override_id,provider_id,gpu_id,region,action,previous_status,new_status,old_version,new_version,reason,"
+         "changed_by,changed_at")
+    r.ok("048 history index on (provider_id, gpu_id, region, changed_at DESC)",
+         one(cur, "select indexdef from pg_indexes where schemaname = 'public' "
+                  "and indexname = 'gpu_capacity_override_history_offer_changed_at_idx'"),
+         "CREATE INDEX gpu_capacity_override_history_offer_changed_at_idx ON public.gpu_capacity_override_history "
+         "USING btree (provider_id, gpu_id, region, changed_at DESC)")
     ins = ("INSERT INTO public.gpu_capacity_overrides (provider_id, gpu_id, region, status, updated_by) VALUES ")
     r.ok("048 refuses bad values: status, '-spot' gpu id, non-lowercase provider, untrimmed region, blank admin, "
          "duplicate offer key",
@@ -1982,6 +1992,10 @@ def capacity_048(srv, r):
                    f"from public.gpu_capacity_override_history where override_id = '{oid}'")),
          (True, 0, "1:paused:admin-1,2:maintenance:admin-2,3:maintenance:admin-2,4:paused:admin-a"))
 
+    r.ok("048 history: each update records previous_status -> new_status",
+         one(cur, f"select string_agg(new_version || ':' || coalesce(previous_status, '-') || '>' || new_status, ',' "
+                  f"order by new_version) from public.gpu_capacity_override_history where override_id = '{oid}'"),
+         "1:->paused,2:paused>maintenance,3:maintenance>maintenance,4:maintenance>paused")
     restored = svc(upd.format(s="available", a="admin-1", why="NULL", v=4))
     r.ok("048: an admin restores 'available' (the only reset); the row stays", restored, (1, (5,)))
     r.ok("048: the offer key cannot change (IXG01)",

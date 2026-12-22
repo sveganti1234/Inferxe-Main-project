@@ -19,6 +19,8 @@
 --   * public.gpu_capacity_override_history: one row per insert or update of an override, written by an AFTER trigger in
 --     the same transaction. Its function is SECURITY DEFINER, so the service role needs no INSERT on the history and
 --     cannot write or forge it. Append-only for every role: UPDATE, DELETE and TRUNCATE are refused (IXG03).
+--     Columns previous_status / new_status, reason, changed_by, changed_at; index (provider_id, gpu_id, region,
+--     changed_at DESC) for one offer's history, newest first.
 --   * Security: RLS enabled on both tables with no policies (Supabase's service_role bypasses RLS); PUBLIC, anon and
 --     authenticated get nothing; service_role gets SELECT, INSERT, UPDATE on overrides and SELECT on the history.
 --     EXECUTE on the three trigger functions is revoked from PUBLIC, anon, authenticated and service_role.
@@ -69,7 +71,7 @@ CREATE TABLE IF NOT EXISTS public.gpu_capacity_override_history (
   gpu_id      text NOT NULL,
   region      text NOT NULL,
   action      text NOT NULL,
-  old_status  text,
+  previous_status text,
   new_status  text NOT NULL,
   old_version integer,
   new_version integer NOT NULL,
@@ -77,15 +79,18 @@ CREATE TABLE IF NOT EXISTS public.gpu_capacity_override_history (
   changed_by  text NOT NULL,
   changed_at  timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT gpu_capacity_override_history_action_valid CHECK (action IN ('created', 'updated')),
-  CONSTRAINT gpu_capacity_override_history_old_status_valid
-    CHECK (old_status IS NULL OR old_status IN ('available', 'paused', 'maintenance')),
+  CONSTRAINT gpu_capacity_override_history_previous_status_valid
+    CHECK (previous_status IS NULL OR previous_status IN ('available', 'paused', 'maintenance')),
   CONSTRAINT gpu_capacity_override_history_new_status_valid CHECK (new_status IN ('available', 'paused', 'maintenance')),
   CONSTRAINT gpu_capacity_override_history_versions_valid CHECK (
-       (action = 'created' AND old_status IS NULL AND old_version IS NULL AND new_version = 1)
-    OR (action = 'updated' AND old_status IS NOT NULL AND new_version = old_version + 1)),
+       (action = 'created' AND previous_status IS NULL AND old_version IS NULL AND new_version = 1)
+    OR (action = 'updated' AND previous_status IS NOT NULL AND new_version = old_version + 1)),
   /* Also the index for the foreign key and for reading one override's history in order. */
   CONSTRAINT gpu_capacity_override_history_version_unique UNIQUE (override_id, new_version)
 );
+
+CREATE INDEX IF NOT EXISTS gpu_capacity_override_history_offer_changed_at_idx
+  ON public.gpu_capacity_override_history (provider_id, gpu_id, region, changed_at DESC);
 
 CREATE OR REPLACE FUNCTION public.gpu_capacity_overrides_guard() RETURNS trigger
 LANGUAGE plpgsql
@@ -117,7 +122,7 @@ SET search_path = pg_catalog, public
 AS $fn$
 BEGIN
   INSERT INTO public.gpu_capacity_override_history
-    (override_id, provider_id, gpu_id, region, action, old_status, new_status, old_version, new_version, reason, changed_by)
+    (override_id, provider_id, gpu_id, region, action, previous_status, new_status, old_version, new_version, reason, changed_by)
   VALUES (NEW.id, NEW.provider_id, NEW.gpu_id, NEW.region,
           CASE WHEN TG_OP = 'INSERT' THEN 'created' ELSE 'updated' END,
           CASE WHEN TG_OP = 'UPDATE' THEN OLD.status END, NEW.status,

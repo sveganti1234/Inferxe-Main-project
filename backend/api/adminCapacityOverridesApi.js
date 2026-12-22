@@ -21,7 +21,7 @@ const SPOT_SUFFIX = '-spot'
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const OVERRIDE_SELECT = 'id, provider_id, gpu_id, region, status, reason, updated_by, version, created_at, updated_at'
 const HISTORY_SELECT =
-  'id, override_id, provider_id, gpu_id, region, action, old_status, new_status, old_version, new_version, reason, changed_by, changed_at'
+  'id, override_id, provider_id, gpu_id, region, action, previous_status, new_status, old_version, new_version, reason, changed_by, changed_at'
 const BASE = '/api/admin/capacity-overrides'
 
 function sendJson(res, status, body) {
