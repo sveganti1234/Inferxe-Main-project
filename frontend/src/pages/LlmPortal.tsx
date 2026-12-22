@@ -322,8 +322,8 @@ export default function LlmPortal() {
         lead="Sign in with your Inferxe account, add credit, and get an API key that works with every model in the catalogue."
         primaryLabel="Open the LLM portal"
         primaryTo="/llm/models"
-        secondaryLabel="See pricing"
-        secondaryTo="/pricing"
+        secondaryLabel="See LLM pricing"
+        secondaryTo="/llm-pricing"
       />
     </div>
   )

@@ -116,6 +116,10 @@ export default function BillingPage() {
   // "Add money" dialog; ?add=money (the overview's Add money link) opens it on arrival.
   const [params, setParams] = useSearchParams()
   const [addOpen, setAddOpen] = useState(() => params.get('add') === 'money')
+
+  useEffect(() => {
+    if (params.get('add') === 'money') setAddOpen(true)
+  }, [params])
   const [topUpCurrency, setTopUpCurrency] = useState<CurrencyCode>(() => displayCurrency)
   const [amountText, setAmountText] = useState('')
   const [addError, setAddError] = useState<string | null>(null)

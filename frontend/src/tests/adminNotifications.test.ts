@@ -357,6 +357,7 @@ describe('Admin Notification Service', () => {
       })
 
       const res = await createAdminGpuListing({
+        provider_id: '11111111-1111-4111-8111-111111111111',
         name: 'NVIDIA L4',
         gpu_model: 'L4',
         vram: '24 GB',

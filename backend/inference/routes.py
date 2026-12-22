@@ -132,6 +132,7 @@ from inference.schemas import (
 )
 from providers.llm_router import (
     LlmProviderUnavailableError,
+    canonical_model,
     customer_price_per_1m,
     gateway_catalog,
     price_usage,
@@ -667,6 +668,48 @@ def list_chat_models(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_ca
 @router.get("/inference/stats", summary="Live provider stats", description="Per provider and model over the last 24 hours: requests, success rate, median latency, output tokens per second.")
 def inference_provider_stats(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller)):
     return chat_gateway.provider_stats()
+
+
+@router.get("/gpu/admin/analytics", summary="Admin GPU & LLM deployment analytics")
+def gpu_admin_analytics(period: str = "24h") -> Dict[str, Any]:
+    from sqlalchemy import text
+    from inference.database import get_engine
+
+    hours = 720 if period == "30d" else 168 if period == "7d" else 24
+    since_dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+    rows: List[Dict[str, Any]] = []
+    engine = get_engine()
+    if engine is not None:
+        with engine.connect() as conn:
+            res = conn.execute(
+                text(
+                    "SELECT id, status, gpu_model, provider_id, region, metadata, created_at, started_at "
+                    "FROM public.deployments WHERE created_at >= :since ORDER BY created_at DESC LIMIT 1000"
+                ),
+                {"since": since_dt},
+            )
+            rows = [dict(r._mapping) for r in res]
+
+    gpu_deps = [r for r in rows if str((r.get("metadata") or {}).get("portal") or "").lower() != "llm"]
+    llm_deps = [r for r in rows if str((r.get("metadata") or {}).get("portal") or "").lower() == "llm"]
+    running_gpu = sum(1 for r in gpu_deps if r.get("status") == "running")
+    failed_gpu = sum(1 for r in gpu_deps if r.get("status") == "failed")
+    total_gpu = len(gpu_deps)
+    success_rate = round(((total_gpu - failed_gpu) / total_gpu) * 100.0, 1) if total_gpu > 0 else None
+    return {
+        "ok": True,
+        "period": period,
+        "gpu": {
+            "active_deployments": running_gpu,
+            "total_deployments": total_gpu,
+            "failed_deployments": failed_gpu,
+            "provisioning_success_rate": success_rate,
+        },
+        "llm": {
+            "active_deployments": sum(1 for r in llm_deps if r.get("status") == "running"),
+            "total_deployments": len(llm_deps),
+        },
+    }
 
 
 # Shared HTTP client for health checks to avoid creating a new TCP/TLS
@@ -1990,6 +2033,66 @@ def list_gpus(
 def list_providers():
     providers = list(load_catalog()["providers"].values())
     return {"success": True, "count": len(providers), "providers": providers}
+
+
+@router.get(
+    "/llm/pricing",
+    summary="Public LLM Pricing Catalog",
+    description=(
+        "Public customer-facing LLM token pricing in INR per 1 million input and output tokens. "
+        "Unpriced models return null prices rather than fabricated defaults."
+    ),
+)
+def list_llm_pricing():
+    models: List[Dict[str, Any]] = []
+    seen_ids = set()
+
+    for m in gateway_catalog():
+        model_id = m["id"]
+        seen_ids.add(model_id)
+        pricing = customer_price_per_1m(model_id)
+        is_priced = bool(price_usage(model_id, 0, 0).get("priced"))
+        models.append({
+            "id": model_id,
+            "model": canonical_model(model_id),
+            "provider": m["provider"],
+            "enabled": bool(m["enabled"]),
+            "free": bool(m["free"]),
+            "priced": is_priced,
+            "tags": list(m.get("tags") or []),
+            "input_inr_per_1m": pricing["input_inr_per_1m"] if is_priced else None,
+            "output_inr_per_1m": pricing["output_inr_per_1m"] if is_priced else None,
+        })
+
+    # Include configured NVIDIA models; mark them unpriced if no explicit rate is configured.
+    _, nvidia_allowed = inference_configured_models()
+    nvidia_provider = "ollama" if inference_ollama_enabled() else ("demo" if demo_inference_enabled() else "nvidia")
+    if nvidia_provider == "nvidia":
+        nvidia_enabled = nvidia_key_configured()
+        for model_id in sorted(nvidia_allowed):
+            if model_id in seen_ids:
+                continue
+            is_priced = bool(price_usage(model_id, 0, 0).get("priced"))
+            pricing = customer_price_per_1m(model_id) if is_priced else None
+            models.append({
+                "id": model_id,
+                "model": model_id,
+                "provider": "nvidia",
+                "enabled": bool(nvidia_enabled),
+                "free": False,
+                "priced": is_priced,
+                "tags": [],
+                "input_inr_per_1m": pricing["input_inr_per_1m"] if pricing else None,
+                "output_inr_per_1m": pricing["output_inr_per_1m"] if pricing else None,
+            })
+
+    return {
+        "success": True,
+        "currency": "INR",
+        "unit": "per_1m_tokens",
+        "count": len(models),
+        "models": models,
+    }
 
 
 @router.post(

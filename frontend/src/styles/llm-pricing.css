@@ -1,0 +1,278 @@
+/* ── Inferxe LLM Pricing Catalog (builds on existing .prx-* theme tokens from pricing.css) ── */
+
+.lpr-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 18px;
+  margin-bottom: 18px;
+}
+
+.lpr-toggle {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(12, 20, 17, 0.85);
+  border: 1px solid var(--line);
+}
+
+.lpr-toggle__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--ink-3);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.18s var(--ease), color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+
+.lpr-toggle__btn:hover:not(.is-active) {
+  color: var(--ink);
+}
+
+.lpr-toggle__btn.is-active {
+  color: var(--brand-ink);
+  background: var(--brand);
+  font-weight: 600;
+  box-shadow: 0 4px 14px -6px rgba(80, 227, 150, 0.65);
+}
+
+.lpr-toggle__btn:focus-visible {
+  outline: 2px solid var(--brand-hi2);
+  outline-offset: 2px;
+}
+
+.lpr-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.lpr-select {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--ink);
+  background: rgba(12, 20, 17, 0.72);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+}
+
+.lpr-select:focus {
+  outline: none;
+  background: rgba(12, 20, 17, 0.95);
+  border-color: rgba(80, 227, 150, 0.45);
+  box-shadow: 0 0 0 3px rgba(80, 227, 150, 0.12);
+}
+
+.lpr-select option {
+  background: #0c1411;
+  color: #eef2ea;
+}
+
+.lpr-table {
+  table-layout: auto;
+}
+
+.lpr-row td {
+  white-space: normal;
+  vertical-align: middle;
+}
+
+.lpr-col-model {
+  min-width: 240px;
+}
+
+.lpr-col-desc {
+  min-width: 260px;
+  max-width: 390px;
+}
+
+.lpr-col-provider {
+  white-space: nowrap !important;
+}
+
+.lpr-col-price {
+  text-align: right;
+  white-space: nowrap !important;
+}
+
+.lpr-model-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lpr-model-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lpr-model-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-display);
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.lpr-model-id {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-4);
+  overflow-wrap: anywhere;
+}
+
+.lpr-desc-text {
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.lpr-provider-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--ink-2);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+}
+
+.lpr-free-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--brand-hi2);
+  background: rgba(80, 227, 150, 0.12);
+  border: 1px solid rgba(80, 227, 150, 0.28);
+}
+
+.lpr-price-stack {
+  display: inline-grid;
+  justify-items: end;
+  gap: 2px;
+}
+
+.lpr-price-sub {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.lpr-price-unavail {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--ink-4);
+}
+
+.lpr-skeleton-row {
+  grid-template-columns: 1.7fr 2fr 0.9fr 1fr;
+}
+
+.lpr-note {
+  margin: 14px auto 0;
+  max-width: 78ch;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  line-height: 1.55;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .lpr-col-desc {
+    min-width: 190px;
+  }
+}
+
+@media (max-width: 760px) {
+  .lpr-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .lpr-toggle {
+    width: 100%;
+  }
+
+  .lpr-toggle__btn {
+    padding: 0 12px;
+    font-size: 0.75rem;
+  }
+
+  .lpr-filters {
+    width: 100%;
+  }
+
+  .lpr-select {
+    flex: 1 1 140px;
+  }
+
+  .lpr-col-model,
+  .lpr-col-desc,
+  .lpr-col-provider,
+  .lpr-col-price {
+    min-width: 0;
+    max-width: none;
+  }
+
+  .lpr-row td.lpr-col-model {
+    padding-top: 0;
+    padding-bottom: 10px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .lpr-row td.lpr-col-model::before {
+    display: none;
+  }
+
+  .lpr-model-head {
+    width: 100%;
+    text-align: left;
+  }
+
+  .lpr-desc-text {
+    text-align: right;
+  }
+
+  .lpr-price-stack {
+    justify-items: end;
+  }
+
+  .lpr-skeleton-row {
+    grid-template-columns: 1fr;
+  }
+}

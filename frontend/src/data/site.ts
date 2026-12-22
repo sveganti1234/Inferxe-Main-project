@@ -3,6 +3,7 @@ import {
   Workflow,
   Cpu,
   MessageSquareCode,
+  Sparkles,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -45,7 +46,13 @@ export const NAV: NavItem[] = [
     ],
   },
   { label: 'Solutions', to: '/solutions' },
-  { label: 'Pricing', to: '/pricing' },
+  {
+    label: 'Pricing',
+    items: [
+      { to: '/pricing', title: 'GPU Pricing', desc: 'Compare live GPU rates and configurations', icon: Cpu },
+      { to: '/llm-pricing', title: 'LLM Pricing', desc: 'Token-based pricing for hosted LLMs', icon: Sparkles },
+    ],
+  },
   { label: 'Docs', to: '/docs' },
   { label: 'Security', to: '/security' },
   { label: 'Company', to: '/company' },
@@ -90,7 +97,8 @@ export const PAGE_INDEX = [
   { to: '/gpus', title: 'GPU catalogue', kw: 'nvidia l4 l40s h100 h200 b200 gb200 vram calculator' },
   { to: '/solutions', title: 'Solutions', kw: 'developers enterprises researchers use cases' },
   { to: '/pricing', title: 'Pricing', kw: 'cost estimator rates fee inr gpu hour' },
-  { to: '/docs', title: 'Docs', kw: 'documentation docs quick start guide api reference inference api keys ssh faq' },
+  { to: '/llm-pricing', title: 'LLM Pricing', kw: 'llm pricing tokens inference models rate api' },
+  { to: '/docs', title: 'Docs', kw: 'documentation docs quick start guide api reference inference api keys ssh faq gpu llm models playground pricing' },
   { to: '/security', title: 'Security & trust', kw: 'security privacy risk reliability monitoring' },
   { to: '/company', title: 'Company', kw: 'company overview automatrix gpu compute decision layer' },
   { to: '/company#about-inferxe', title: 'About Inferxe', kw: 'about inferxe automatrix who we are unified access' },
@@ -115,7 +123,7 @@ export const PAGE_INDEX = [
   { to: '/dashboard/app/settings', title: 'Settings · Dashboard', kw: 'settings account profile password quotas budget preferences workspace organization' },
   { to: '/dashboard/users', title: 'Users Directory · Dashboard', kw: 'dashboard users list directory accounts members' },
   { to: '/dashboard/provider', title: 'Provider Management · Admin Portal', kw: 'provider management supply hardware listings admin' },
-  { to: '/dashboard/provider/listings', title: 'GPU Inventory & Listings', kw: 'provider gpu listings hardware sell supply' },
+  { to: '/dashboard/provider/listings', title: 'Listings', kw: 'provider gpu llm listings models hardware sell supply' },
   { to: '/dashboard/provider/capacity', title: 'Capacity & Health', kw: 'provider capacity health maintenance nodes' },
   { to: '/dashboard/provider/earnings', title: 'Earnings & Payouts', kw: 'provider earnings payouts revenue gross net' },
   { to: '/login', title: 'Sign In · Console Authentication', kw: 'sign in login account authentication console session' },

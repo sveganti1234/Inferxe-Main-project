@@ -3,7 +3,7 @@ import { sessionAuthHeaders } from './sessionAuth'
 import { NOTIFICATIONS_API_BASE } from './apiConfig'
 
 export type ActivityStatus = 'Online' | 'Active' | 'Inactive'
-export type AccountStatus = 'active' | 'inactive' | 'pending' | 'suspended' | 'unknown'
+export type AccountStatus = import('./accountStatus').AccountStatusValue
 
 export interface CustomerRecord {
   customer_id: string
@@ -60,14 +60,6 @@ export interface CustomerListResponse {
     limit: number
     totalPages: number
   }
-}
-
-export interface DatabaseBackupResult {
-  ok: boolean
-  backupFile: string
-  backupPath: string
-  sizeBytes: number
-  timestamp: string
 }
 
 function getAdminAuthToken(): string | null {
@@ -127,6 +119,8 @@ export async function fetchCustomers(params: {
   page?: number
   limit?: number
   accountType?: 'all' | 'real' | 'test'
+  /** profiles.status filter; 'all' or omitted = no filter. */
+  accountStatus?: 'all' | import('./accountStatus').StoredAccountStatus
 }): Promise<CustomerListResponse> {
   const token = getAdminAuthToken()
   const query = new URLSearchParams()
@@ -137,6 +131,7 @@ export async function fetchCustomers(params: {
   if (params.page) query.set('page', String(params.page))
   if (params.limit) query.set('limit', String(params.limit))
   if (params.accountType) query.set('accountType', params.accountType)
+  if (params.accountStatus && params.accountStatus !== 'all') query.set('accountStatus', params.accountStatus)
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -175,69 +170,56 @@ export async function fetchCustomerDetails(customerId: string): Promise<Customer
 }
 
 /**
- * Trigger an automated snapshot of Supabase customer profiles.
+ * Download every customer record (including inactive) from Supabase: an RFC 4180 CSV, or with format 'json'
+ * a full snapshot of the customer records.
  */
-export async function createDatabaseBackup(): Promise<DatabaseBackupResult> {
+export async function exportCustomersCsv(accountType?: 'all' | 'real' | 'test', format: 'csv' | 'json' = 'csv'): Promise<void> {
   const token = getAdminAuthToken()
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
+    Accept: format === 'json' ? 'application/json' : 'text/csv',
   }
   if (token) {
     Object.assign(headers, sessionAuthHeaders(token))
   }
 
-  const res = await fetch('/api/admin/customers/backup', {
-    method: 'POST',
-    headers,
-  })
-
+  const query = new URLSearchParams()
+  if (accountType) query.set('accountType', accountType)
+  if (format === 'json') query.set('format', 'json')
+  const qs = query.toString()
+  const res = await fetch(`/api/admin/customers/export${qs ? `?${qs}` : ''}`, { headers })
   if (!res.ok) {
-    throw new Error(`Backup creation failed: ${res.statusText}`)
-  }
-
-  const data = await res.json()
-  return data.backup as DatabaseBackupResult
-}
-
-/**
- * Export all customer records (including inactive) as an RFC 4180 CSV file downloaded in browser.
- */
-export async function exportCustomersCsv(accountType?: 'all' | 'real' | 'test'): Promise<void> {
-  const token = getAdminAuthToken()
-  const headers: Record<string, string> = {
-    Accept: 'text/csv',
-  }
-  if (token) {
-    Object.assign(headers, sessionAuthHeaders(token))
-  }
-
-  const query = accountType ? `?accountType=${accountType}` : ''
-  const res = await fetch(`/api/admin/customers/export${query}`, { headers })
-  if (!res.ok) {
-    throw new Error(`CSV Export failed: ${res.statusText}`)
+    throw new Error(`${format === 'json' ? 'Snapshot' : 'CSV'} export failed: ${res.statusText}`)
   }
 
   const blob = await res.blob()
   const url = window.URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `inferxe_customers_export_${new Date().toISOString().slice(0, 10)}.csv`
+  a.download = `inferxe_customers_${format === 'json' ? 'snapshot' : 'export'}_${new Date().toISOString().slice(0, 10)}.${format}`
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
   window.URL.revokeObjectURL(url)
 }
 
-/**
- * Synchronize confirmed Cognito users through the backend's profile sync.
- */
-export async function syncCognitoCustomers(): Promise<{
+export interface CognitoSyncResult {
   ok: boolean
+  /** Users read from the Cognito pool. */
   syncedCount: number
-  updatedCount: number
+  /** Confirmed, enabled users with a verified email. */
+  eligibleCount: number
+  existingCount: number
+  /** Profiles created for users who had none. Existing profiles are never modified. */
   newCount: number
-}> {
+  skippedCount: number
+  conflictCount: number
+  failedCount: number
+}
+
+/**
+ * Create Supabase profiles for Cognito users who have none yet (signed up, never signed in).
+ */
+export async function syncCognitoCustomers(): Promise<CognitoSyncResult> {
   const token = getAdminAuthToken()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -252,41 +234,11 @@ export async function syncCognitoCustomers(): Promise<{
     headers,
     body: JSON.stringify({}),
   })
-
-  if (!res.ok) {
-    throw new Error(`Sync failed: ${res.statusText}`)
+  const body = (await res.json().catch(() => null)) as (CognitoSyncResult & { error?: string }) | null
+  if (!res.ok || !body) {
+    throw new Error(body?.error || `Sync failed: ${res.statusText}`)
   }
-
-  return res.json()
-}
-
-/**
- * Restore customer database from a backup file.
- */
-export async function restoreDatabaseBackup(
-  backupFile: string,
-): Promise<{ ok: boolean; restoredFrom: string; customerCount: number }> {
-  const token = getAdminAuthToken()
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  }
-  if (token) {
-    Object.assign(headers, sessionAuthHeaders(token))
-  }
-
-  const res = await fetch('/api/admin/customers/restore', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ backupFile }),
-  })
-
-  if (!res.ok) {
-    throw new Error(`Database restoration failed: ${res.statusText}`)
-  }
-
-  const data = await res.json()
-  return data.restored
+  return body
 }
 
 /**
@@ -520,7 +472,75 @@ export interface CustomerAccountDeployment {
   status: string | null
   hourly_rate: number | null
   currency: string | null
+  started_at?: string | null
+  stopped_at?: string | null
+  /** Recorded runtime; null when the deployment never started. */
+  runtime_hours?: number | null
   created_at: string | null
+}
+
+export interface CustomerGpuCharge {
+  id: string
+  kind: 'order' | 'metered_usage'
+  label: string
+  reference: string | null
+  deployment_id: string | null
+  duration_minutes: number | null
+  amount: number | null
+  currency: string
+  status: string
+  created_at: string | null
+}
+
+export interface CustomerGpuUsage {
+  total_deployments: number
+  active_deployments: number
+  total_gpu_hours: number | null
+  total_charges_inr: number | null
+  charges: CustomerGpuCharge[]
+}
+
+export interface CustomerLlmModelUsage {
+  model: string
+  provider: string | null
+  requests: number
+  failed: number
+  input_tokens: number
+  output_tokens: number
+  cost: number
+  last_used_at: string | null
+}
+
+export interface CustomerLlmUsage {
+  total_requests: number
+  successful_requests?: number
+  failed_requests: number
+  input_tokens: number
+  output_tokens: number
+  total_cost_inr: number | null
+  models: CustomerLlmModelUsage[]
+  recent_requests: {
+    id: string
+    model: string
+    provider: string | null
+    status: string
+    input_tokens: number
+    output_tokens: number
+    latency_ms: number | null
+    cost: number | null
+    currency: string
+    created_at: string | null
+  }[]
+}
+
+export interface CustomerAccessPolicy {
+  model_access: string | null
+  selected_models: string[]
+  provider_access: string | null
+  selected_providers: string[]
+  api_access: boolean | null
+  analytics_access: boolean | null
+  rate_limit: string | null
 }
 
 export interface CustomerAccountHistoryEntry {
@@ -546,7 +566,7 @@ export interface CustomerAccountPaymentOrder {
 }
 
 export interface CustomerAccount {
-  profile: CustomerRecord & { phone_number: string | null }
+  profile: CustomerRecord & { phone_number: string | null; auth_provider?: string | null }
   wallet: { balance: number | null; currency: string | null; low_balance_alert_level: string | null; updated_at: string | null } | null
   transactions: CustomerAccountTransaction[]
   payment_orders?: CustomerAccountPaymentOrder[]
@@ -554,6 +574,11 @@ export interface CustomerAccount {
   deployments: CustomerAccountDeployment[]
   plan: { tier: string | null; trial_started_at: string | null; trial_ends_at: string | null; trial_status: 'none' | 'active' | 'expired'; updated_at: string | null } | null
   history: CustomerAccountHistoryEntry[]
+  // Optional: older API builds do not send these.
+  gpu_usage?: CustomerGpuUsage
+  llm_usage?: CustomerLlmUsage
+  access_policy?: CustomerAccessPolicy | null
+  warnings?: string[]
 }
 
 async function adminJson<T>(url: string, init: RequestInit = {}): Promise<T> {

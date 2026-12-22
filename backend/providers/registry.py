@@ -24,6 +24,7 @@ from .base import (
     ProviderError,
 )
 from .capabilities import ProviderStatusEnum
+from .capacity_overrides import CapacityOverrides, override_key
 from .http_client import sanitize_secret_text
 from .mock_adapter import MockGpuProvider
 from .types import (
@@ -106,6 +107,9 @@ class ProviderRegistry:
         )
         if _is_production_env() and "mock" in self._enabled:
             self._enabled = [p for p in self._enabled if p != "mock"]
+
+        # Admin capacity overrides (migration 048); installed by the inference service, None = nothing blocked.
+        self._capacity_overrides: Optional[CapacityOverrides] = None
 
         self.register_safely("mock", MockGpuProvider)
         if discover_plugins:
@@ -192,6 +196,13 @@ class ProviderRegistry:
         """Disable a provider for new offerings/deployments (existing instance lookup stays intact)."""
         clean_id = (provider_id or "").strip().lower()
         self._enabled = [p for p in self._enabled if p != clean_id]
+
+    def set_capacity_overrides(self, overrides: Optional[CapacityOverrides]) -> None:
+        """Install (or remove, with None) the admin capacity overrides that offer listing and selection obey."""
+        self._capacity_overrides = overrides
+
+    def _blocked_offers(self):
+        return self._capacity_overrides.blocked() if self._capacity_overrides is not None else {}
 
     def get(self, provider_id: str) -> BaseGpuProvider:
         """Retrieve a provider adapter by its slug."""
@@ -317,6 +328,7 @@ class ProviderRegistry:
     async def list_offerings(self) -> List[GpuOffering]:
         """Normalized catalogue across enabled providers (skips unconfigured/unavailable gracefully)."""
         offerings: List[GpuOffering] = []
+        blocked = self._blocked_offers()
         for provider in self.enabled_providers():
             if not provider.is_configured() and provider.requires_credentials_for_catalog:
                 logger.info(
@@ -340,17 +352,16 @@ class ProviderRegistry:
                 resolved_offer_id = offer.offer_id or (
                     f"{offer.provider_id}:{offer.gpu_id}:{offer.region}:{offer.pricing_type.value}"
                 )
-                offerings.append(
-                    offer.model_copy(
-                        update={
-                            "offer_id": resolved_offer_id,
-                            "provider_name": offer.provider_name or provider.display_name,
-                            "supports_notebooks": offer_supports_notebooks,
-                            "capabilities": offer.capabilities or caps,
-                            "data_source": "mock" if provider.is_mock else offer.data_source,
-                        }
-                    )
-                )
+                update = {
+                    "offer_id": resolved_offer_id,
+                    "provider_name": offer.provider_name or provider.display_name,
+                    "supports_notebooks": offer_supports_notebooks,
+                    "capabilities": offer.capabilities or caps,
+                    "data_source": "mock" if provider.is_mock else offer.data_source,
+                }
+                if override_key(offer) in blocked:  # paused / maintenance: listed, never offered as available
+                    update.update(is_available=False, available_quantity=0)
+                offerings.append(offer.model_copy(update=update))
         return offerings
 
     async def select_offering(
@@ -399,6 +410,8 @@ class ProviderRegistry:
 
         best: Optional[Tuple[BaseGpuProvider, GpuOffering]] = None
         unsupported_match = False
+        blocked_match = False
+        blocked = self._blocked_offers()
         for provider in candidates:
             provider_supports_notebooks = not provider.unsupported_features(notebook=True)
             try:
@@ -424,6 +437,9 @@ class ProviderRegistry:
                     continue
                 if clean_pricing_type and offer.pricing_type.value.lower() != clean_pricing_type:
                     continue
+                if override_key(offer) in blocked:
+                    blocked_match = True
+                    continue
                 if notebook and (not provider_supports_notebooks or offer.supports_notebooks is False):
                     unsupported_match = True
                     continue
@@ -442,6 +458,10 @@ class ProviderRegistry:
                     f"GPU '{gpu_id}' on provider '{provider_id}' does not support notebook workloads",
                     provider_id=provider_id,
                     status_code=400,
+                )
+            if blocked_match:
+                raise ProviderCapacityUnavailableError(
+                    f"GPU '{gpu_id}' is paused or under maintenance by an administrator; it cannot be selected"
                 )
             raise ProviderCapacityUnavailableError(f"No enabled provider currently offers GPU '{gpu_id}'")
         return best

@@ -73,8 +73,8 @@ const SECTION_KEYWORDS: Record<string, string> = {
   '/dashboard/users/add': 'add user create invite provision member',
   '/dashboard/users/map': 'sovereign nodes map telemetry geography datacenter latency fleet regions',
   '/dashboard/keys': 'key monitoring api keys ssh keys fingerprints security alerts audit usage readonly',
-  '/dashboard/provider': 'provider overview gpu datacenter inventory onboarding',
-  '/dashboard/provider/listings': 'gpu listings hardware pricing h100 h200 l40s l4 a100 vram inventory',
+  '/dashboard/provider': 'provider overview gpu llm datacenter inference models health onboarding',
+  '/dashboard/provider/listings': 'gpu llm listings models pricing hardware h100 h200 l40s l4 a100 vram inventory',
   '/dashboard/provider/capacity': 'capacity health uptime telemetry maintenance nodes status',
   '/dashboard/provider/workloads': 'workloads deployments inference models running endpoints',
   '/dashboard/provider/analytics': 'provider analytics telemetry charts utilization throughput latency',
@@ -90,7 +90,8 @@ const SECTION_KEYWORDS: Record<string, string> = {
 
 function readStoredListings(): StoredProviderListing[] {
   try {
-    const raw = localStorage.getItem('inferxe_demo_provider_listings_v1')
+    // Written by the Listings page after each successful gpu_listings load.
+    const raw = localStorage.getItem('inferxe_admin_gpu_listings_cache_v1')
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     return Array.isArray(parsed) ? (parsed as StoredProviderListing[]) : []

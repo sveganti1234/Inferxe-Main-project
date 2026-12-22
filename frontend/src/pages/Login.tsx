@@ -168,7 +168,11 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
   const location = useLocation()
   const navigate = useNavigate()
   // A customer lands on the page they asked for (e.g. the LLM portal from the home page), else the console home.
-  const customerDestination = safeNextPath(new URLSearchParams(location.search).get('next')) ?? CUSTOMER_HOME_PATH
+  const requestedNext = safeNextPath(new URLSearchParams(location.search).get('next'))
+  const customerDestination = requestedNext ?? CUSTOMER_HOME_PATH
+  // Carry ?next= through sign-up, verification, reset and the sign-in/sign-up links, so a customer who started
+  // from the LLM portal lands there after signing in, not in the GPU console.
+  const withNext = (url: string) => (requestedNext ? `${url}${url.includes('?') ? '&' : '?'}next=${encodeURIComponent(requestedNext)}` : url)
   // signing in here for the LLM portal is the confirmation its guard asks for (see features/llm/portalConfirm)
   const goAfterSignIn = () => {
     const signedIn = getSession()
@@ -421,7 +425,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
         setPendingVerification(loadPendingVerification())
         setPendingCognitoUsername(candidateUsername)
         setConfirmationPending(true)
-        navigate(`/signup?email=${encodeURIComponent(cleanEmail)}`)
+        navigate(withNext(`/signup?email=${encodeURIComponent(cleanEmail)}`))
         return
       }
 
@@ -443,7 +447,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
       const pending = loadPendingVerification()
       if (pending && pending.email === cleanEmail && (errName === 'NotAuthorizedException' || errName === 'UserNotFoundException' || errName === 'UserNotConfirmedException')) {
         // An unverified email alias cannot be used to sign in yet: take the customer to its verification step.
-        navigate(`/signup?email=${encodeURIComponent(cleanEmail)}`)
+        navigate(withNext(`/signup?email=${encodeURIComponent(cleanEmail)}`))
       } else {
         setError(describeCognitoSignInError(err))
       }
@@ -496,7 +500,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
     setConfirmationPending(false)
     setPassword('')
     setError(null)
-    navigate(`/login?email=${encodeURIComponent(email.trim())}`, { state: { emailVerified: true } })
+    navigate(withNext(`/login?email=${encodeURIComponent(email.trim())}`), { state: { emailVerified: true } })
   }
 
   const handleSocialLogin = async (provider: 'GitHub' | 'Google') => {
@@ -696,7 +700,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
 
         // Account was confirmed without a verification step: no pending verification remains.
         clearPendingVerification()
-        navigate(`/login?registered=1&email=${encodeURIComponent(cleanEmail)}`)
+        navigate(withNext(`/login?registered=1&email=${encodeURIComponent(cleanEmail)}`))
         return
       }
 
@@ -732,7 +736,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
           setResetCode('')
           setNewPassword('')
           setConfirmNewPassword('')
-          navigate(`/login?email=${encodeURIComponent(username)}`, { replace: true, state: { passwordReset: true } })
+          navigate(withNext(`/login?email=${encodeURIComponent(username)}`), { replace: true, state: { passwordReset: true } })
         }
       }
     } catch (err: any) {
@@ -888,7 +892,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
               </p>
 
               <Link
-                to="/login"
+                to={withNext('/login')}
                 className="auth-btn-submit"
                 style={{ textDecoration: 'none' }}
               >
@@ -1065,7 +1069,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
                   <div className="auth-label">
                     <label htmlFor={passwordId}>Password</label>
                     {mode === 'login' && !passwordChallengePending && (
-                      <Link to="/forgot-password" className="auth-forgot-link">
+                      <Link to={withNext('/forgot-password')} className="auth-forgot-link">
                         Forgot password?
                       </Link>
                     )}
@@ -1303,7 +1307,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
               {/* Forgot password back link */}
               {mode === 'forgot' && (
                 <Link
-                  to="/login"
+                  to={withNext('/login')}
                   className="dash-btn-ghost"
                   style={{
                     width: '100%',
@@ -1382,7 +1386,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
                   <span>
                     Don&apos;t have an account?{' '}
                     <Link
-                      to="/signup"
+                      to={withNext('/signup')}
                       style={{ color: 'var(--brand-hi)', fontWeight: 600 }}
                     >
                       Sign up
@@ -1392,7 +1396,7 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
                   <span>
                     Already have an account?{' '}
                     <Link
-                      to="/login"
+                      to={withNext('/login')}
                       style={{ color: 'var(--brand-hi)', fontWeight: 600 }}
                     >
                       Sign in

@@ -48,6 +48,14 @@ class ReservationFeatureDisabledError(ReservationError):
     """Raised when reservation/036 functions are not deployed or disabled (fail closed -> HTTP 503)."""
 
 
+class OrderStateConflict(ValueError):
+    """An order cannot be cancelled in its current state (HTTP 409 with a machine-readable code)."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 _SCHEMA_CACHE: Dict[str, Dict[str, str]] = {}
 _CAPABILITY_CACHE: Dict[str, bool] = {}
 _SCHEMA_LOCK = threading.Lock()
@@ -62,14 +70,6 @@ def _is_valid_uuid(val: Any) -> bool:
     except (ValueError, AttributeError, TypeError):
         return False
 
-
-DEFAULT_GPU_CATALOG: Dict[str, Dict[str, Any]] = {
-    "gpu-101": {"name": "NVIDIA L40S", "gpu_model": "L40S", "vram": "48 GB", "region": "Mumbai, IN", "price": 100.0},
-    "gpu-102": {"name": "NVIDIA L4", "gpu_model": "L4", "vram": "24 GB", "region": "Hyderabad, IN", "price": 60.0},
-    "gpu-103": {"name": "NVIDIA A100", "gpu_model": "A100", "vram": "80 GB", "region": "Chennai, IN", "price": 210.0},
-    "gpu-104": {"name": "NVIDIA H100 SXM5", "gpu_model": "H100", "vram": "80 GB", "region": "Mumbai, IN", "price": 275.0},
-    "gpu-105": {"name": "NVIDIA H200", "gpu_model": "H200", "vram": "141 GB", "region": "Delhi, IN", "price": 340.0},
-}
 
 PRIMARY_SUPERADMIN_ID = "d9a494cb-1e8d-4bca-8142-19687fa9138b"
 PRIMARY_SUPERADMIN_EMAIL = "admin@inferxe.com"
@@ -793,6 +793,23 @@ class NotificationService:
             logger.warning(f"Cross-user delete blocked: User {user_id} tried to delete notification {normalized_id} of user {row['user_id']}")
             raise PermissionError("Access forbidden: Cannot delete notifications of another user")
 
+    @staticmethod
+    def purge_expired_notifications(retention_days: int = 30) -> int:
+        """Delete read and unread rows in public.notifications older than `retention_days` (UTC)."""
+        days = max(1, int(retention_days))
+        with get_db_cursor(commit=True) as cur:
+            cur.execute(
+                """
+                DELETE FROM public.notifications
+                WHERE created_at < (NOW() AT TIME ZONE 'UTC') - (%s * INTERVAL '1 day');
+                """,
+                (days,),
+            )
+            deleted = int(cur.rowcount or 0)
+        if deleted:
+            logger.info("Purged %d expired notification(s) older than %d days from public.notifications.", deleted, days)
+        return deleted
+
     # ── Notification Outbox & Event Generation ──
 
     @staticmethod
@@ -1274,14 +1291,15 @@ class NotificationService:
         admin_user_id: str,
         gpu_id: str,
         new_price: float,
-        idempotency_key: Optional[str] = None
+        idempotency_key: Optional[str] = None,
+        gpu_name: Optional[str] = None,
+        old_price: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
-        Scenario A: Admin updates GPU price.
-        - Updates GPU price in database atomically with outbox event.
-        - Identifies eligible customers.
-        - Generates GPU_PRICE_UPDATE notifications for customers.
-        - Generates GPU_PRICE_AUDIT audit notifications for admins.
+        Scenario A: Admin changed a GPU listing's price (persisted in gpu_listings by the admin API).
+        - Notifies active customers (profiles) and admins, atomically with an outbox event.
+        - gpu_name / old_price come from the caller, who knows the saved listing; a legacy
+          gpu_inventory row is the only fallback. Unknown GPUs are skipped, never given invented values.
         """
         idem_key = idempotency_key or f"gpu_price_{gpu_id}_{new_price}_{int(datetime.now().timestamp())}"
 
@@ -1290,7 +1308,13 @@ class NotificationService:
 
             evt_id, is_duplicate = cls.record_outbox_event(
                 event_type="GPU_PRICE_UPDATE",
-                payload={"admin_user_id": admin_user_id, "gpu_id": gpu_id, "new_price": new_price},
+                payload={
+                    "admin_user_id": admin_user_id,
+                    "gpu_id": gpu_id,
+                    "new_price": new_price,
+                    "gpu_name": gpu_name,
+                    "old_price": old_price,
+                },
                 idempotency_key=idem_key,
                 user_id=admin_user_id,
                 cur=cur,
@@ -1299,42 +1323,38 @@ class NotificationService:
                 conn.rollback()
                 return {"status": "skipped", "message": "Duplicate price update event ignored.", "event_id": evt_id}
 
-            # Get current GPU info
-            cur.execute("SELECT id, name, price, region FROM gpu_inventory WHERE id = %s;", (gpu_id,))
-            gpu = cur.fetchone()
-            if not gpu:
-                # If not found in inventory, look up catalog defaults or fallback to NVIDIA H100
-                catalog_gpu = DEFAULT_GPU_CATALOG.get(
-                    gpu_id,
-                    {"name": "NVIDIA H100 SXM5", "gpu_model": "H100", "vram": "80 GB", "region": "Mumbai, IN", "price": 250.0}
-                )
-                old_price = float(catalog_gpu.get("price", 250.0))
-                gpu_name = catalog_gpu.get("name", "GPU")
-                cur.execute(
-                    """
-                    INSERT INTO gpu_inventory (id, name, gpu_model, vram, region, price, currency, billing_unit, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'INR', 'hr', %s)
-                    ON CONFLICT (id) DO UPDATE SET price = EXCLUDED.price, updated_at = EXCLUDED.updated_at;
-                    """,
-                    (gpu_id, gpu_name, catalog_gpu.get("gpu_model", "H100"), catalog_gpu.get("vram", "80 GB"), catalog_gpu.get("region", "Mumbai, IN"), new_price, now_iso())
-                )
-            else:
-                old_price = float(gpu["price"])
-                gpu_name = gpu.get("name") or "GPU"
-                if old_price == float(new_price):
-                    conn.commit()
+            clean_name = (gpu_name or "").strip()
+            if not clean_name or old_price is None:
+                cur.execute("SELECT id, name, price, region FROM gpu_inventory WHERE id = %s;", (gpu_id,))
+                gpu = cur.fetchone()
+                if not gpu:
+                    # Rolled back so a retry with the listing's real name and price can still use this key.
+                    conn.rollback()
                     return {
-                        "status": "noop",
-                        "message": "Price is identical. No notifications sent.",
+                        "status": "skipped",
+                        "message": "Unknown GPU listing; no notification sent (name and previous price are required).",
                         "gpu_id": gpu_id,
-                        "old_price": old_price,
-                        "new_price": new_price,
                     }
+                clean_name = clean_name or (gpu.get("name") or "").strip() or "GPU"
+                old_price = float(gpu["price"]) if old_price is None else old_price
+            old_price = float(old_price)
 
-                cur.execute(
-                    "UPDATE gpu_inventory SET price = %s, updated_at = %s WHERE id = %s;",
-                    (new_price, now_iso(), gpu_id)
-                )
+            if old_price == float(new_price):
+                conn.commit()
+                return {
+                    "status": "noop",
+                    "message": "Price is identical. No notifications sent.",
+                    "gpu_id": gpu_id,
+                    "old_price": old_price,
+                    "new_price": new_price,
+                }
+
+            # Keep a legacy gpu_inventory mirror in step if one exists; never create rows here.
+            cur.execute(
+                "UPDATE gpu_inventory SET price = %s, updated_at = %s WHERE id = %s;",
+                (new_price, now_iso(), gpu_id)
+            )
+            gpu_name = clean_name
 
             # Price increase or decrease
             event_type = "GPU_PRICE_INCREASE" if new_price > old_price else "GPU_PRICE_DECREASE"
@@ -1351,12 +1371,9 @@ class NotificationService:
                 "admin_user_id": admin_user_id,
             }
 
-            # Find all active registered customers
-            cur.execute("SELECT id FROM users WHERE role = 'customer' AND status = 'active';")
-            customers = [r["id"] for r in cur.fetchall()]
-            if not customers:
-                # Fallback to demo customer if users table empty
-                customers = ["usr_demo_customer"]
+            # Active customers live in profiles (Cognito accounts); no placeholder recipients.
+            cur.execute("SELECT user_id FROM profiles WHERE role = 'customer' AND status = 'active';")
+            customers = [r["user_id"] for r in cur.fetchall()]
 
             cust_created = cls._broadcast_notifications(
                 cur,
@@ -1935,9 +1952,11 @@ class NotificationService:
         transaction_reference: Optional[str] = None,
         allow_partial_clamp: bool = False,
         emit_debit_notification: bool = True,
+        order_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Scenario C & D: Customer spends wallet balance.
+        `order_id` links the ledger row to `orders(id)` (the checkout charge of that order).
         - Validates transaction_type against the DB wallet_transactions contract.
         - Deducts wallet balance atomically.
         - Records transaction with origin metadata (`source`, optional `transaction_reference`).
@@ -2033,7 +2052,7 @@ class NotificationService:
             tx_id = str(uuid.uuid4()) if tx_cols.get("id") == "uuid" else f"tx_{uuid.uuid4().hex[:10]}"
             tx_now = now_iso()
 
-            if "direction" in tx_cols and "transaction_type" in tx_cols and clean_tx_type == "usage_charge" and clean_source == "customer" and not (clean_ref and "transaction_reference" in tx_cols):
+            if "direction" in tx_cols and "transaction_type" in tx_cols and clean_tx_type == "usage_charge" and clean_source == "customer" and not (clean_ref and "transaction_reference" in tx_cols) and not order_id:
                 cur.execute(
                     """
                     INSERT INTO wallet_transactions (id, user_id, transaction_type, direction, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source)
@@ -2062,6 +2081,10 @@ class NotificationService:
                     cols.append("transaction_reference")
                     placeholders.append("%s")
                     params.append(clean_ref)
+                if order_id and "order_id" in tx_cols:
+                    cols.append("order_id")
+                    placeholders.append("%s")
+                    params.append(order_id)
 
                 cur.execute(
                     f"INSERT INTO wallet_transactions ({', '.join(cols)}) VALUES ({', '.join(placeholders)});",
@@ -2143,194 +2166,350 @@ class NotificationService:
         - Updates wallet balance, increments refunded_amount on original tx, inserts refund transaction.
         - All operations atomic in a single autocommit=False transaction.
         """
+        idem_key = idempotency_key or f"wallet_refund_{user_id}_{original_transaction_id}_{int(datetime.now().timestamp())}"
+
+        with _wallet_rules(), DBConnection(autocommit=False) as conn:
+            cur = conn.cursor(cursor_factory=RealDictCursor)
+            result = cls._apply_wallet_refund(
+                cur,
+                user_id=user_id,
+                original_transaction_id=original_transaction_id,
+                amount=amount,
+                idem_key=idem_key,
+                description=description,
+            )  # raising rolls back (DBConnection.__exit__)
+            if result["status"] == "skipped":
+                conn.rollback()
+                return result
+            conn.commit()
+            return result
+
+    @classmethod
+    def _apply_wallet_refund(
+        cls,
+        cur,
+        *,
+        user_id: str,
+        original_transaction_id: str,
+        amount: Decimal,
+        idem_key: str,
+        description: Optional[str],
+        source: str = "customer",
+        order_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Refund inside the caller's transaction (the caller commits or rolls back).
+
+        Lock order: wallets row, then the original wallet_transactions row. Returns {"status": "skipped"} for a
+        repeated idempotency key; raises ValueError (nothing to keep) when the refund is not allowed.
+        """
         if amount <= 0:
             raise ValueError("Refund amount must be greater than zero")
 
         # Quantize to 2 decimal places to match NUMERIC(14,2)
         amount = amount.quantize(Decimal("0.01"))
 
-        idem_key = idempotency_key or f"wallet_refund_{user_id}_{original_transaction_id}_{int(datetime.now().timestamp())}"
+        # Outbox idempotency check + insert in SAME transaction as wallet update
+        evt_id, is_duplicate = cls.record_outbox_event(
+            event_type="WALLET_REFUND",
+            payload={
+                "user_id": user_id,
+                "original_transaction_id": original_transaction_id,
+                "amount": str(amount),
+            },
+            idempotency_key=idem_key,
+            user_id=user_id,
+            cur=cur,
+        )
+        if is_duplicate:
+            return {"status": "skipped", "message": "Duplicate wallet refund event ignored."}
 
+        # Lock wallet row FIRST (consistent with recharge/debit lock order)
+        cur.execute("SELECT balance, currency FROM wallets WHERE user_id = %s FOR UPDATE;", (user_id,))
+        wallet = cur.fetchone()
+        if not wallet:
+            raise ValueError("Wallet not found for user")
+
+        wallet_currency = str(wallet["currency"])
+
+        # Lock original transaction row SECOND (same order as recharge/debit: wallets first, then tx)
+        # A malformed id would raise a psycopg2 DataError (500) against a UUID column; it is a 400.
+        if _get_table_columns(cur, "wallet_transactions").get("id") == "uuid":
+            try:
+                uuid.UUID(str(original_transaction_id))
+            except ValueError:
+                raise ValueError("Original transaction not found or does not belong to this user") from None
+
+        cur.execute(
+            """
+            SELECT id, user_id, amount, currency, transaction_type, direction, refunded_amount
+            FROM wallet_transactions
+            WHERE id = %s AND user_id = %s
+            FOR UPDATE;
+            """,
+            (original_transaction_id, user_id),
+        )
+        original_tx = cur.fetchone()
+        if not original_tx:
+            raise ValueError("Original transaction not found or does not belong to this user")
+
+        # Verify original transaction is a debit eligible for refund
+        if str(original_tx["transaction_type"]) != "usage_charge" or str(original_tx["direction"]) != "debit":
+            raise ValueError("Only usage_charge (debit) transactions are eligible for refund")
+
+        # Verify currency match
+        if str(original_tx["currency"]) != wallet_currency:
+            raise ValueError("Currency mismatch between wallet and original transaction")
+
+        # Verify refundable amount: original_amount - refunded_amount >= refund_amount
+        original_amount = Decimal(str(original_tx["amount"]))
+        already_refunded = Decimal(str(original_tx.get("refunded_amount") or 0))
+        remaining_refundable = original_amount - already_refunded
+        if amount > remaining_refundable:
+            raise ValueError(
+                f"Refund amount {amount} exceeds remaining refundable amount {remaining_refundable}"
+            )
+
+        # Update wallet balance
+        wallet_balance = Decimal(str(wallet["balance"]))
+        new_balance = wallet_balance + amount
+        cur.execute(
+            """
+            UPDATE wallets
+            SET balance = %s, updated_at = %s
+            WHERE user_id = %s;
+            """,
+            (new_balance, now_iso(), user_id)
+        )
+
+        # Increment refunded_amount on original transaction
+        new_refunded_amount = already_refunded + amount
+        cur.execute(
+            """
+            UPDATE wallet_transactions
+            SET refunded_amount = %s, updated_at = %s
+            WHERE id = %s;
+            """,
+            (new_refunded_amount, now_iso(), original_transaction_id)
+        )
+
+        # Insert refund transaction
+        tx_cols = _get_table_columns(cur, "wallet_transactions")
+        tx_id = str(uuid.uuid4()) if tx_cols.get("id") == "uuid" else f"tx_{uuid.uuid4().hex[:10]}"
+        tx_now = now_iso()
+        link_order = bool(order_id) and "order_id" in tx_cols
+        order_col, order_val, order_args = (", order_id", ", %s", (order_id,)) if link_order else ("", "", ())
+        if "direction" in tx_cols and "transaction_type" in tx_cols:
+            cur.execute(
+                f"""
+                INSERT INTO wallet_transactions (id, user_id, transaction_type, direction, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source, parent_transaction_id{order_col})
+                VALUES (%s, %s, 'refund', 'credit', %s, %s, %s, 'completed', %s, %s, %s, %s, %s, %s{order_val});
+                """,
+                (
+                    tx_id,
+                    user_id,
+                    amount,
+                    new_balance,
+                    wallet_currency,
+                    idem_key,
+                    description,
+                    tx_now,
+                    tx_now,
+                    source,
+                    original_transaction_id,
+                    *order_args,
+                )
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO wallet_transactions (id, user_id, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source, parent_transaction_id)
+                VALUES (%s, %s, %s, %s, %s, 'completed', %s, %s, %s, %s, %s, %s);
+                """,
+                (
+                    tx_id,
+                    user_id,
+                    amount,
+                    new_balance,
+                    wallet_currency,
+                    idem_key,
+                    description,
+                    tx_now,
+                    tx_now,
+                    source,
+                    original_transaction_id,
+                )
+            )
+
+        # Create refund lifecycle notifications inside the same atomic commit
+        cls._notify_owner(
+            cur,
+            user_id=user_id,
+            title="Refund Initiated",
+            message=f"Refund of ₹{amount:,.2f} initiated for transaction {original_transaction_id}.",
+            notification_type="REFUND_INITIATED",
+            metadata={
+                "amount": str(amount),
+                "transaction_id": tx_id,
+                "original_transaction_id": original_transaction_id,
+                "status": "initiated",
+            },
+            related_entity_id=tx_id,
+        )
+        cls._notify_owner(
+            cur,
+            user_id=user_id,
+            title="Refund Credited to Wallet",
+            message=(
+                f"₹{amount:,.2f} has been refunded to your wallet. "
+                f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
+            ),
+            notification_type="WALLET_REFUND",
+            metadata={
+                "amount": str(amount),
+                "balance": str(new_balance),
+                "updated_balance": str(new_balance),
+                "transaction_id": tx_id,
+                "original_transaction_id": original_transaction_id,
+                "status": "completed",
+            },
+            related_entity_id=tx_id,
+        )
+
+        return {
+            "status": "success",
+            "transaction_id": tx_id,
+            "amount": float(amount),
+            "new_balance": float(new_balance),
+            "original_transaction_id": original_transaction_id,
+        }
+
+    @classmethod
+    def process_order_cancel_refund(cls, user_id: str, order_id: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+        """Cancel a customer's order and, under the automatic policy, refund its wallet charge in full.
+
+        Policy: the full remaining charge (GST included) is refunded only while now < details.reservation_starts_at
+        (set by the server at payment). After the start, or without a wallet charge (simulated card, unpaid), the order
+        is cancelled without a refund. One transaction: the orders row is locked first, then wallets and the charge
+        row (_apply_wallet_refund), so concurrent cancels serialise on the order and the second sees it cancelled.
+        A failed refund raises ValueError and rolls everything back, leaving the order as it was.
+
+        An order linked to a deployment is never cancelled here (OrderStateConflict 'deployment_managed'): the deployment
+        service owns its runtime, wallet hold and status, so cancelling only the order would leave the GPU running.
+        A completed order cannot be cancelled ('order_completed'). Times are the database's (now() of this transaction).
+        """
+        refund_key = f"order:{order_id}:refund"
+        charge_key = f"order:{order_id}:charge"
         with _wallet_rules(), DBConnection(autocommit=False) as conn:
             cur = conn.cursor(cursor_factory=RealDictCursor)
-
-            # Outbox idempotency check + insert in SAME transaction as wallet update
-            evt_id, is_duplicate = cls.record_outbox_event(
-                event_type="WALLET_REFUND",
-                payload={
-                    "user_id": user_id,
-                    "original_transaction_id": original_transaction_id,
-                    "amount": str(amount),
-                },
-                idempotency_key=idem_key,
-                user_id=user_id,
-                cur=cur,
+            cur.execute(
+                "SELECT id, status, details, order_number, deployment_id FROM orders WHERE id = %s AND user_id = %s FOR UPDATE;",
+                (order_id, user_id),
             )
-            if is_duplicate:
-                conn.rollback()
-                return {"status": "skipped", "message": "Duplicate wallet refund event ignored."}
-
-            # Lock wallet row FIRST (consistent with recharge/debit lock order)
-            cur.execute("SELECT balance, currency FROM wallets WHERE user_id = %s FOR UPDATE;", (user_id,))
-            wallet = cur.fetchone()
-            if not wallet:
-                conn.rollback()
-                raise ValueError("Wallet not found for user")
-
-            wallet_currency = str(wallet["currency"])
-
-            # Lock original transaction row SECOND (same order as recharge/debit: wallets first, then tx)
-            # A malformed id would raise a psycopg2 DataError (500) against a UUID column; it is a 400.
-            if _get_table_columns(cur, "wallet_transactions").get("id") == "uuid":
-                try:
-                    uuid.UUID(str(original_transaction_id))
-                except ValueError:
-                    conn.rollback()
-                    raise ValueError("Original transaction not found or does not belong to this user") from None
+            order = cur.fetchone()
+            if not order:
+                raise LookupError("Order was not found.")
+            if now is None:
+                cur.execute("SELECT now() AS now;")
+                now = cur.fetchone()["now"]
+            try:
+                details = json.loads(order["details"]) if isinstance(order["details"], str) else dict(order["details"] or {})
+            except (TypeError, ValueError):
+                details = {}
 
             cur.execute(
-                """
-                SELECT id, user_id, amount, currency, transaction_type, direction, refunded_amount
-                FROM wallet_transactions
-                WHERE id = %s AND user_id = %s
-                FOR UPDATE;
-                """,
-                (original_transaction_id, user_id),
+                "SELECT id, amount, refunded_amount FROM wallet_transactions WHERE idempotency_key = %s AND user_id = %s;",
+                (refund_key, user_id),
             )
-            original_tx = cur.fetchone()
-            if not original_tx:
+            existing_refund = cur.fetchone()
+            if order["status"] == "cancelled" or details.get("cancelled_at"):  # incl. archived after cancellation
                 conn.rollback()
-                raise ValueError("Original transaction not found or does not belong to this user")
-
-            # Verify original transaction is a debit eligible for refund
-            if str(original_tx["transaction_type"]) != "usage_charge" or str(original_tx["direction"]) != "debit":
+                return {
+                    "status": "already_cancelled",
+                    "refunded": bool(existing_refund),
+                    "refund_amount": float(existing_refund["amount"]) if existing_refund else 0.0,
+                    "refund_transaction_id": str(existing_refund["id"]) if existing_refund else None,
+                    "reason": "already_refunded" if existing_refund else "already_cancelled",
+                }
+            if order.get("deployment_id"):
                 conn.rollback()
-                raise ValueError("Only usage_charge (debit) transactions are eligible for refund")
-
-            # Verify currency match
-            if str(original_tx["currency"]) != wallet_currency:
-                conn.rollback()
-                raise ValueError("Currency mismatch between wallet and original transaction")
-
-            # Verify refundable amount: original_amount - refunded_amount >= refund_amount
-            original_amount = Decimal(str(original_tx["amount"]))
-            already_refunded = Decimal(str(original_tx.get("refunded_amount") or 0))
-            remaining_refundable = original_amount - already_refunded
-            if amount > remaining_refundable:
-                conn.rollback()
-                raise ValueError(
-                    f"Refund amount {amount} exceeds remaining refundable amount {remaining_refundable}"
+                raise OrderStateConflict(
+                    "deployment_managed",
+                    "This order belongs to a GPU deployment. Stop or terminate the deployment from the Deployments page; "
+                    "the order is settled and updated automatically.",
                 )
+            if order["status"] in ("completed", "archived"):  # archived and not cancelled: it ran to completion
+                conn.rollback()
+                raise OrderStateConflict("order_completed", "A completed order cannot be cancelled.")
 
-            # Update wallet balance
-            wallet_balance = Decimal(str(wallet["balance"]))
-            new_balance = wallet_balance + amount
+            # Wallet lock before reading the charge: a concurrent support refund (wallets -> charge) has either committed,
+            # and its refunded_amount is seen here, or waits for us. Same order everywhere: orders -> wallets -> charge.
+            cur.execute("SELECT 1 FROM wallets WHERE user_id = %s FOR UPDATE;", (user_id,))
             cur.execute(
-                """
-                UPDATE wallets
-                SET balance = %s, updated_at = %s
-                WHERE user_id = %s;
-                """,
-                (new_balance, now_iso(), user_id)
+                "SELECT id, amount, refunded_amount FROM wallet_transactions "
+                "WHERE idempotency_key = %s AND user_id = %s AND transaction_type = 'usage_charge' FOR UPDATE;",
+                (charge_key, user_id),
             )
+            charge = cur.fetchone()
+            starts_at = None
+            try:
+                starts_at = datetime.fromisoformat(str(details.get("reservation_starts_at")).replace("Z", "+00:00"))
+                if starts_at.tzinfo is None:
+                    starts_at = starts_at.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                starts_at = None  # no server start time (older orders): treated as already started
 
-            # Increment refunded_amount on original transaction
-            new_refunded_amount = already_refunded + amount
-            cur.execute(
-                """
-                UPDATE wallet_transactions
-                SET refunded_amount = %s, updated_at = %s
-                WHERE id = %s;
-                """,
-                (new_refunded_amount, now_iso(), original_transaction_id)
-            )
-
-            # Insert refund transaction
-            tx_cols = _get_table_columns(cur, "wallet_transactions")
-            tx_id = str(uuid.uuid4()) if tx_cols.get("id") == "uuid" else f"tx_{uuid.uuid4().hex[:10]}"
-            tx_now = now_iso()
-            if "direction" in tx_cols and "transaction_type" in tx_cols:
-                cur.execute(
-                    """
-                    INSERT INTO wallet_transactions (id, user_id, transaction_type, direction, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source, parent_transaction_id)
-                    VALUES (%s, %s, 'refund', 'credit', %s, %s, %s, 'completed', %s, %s, %s, %s, 'customer', %s);
-                    """,
-                    (
-                        tx_id,
-                        user_id,
-                        amount,
-                        new_balance,
-                        wallet_currency,
-                        idem_key,
-                        description,
-                        tx_now,
-                        tx_now,
-                        original_transaction_id,
-                    )
-                )
+            refund = None
+            reason = None
+            if order["status"] == "pending":
+                # The charge (or the paid status with its reservation_starts_at) may still be in flight; cancelling now
+                # could leave a later charge unrefunded. A pending order is settled by support (admin refund).
+                raise ValueError("Payment for this order is still being confirmed. Please try again shortly.")
+            if not charge:
+                reason = "no_wallet_charge"
+            elif existing_refund:
+                reason = "already_refunded"
+            elif starts_at is None or now >= starts_at:
+                reason = "reservation_started"
             else:
-                cur.execute(
-                    """
-                    INSERT INTO wallet_transactions (id, user_id, amount, balance_after, currency, status, idempotency_key, description, created_at, updated_at, source, parent_transaction_id)
-                    VALUES (%s, %s, %s, %s, %s, 'completed', %s, %s, %s, %s, 'customer', %s);
-                    """,
-                    (
-                        tx_id,
-                        user_id,
-                        amount,
-                        new_balance,
-                        wallet_currency,
-                        idem_key,
-                        description,
-                        tx_now,
-                        tx_now,
-                        original_transaction_id,
+                remaining = Decimal(str(charge["amount"])) - Decimal(str(charge["refunded_amount"] or 0))
+                if remaining <= 0:
+                    reason = "already_refunded"
+                else:
+                    refund = cls._apply_wallet_refund(
+                        cur,
+                        user_id=user_id,
+                        original_transaction_id=str(charge["id"]),
+                        amount=remaining,
+                        idem_key=refund_key,
+                        description=f"Refund: cancelled order {order.get('order_number') or order_id}"[:255],
+                        source="order",
+                        order_id=order_id,
                     )
-                )
+                    if refund["status"] != "success":  # the key exists although no refund row was found
+                        raise ValueError("A refund for this order is already being processed.")
 
-            # Create refund lifecycle notifications inside the same atomic commit
-            cls._notify_owner(
-                cur,
-                user_id=user_id,
-                title="Refund Initiated",
-                message=f"Refund of ₹{amount:,.2f} initiated for transaction {original_transaction_id}.",
-                notification_type="REFUND_INITIATED",
-                metadata={
-                    "amount": str(amount),
-                    "transaction_id": tx_id,
-                    "original_transaction_id": original_transaction_id,
-                    "status": "initiated",
-                },
-                related_entity_id=tx_id,
+            details.update({
+                "cancelled_at": now.isoformat(),
+                "refund_status": "refunded" if refund else reason,
+            })
+            if refund:
+                details.update({
+                    "payment_status": "Refunded (wallet)",
+                    "refund_transaction_id": refund["transaction_id"],
+                    "refund_amount": refund["amount"],
+                })
+            cur.execute(
+                "UPDATE orders SET status = 'cancelled', details = %s, updated_at = %s WHERE id = %s AND user_id = %s;",
+                (json.dumps(details), now.isoformat(), order_id, user_id),
             )
-            cls._notify_owner(
-                cur,
-                user_id=user_id,
-                title="Refund Credited to Wallet",
-                message=(
-                    f"₹{amount:,.2f} has been refunded to your wallet. "
-                    f"Transaction ID: {tx_id}. Updated balance: ₹{new_balance:,.2f}."
-                ),
-                notification_type="WALLET_REFUND",
-                metadata={
-                    "amount": str(amount),
-                    "balance": str(new_balance),
-                    "updated_balance": str(new_balance),
-                    "transaction_id": tx_id,
-                    "original_transaction_id": original_transaction_id,
-                    "status": "completed",
-                },
-                related_entity_id=tx_id,
-            )
-
             conn.commit()
-
             return {
-                "status": "success",
-                "transaction_id": tx_id,
-                "amount": float(amount),
-                "new_balance": float(new_balance),
-                "original_transaction_id": original_transaction_id,
+                "status": "cancelled",
+                "refunded": bool(refund),
+                "refund_amount": refund["amount"] if refund else 0.0,
+                "refund_transaction_id": refund["transaction_id"] if refund else None,
+                "new_balance": refund["new_balance"] if refund else None,
+                "reason": None if refund else reason,
             }
 
     @staticmethod

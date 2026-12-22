@@ -5,6 +5,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 
 vi.mock('../components/dashboard/DashboardLayout', () => ({ DashboardLayout: ({ children }: { children: ReactNode }) => <div>{children}</div> }))
+vi.mock('../components/ui/Counter', () => ({
+  Counter: ({ to, prefix = '', suffix = '' }: { to: number; prefix?: string; suffix?: string }) => <span>{prefix}{to}{suffix}</span>,
+}))
 vi.mock('../lib/authStore', async (original) => ({ ...(await original<typeof import('../lib/authStore')>()), getSession: () => ({ token: 't', user: {} }) }))
 
 import UsersList from '../pages/dashboard/UsersList'
@@ -60,11 +63,18 @@ describe('Users Directory access buttons', () => {
     expect(button('Revoke access for Asha')).not.toBeNull()
   })
 
-  it('offers no access button for administrators', () => {
+  it('offers no access button for administrators and does not count them as customers', () => {
     expect(host.textContent).toContain('Boss')
     expect(button('Revoke access for Boss')).toBeNull()
     expect(button('Reactivate access for Boss')).toBeNull()
     expect(button('Edit limits for Boss')).toBeNull()
+
+    const cardCount = (title: string) => {
+      const card = [...host.querySelectorAll('.dash-stat-card')].find((el) => el.textContent?.includes(title))
+      return card?.querySelector('.dash-stat-value')?.textContent?.trim()
+    }
+    expect(cardCount('Customer Profiles')).toBe('1')
+    expect(cardCount('Active Accounts')).toBe('1')
   })
 })
 

@@ -5,17 +5,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { handleAdminCustomerApi, parsePlanUpdate } from '../adminCustomersApi.js'
+import { handleAdminCustomerApi, netMonthSpend, parsePlanUpdate, summarizeCustomerUsage } from '../adminCustomersApi.js'
 import { createAdminAuthMiddleware, createAdminToken } from '../../auth/adminAuth.js'
 import { createSupabaseApiMiddleware } from '../supabaseApi.js'
 
 const NOW = Date.parse('2026-11-18T12:00:00Z')
 
-/** Chainable query double: every filter returns the builder; awaiting yields the table's rows. */
+/**
+ * Chainable query double: awaiting yields the table's rows. eq, gte and not(col, 'is', null) filter rows that
+ * have that column (fixture rows without it pass, so short fixtures stay short); other calls are ignored.
+ */
 function fakeSupabase(tables, rpcResult = { data: { user_id: 'cust_1', tier: 'Pro' }, error: null }) {
   const calls = { rpc: [] }
-  const builder = (rows) => {
+  const builder = (allRows) => {
+    let rows = allRows
     let single = false
+    const keep = (col, ok) => { rows = rows.filter((r) => !(col in r) || ok(r[col])) }
     const q = new Proxy({}, {
       get(_, prop) {
         if (prop === 'then') {
@@ -23,6 +28,9 @@ function fakeSupabase(tables, rpcResult = { data: { user_id: 'cust_1', tier: 'Pr
           return (resolve) => resolve(result)
         }
         if (prop === 'maybeSingle') return () => { single = true; return q }
+        if (prop === 'eq') return (col, v) => { keep(col, (x) => x === v); return q }
+        if (prop === 'gte') return (col, v) => { keep(col, (x) => x >= v); return q }
+        if (prop === 'not') return (col, op, v) => { if (op === 'is' && v === null) keep(col, (x) => x != null); return q }
         return () => q
       },
     })
@@ -96,6 +104,64 @@ test('account view: no wallet → null (never a zero balance), unknown customer 
   assert.equal(missing.statusCode, 404)
 })
 
+test('customer usage: GPU hours, charges without double counting, LLM totals that skip not_started and non-INR', () => {
+  const warnings = []
+  const u = summarizeCustomerUsage({
+    now: NOW,
+    deployments: [
+      { id: 'd1', status: 'running', started_at: '2026-11-18T10:00:00Z' }, // active: runs until now → 2 h
+      { id: 'd2', status: 'stopped', started_at: '2026-11-17T00:00:00Z', stopped_at: '2026-11-17T03:30:00Z' }, // 3.5 h
+      { id: 'd3', status: 'failed' }, // never started: unknown, not zero
+    ],
+    orders: [
+      { id: 'o1', item_name: 'L40S rental', total_cost: '300', currency: 'INR', status: 'completed', order_date: '2026-11-17T00:00:00Z' },
+      { id: 'o2', item_name: 'Cancelled', total_cost: '999', currency: 'INR', status: 'cancelled' },
+    ],
+    usageRecords: [
+      { id: 'u1', order_id: 'o1', gpu_model: 'L40S', amount: '300', currency: 'INR' }, // billed through o1: not counted again
+      { id: 'u2', gpu_model: 'L40S', amount: '50', billable_amount: '40', currency: 'INR', recorded_at: '2026-11-18T11:00:00Z' },
+      { id: 'u3', usage_kind: 'llm_inference', amount: '7', currency: 'INR' }, // not GPU
+    ],
+    requests: [
+      { id: 'r1', model_name: 'llama', status: 'success', input_tokens: 10, output_tokens: 20, cost: '0.5', created_at: '2026-11-18T11:00:00Z' },
+      { id: 'r2', model_name: 'llama', status: 'failed', input_tokens: 5, output_tokens: 0, cost: '0', created_at: '2026-11-18T10:00:00Z' },
+      { id: 'r3', model_name: 'gpt', status: 'success', input_tokens: 1, output_tokens: 1, cost: '2', currency: 'USD', created_at: '2026-11-18T09:00:00Z' },
+      { id: 'r4', model_name: 'llama', status: 'not_started', input_tokens: 99, cost: '9' },
+    ],
+    warnings,
+  })
+  assert.deepEqual(u.hoursById, { d1: 2, d2: 3.5, d3: null })
+  assert.equal(u.gpu.total_gpu_hours, 5.5)
+  assert.equal(u.gpu.active_deployments, 1)
+  assert.equal(u.gpu.total_charges_inr, 340)
+  assert.deepEqual(u.gpu.charges.map((c) => c.id), ['u2', 'o1'])
+  assert.equal(u.llm.total_requests, 3)
+  assert.equal(u.llm.successful_requests, 2)
+  assert.equal(u.llm.failed_requests, 1)
+  assert.equal(u.llm.input_tokens, 16)
+  assert.equal(u.llm.total_cost_inr, 0.5, 'USD costs are not added to the ₹ total')
+  assert.equal(u.llm.models[0].model, 'llama')
+  assert.match(warnings[0], /USD/)
+
+  const none = summarizeCustomerUsage({ now: NOW })
+  assert.equal(none.gpu.total_gpu_hours, null, 'no deployments → unknown, never 0')
+  assert.equal(none.gpu.total_charges_inr, null)
+  assert.equal(none.llm.total_cost_inr, null)
+})
+
+test('account view: a missing usage table becomes a warning, not a failed account', async () => {
+  const supabase = fakeSupabase({ profiles: [customer] })
+  const from = supabase.from
+  supabase.from = (table) => (table === 'inference_requests' ? { select: () => { throw Object.assign(new Error('relation does not exist'), { code: '42P01' }) } } : from(table))
+  const r = res()
+  await handleAdminCustomerApi(req('GET', '/x'), r, '/api/admin/customers/cust_1/account', { supabase, admin: {}, now: NOW })
+  assert.equal(r.statusCode, 200)
+  const { account } = r.json()
+  assert.equal(account.llm_usage.total_requests, 0)
+  assert.equal(account.access_policy, null)
+  assert.ok(account.warnings.some((w) => w.startsWith('LLM requests')))
+})
+
 test('plan change: validated, sent atomically with the admin identity and reason, 404 for non-customers', async () => {
   const supabase = fakeSupabase({})
   const r = res()
@@ -148,4 +214,45 @@ test('admin gate: only the account and plan routes pass the admin auth middlewar
   const denied = res()
   await api(asCustomer, denied, () => {})
   assert.ok([401, 403].includes(denied.statusCode), `a token without the admin role is rejected (got ${denied.statusCode})`)
+})
+
+const debit = (id, amount, currency = 'INR') => ({ id, amount, currency })
+const refund = (parent, amount) => ({ amount, parent_transaction_id: parent })
+
+test('month spend: no refund, partial, full and several refunds net per debit; unlinked credits never count', () => {
+  const debits = [debit('d1', '200'), debit('d2', '100'), debit('d3', '300'), debit('d4', '80')]
+  assert.equal(netMonthSpend(debits, [], 'INR'), 680, 'no refund')
+  assert.equal(netMonthSpend(debits, [refund('d1', '50')], 'INR'), 630, 'partial refund')
+  assert.equal(netMonthSpend(debits, [refund('d2', '100')], 'INR'), 580, 'full refund')
+  assert.equal(netMonthSpend(debits, [refund('d3', '100'), refund('d3', '120.5')], 'INR'), 459.5, 'several refunds of one debit')
+  assert.equal(netMonthSpend(debits, [refund(null, '500'), refund('older_debit', '500')], 'INR'), 680, 'unlinked or other-month credits')
+  assert.equal(netMonthSpend([debit('d1', '200')], [refund('d1', '150'), refund('d1', '150')], 'INR'), 0, 'never below 0')
+  assert.equal(netMonthSpend([debit('d1', '200'), debit('u1', '10', 'USD')], [refund('d1', '20')], 'INR'), 180, 'other currencies excluded')
+})
+
+test('account view subtracts linked refunds from this month\'s debits and ignores top-ups and other credits', async () => {
+  const tx = (id, direction, amount, extra = {}) => ({ id, user_id: 'cust_1', transaction_type: direction === 'debit' ? 'usage_charge' : 'refund', direction, amount, currency: 'INR', status: 'completed', created_at: '2026-11-10T00:00:00Z', parent_transaction_id: null, ...extra })
+  const supabase = fakeSupabase({
+    profiles: [customer],
+    wallets: [{ balance: '100', currency: 'INR' }],
+    wallet_transactions: [
+      tx('d1', 'debit', '200'),
+      tx('d2', 'debit', '100'),
+      tx('d3', 'debit', '300'),
+      tx('r1', 'credit', '50', { parent_transaction_id: 'd1' }),
+      tx('r2', 'credit', '100', { parent_transaction_id: 'd2', created_at: '2026-11-12T00:00:00Z' }),
+      tx('r3', 'credit', '40', { parent_transaction_id: 'd3' }),
+      tx('r4', 'credit', '60', { parent_transaction_id: 'd3' }),
+      tx('r5', 'credit', '25', { parent_transaction_id: 'd3', status: 'failed' }),
+      tx('top', 'credit', '1000', { transaction_type: 'topup' }),
+      tx('old', 'debit', '999', { created_at: '2026-10-30T00:00:00Z' }),
+      tx('r6', 'credit', '30', { parent_transaction_id: 'old' }),
+      tx('other', 'debit', '500', { user_id: 'cust_2' }),
+    ],
+  })
+  const r = res()
+  await handleAdminCustomerApi(req('GET', '/x'), r, '/api/admin/customers/cust_1/account', { supabase, admin: {}, now: NOW })
+  assert.equal(r.statusCode, 200)
+  // d1 200-50, d2 fully refunded, d3 300-40-60 (the failed refund does not count); top-up, last month and other customers ignored
+  assert.equal(r.json().account.spend.this_month, 350)
 })

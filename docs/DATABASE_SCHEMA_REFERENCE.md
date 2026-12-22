@@ -251,6 +251,13 @@ For the Inferxe team. These tables exist in the shared Supabase production datab
 
 **RLS:** enabled. No policies: only roles that bypass RLS (`service_role`, the table owner) can read or write.
 
+> **Agreed changes (2026-12-17, not migrated yet):**
+> - `listing_source` (`platform` | `provider`), which can't change after creation.
+> - A CHECK that provider listings have a `provider_id`.
+> - One server-side eligibility rule for the catalogue and checkout.
+>
+> See `docs/proposals/gpu-catalogue-integration.md` §2.2 and §6. The table above is the production snapshot of 2026-11-30.
+
 ## `gpu_providers`
 
 | Column | Type | Null | Default |
@@ -281,6 +288,18 @@ For the Inferxe team. These tables exist in the shared Supabase production datab
 - `set_updated_at`: BEFORE UPDATE, `set_updated_at()`
 
 **RLS:** enabled. No policies: only roles that bypass RLS (`service_role`, the table owner) can read or write.
+
+> **Development differs (checked read-only on 2026-12-16):** inferxe_Development's `gpu_providers` has 20 columns.
+> - **Onboarding columns (recorded by upstream migrations 039/040, on `origin/development` only):** `company_name`, `contact_name`, `business_email`, `operating_regions`, `integration_mechanism`, `onboarding_status`, `submitted_at`, `reviewed_at`, `reviewed_by`, `rejection_reason`, `archived_at`, `archived_by`.
+> - Their CHECKs, foreign keys to `admin_users`, and 6 indexes.
+> - A policy `"Service role access on gpu_providers" TO service_role`.
+>
+> **Agreed (2026-12-17, not migrated yet):**
+> - `operational_status` replaces the legacy `status` after a synchronised transition.
+> - `owner_user_id text` references `profiles(user_id)`, not unique, NULL allowed.
+> - No separate reconciliation migration: upstream 039/040 record the onboarding columns; 042 builds on them.
+>
+> See `docs/proposals/gpu-catalogue-integration.md` §2.1, §4 and §10.
 
 ## `inferxe_notifications`
 

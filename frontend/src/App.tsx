@@ -19,6 +19,7 @@ const Gpus = lazy(() => import('./pages/Gpus'))
 const LlmPortal = lazy(() => import('./pages/LlmPortal'))
 const Solutions = lazy(() => import('./pages/Solutions'))
 const Pricing = lazy(() => import('./pages/Pricing'))
+const LlmPricing = lazy(() => import('./pages/LlmPricing'))
 const Security = lazy(() => import('./pages/Security'))
 const Company = lazy(() => import('./pages/Company'))
 const Contact = lazy(() => import('./pages/Contact'))
@@ -327,6 +328,7 @@ export default function App() {
               <Route path="/llm-portal" element={<LlmPortal />} />
               <Route path="/solutions" element={<Solutions />} />
               <Route path="/pricing" element={<Pricing />} />
+              <Route path="/llm-pricing" element={<LlmPricing />} />
               <Route path="/security" element={<Security />} />
               <Route path="/company" element={<Company />} />
               <Route path="/company/:section" element={<Company />} />

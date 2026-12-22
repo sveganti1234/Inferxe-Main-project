@@ -131,7 +131,7 @@ export function LlmTopbar({
 
       <Link
         to={LLM_PATHS.wishlist}
-        className="llm-iconbtn llm-topbar__wishlist"
+        className="llm-iconbtn"
         aria-label={`Wishlist${items.length ? `, ${items.length} saved` : ''}`}
         data-tip={`Wishlist${items.length ? ` (${items.length})` : ''}`}
         title={`Wishlist${items.length ? ` (${items.length})` : ''}`}

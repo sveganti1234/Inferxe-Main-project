@@ -4,6 +4,7 @@ import { Link, NavLink, useLocation } from 'react-router-dom'
 import { ChevronDown, ExternalLink, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
 import { LogoMark } from '../../../components/Logo'
 import { CONSOLE_SECTIONS, NAV_GROUPS, NAV_SUBMENUS, getSection, sectionForPath, sectionHref, type ConsoleSection, type NavSubmenuId } from '../navigation'
+import { SidebarWalletCard } from '../ui/SidebarWalletCard'
 import type { ConsoleSignals } from './useConsoleSignals'
 
 const ACTIVE_SPRING = { type: 'spring', stiffness: 420, damping: 36, mass: 0.9 } as const
@@ -205,6 +206,8 @@ export function CustomerSidebar({
           <X size={18} />
         </button>
       </div>
+
+      {!showRail && <SidebarWalletCard onNavigate={onNavigate} />}
 
       <nav className="cx-nav" onMouseLeave={() => setHovered(null)}>
         {NAV_GROUPS.map((group) => {

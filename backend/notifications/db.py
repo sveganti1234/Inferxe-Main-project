@@ -118,6 +118,9 @@ def _env_number(name: str, default, cast, minimum, maximum):
 
 
 POOL_SIZE = _env_number("DB_POOL_SIZE", 5, int, 1, 100)
+# Idle connections kept for reuse. In Supavisor session mode every open connection holds one of the project's few
+# pooler slots (15 on development) even while idle, so returned connections beyond this are closed.
+POOL_MAX_IDLE = _env_number("DB_POOL_MAX_IDLE", 1, int, 0, 100)
 POOL_WAIT_SECONDS = _env_number("DB_POOL_TIMEOUT", 5.0, float, 0.1, 60)
 # 0 disables; the maximum is Postgres' limit for statement_timeout.
 STATEMENT_TIMEOUT_MS = _env_number("DB_STATEMENT_TIMEOUT_MS", 30000, int, 0, 2147483647)
@@ -309,6 +312,8 @@ def get_connection_params() -> Dict[str, Any]:
         "port": components["port"],
         "dbname": components["dbname"],
         "connect_timeout": 8,
+        # Names these connections in pg_stat_activity, so pooler slots can be traced to their owner.
+        "application_name": "inferxe-notifications-db",
         # TCP keepalives so idle pooled connections dropped by the network are detected.
         "keepalives": 1,
         "keepalives_idle": 30,
@@ -410,7 +415,7 @@ class _ConnectionPool:
                     except Exception:
                         keep = False
             with self._lock:
-                if keep and not self.closed:
+                if keep and not self.closed and len(self._idle) < POOL_MAX_IDLE:
                     self._idle.append(conn)
                     return
             _close_quietly(conn)
