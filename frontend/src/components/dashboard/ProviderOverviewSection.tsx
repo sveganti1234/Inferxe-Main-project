@@ -72,8 +72,9 @@ const PROVIDER_PROBLEM_TEXT: Record<string, string> = {
 }
 
 /**
- * Card-level Integration State from /api/v1/gpu/providers. "Ready" means enabled + configured;
- * that endpoint does not probe connectivity (/gpu/providers/health does, on demand).
+ * Card-level Integration State from /api/v1/gpu/providers.
+ * Distinguishes configuration status (`enabled` + `configured`, shown as "Configured") from
+ * verified live health/connectivity (`connected` / `healthy`, shown as "Healthy").
  */
 export function summarizeGpuIntegrations(providers: GpuProviderStatus[]): {
   label: string
@@ -81,19 +82,33 @@ export function summarizeGpuIntegrations(providers: GpuProviderStatus[]): {
   tone: IntegrationTone
 } {
   const enabledReal = providers.filter((p) => p.enabled && !p.is_mock)
-  const ready = enabledReal.filter((p) => p.configured && (p.status === 'enabled' || p.status === 'connected'))
+  const healthy = enabledReal.filter((p) => p.configured && (p.status === 'healthy' || p.status === 'connected'))
+  const configuredOnly = enabledReal.filter((p) => p.configured && p.status === 'enabled')
+  const ready = [...healthy, ...configuredOnly]
   const problems = enabledReal.filter((p) => !ready.includes(p))
-  const readyText = `${ready.length} of ${enabledReal.length} provider${enabledReal.length === 1 ? '' : 's'} ready`
+  const totalText = `${enabledReal.length} provider${enabledReal.length === 1 ? '' : 's'}`
 
   if (enabledReal.length > 0 && problems.length === 0) {
-    return { label: 'Live', detail: readyText, tone: 'ok' }
+    if (healthy.length === enabledReal.length) {
+      return {
+        label: 'Healthy',
+        detail: `${healthy.length} of ${totalText} healthy`,
+        tone: 'ok',
+      }
+    }
+    return {
+      label: 'Configured',
+      detail: `${ready.length} of ${totalText} configured (health not probed)`,
+      tone: 'warn',
+    }
   }
   if (problems.length > 0) {
     const first = problems[0]
     const why = PROVIDER_PROBLEM_TEXT[first.status] ?? (first.configured ? first.status : 'credentials missing')
+    const readyLabel = healthy.length === ready.length && ready.length > 0 ? 'healthy' : 'configured'
     return {
       label: 'Degraded',
-      detail: `${readyText} · ${first.display_name || first.provider_id}: ${why}`,
+      detail: `${ready.length} of ${totalText} ${readyLabel} · ${first.display_name || first.provider_id}: ${why}`,
       tone: ready.length > 0 ? 'warn' : 'error',
     }
   }
@@ -110,11 +125,22 @@ interface ListingSummary {
   region: string
   quantity: number
   price: number
+  currency?: string
   status: string
+  providerId?: string | null
+  providerName?: string | null
+  /** From gpu_listings + provider eligibility: customers can currently rent this listing. */
+  customerVisible?: boolean
 }
 
 interface ProviderOverviewSectionProps {
   listings: ListingSummary[]
+  /** Load state of `listings`; cards show placeholders until 'ready'. */
+  listingsStatus?: 'loading' | 'ready' | 'error'
+  /** Error message returned when `listingsStatus === 'error'`. */
+  listingsError?: string | null
+  /** Retries fetching GPU listings from `/api/admin/data/gpu-listings`. */
+  onRetryListings?: () => void
   money: (value: number | null | undefined) => string
   flash: (title: string, detail?: string) => void
   isSuperAdmin: boolean
@@ -200,6 +226,9 @@ function formatIntegrationSummary(provider: ProviderProfile): string {
 
 export default function ProviderOverviewSection({
   listings,
+  listingsStatus = 'ready',
+  listingsError = null,
+  onRetryListings,
   money,
   flash,
   isSuperAdmin,
@@ -496,13 +525,28 @@ export default function ProviderOverviewSection({
       : gpuProviderState.status === 'error'
         ? { label: 'Status Unavailable', detail: gpuProviderState.message, tone: 'error' as const }
         : summarizeGpuIntegrations(gpuProviderState.providers)
+  const listingsReady = listingsStatus === 'ready'
   const totalListingsGpus = listings.reduce((sum, l) => sum + l.quantity, 0)
-  const availableListings = listings.filter((l) => l.status === 'Available')
+  // "Available" means rentable by customers right now: status available AND an eligible provider.
+  const availableListings = listings.filter((l) => l.customerVisible ?? l.status === 'Available')
   const availableListingsGpus = availableListings.reduce((sum, l) => sum + l.quantity, 0)
-  const monthlyGrossEstimate = availableListings.reduce(
-    (sum, l) => sum + l.quantity * l.price * 8 * 30,
-    0,
-  )
+  // Theoretical estimate only: quantity × hourly list price × 8 hours/day × 30 days.
+  // Keep currencies strictly separated so non-INR prices are never summed into INR totals.
+  let monthlyGrossInr = 0
+  const otherCurrencyMap = new Map<string, number>()
+  for (const l of availableListings) {
+    const code = (l.currency || 'INR').trim().toUpperCase()
+    const amount = l.quantity * l.price * 8 * 30
+    if (code === 'INR') {
+      monthlyGrossInr += amount
+    } else {
+      otherCurrencyMap.set(code, (otherCurrencyMap.get(code) ?? 0) + amount)
+    }
+  }
+  const otherCurrencyTotals = [...otherCurrencyMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+  const listingsPlaceholder = listingsStatus === 'error' ? 'Listings unavailable' : 'Loading listings…'
+  const listingsErrorTitle = listingsStatus === 'error' && listingsError ? listingsError : undefined
+  const summaryShownCount = Math.min(3, listings.length)
 
   return (
     <>
@@ -534,6 +578,8 @@ export default function ProviderOverviewSection({
       {activeSection === 'llm' ? (
         <LlmProvidersDashboard
           model={llmOverview.model}
+          timeRange={llmOverview.timeRange}
+          onTimeRangeChange={llmOverview.setTimeRange}
           loading={llmOverview.loading}
           runningCheck={llmOverview.runningCheck}
           actionFeedback={llmOverview.actionFeedback}
@@ -562,27 +608,51 @@ export default function ProviderOverviewSection({
           <div className="mw-stat-grid">
             <div className="mw-metric">
               <div className="mw-metric-top">
-                <span>Listed Nodes</span>
+                <span>GPU Listings</span>
                 <span className="mw-icon-box"><Cpu /></span>
               </div>
-              <strong>{listings.length}</strong>
-              <small>{totalListingsGpus} total GPUs · demo data</small>
+              <strong>{listingsReady ? listings.length : '—'}</strong>
+              <small title={listingsErrorTitle}>
+                {listingsReady
+                  ? listings.length === 0
+                    ? 'No GPU listings yet'
+                    : `${listings.length} listing${listings.length === 1 ? '' : 's'} · ${totalListingsGpus} total GPUs`
+                  : listingsPlaceholder}
+              </small>
             </div>
             <div className="mw-metric">
               <div className="mw-metric-top">
                 <span>Available GPUs</span>
                 <span className="mw-icon-box"><Server /></span>
               </div>
-              <strong>{availableListingsGpus}</strong>
-              <small>Sample listings · demo data</small>
+              <strong>{listingsReady ? availableListingsGpus : '—'}</strong>
+              <small title={listingsErrorTitle}>
+                {listingsReady
+                  ? listings.length === 0
+                    ? 'Add a listing to publish capacity'
+                    : 'Rentable in customer catalogue'
+                  : listingsPlaceholder}
+              </small>
             </div>
             <div className="mw-metric">
               <div className="mw-metric-top">
                 <span>Monthly Gross (Est.)</span>
                 <span className="mw-icon-box"><CircleDollarSign /></span>
               </div>
-              <strong>{money(monthlyGrossEstimate)}</strong>
-              <small>8h/day utilization assumption</small>
+              <strong>{listingsReady ? money(monthlyGrossInr) : '—'}</strong>
+              <small title={listingsErrorTitle}>
+                {listingsReady
+                  ? 'Theoretical estimate: qty × hourly list price × 8 hrs/day × 30 days (not actual revenue)'
+                  : listingsPlaceholder}
+              </small>
+              {listingsReady && otherCurrencyTotals.length > 0 && (
+                <small style={{ display: 'block', marginTop: 4, color: 'var(--ink-3)' }}>
+                  Excluded non-INR:{' '}
+                  {otherCurrencyTotals
+                    .map(([code, amount]) => `${code} ${amount.toLocaleString('en-US')}`)
+                    .join(' · ')}
+                </small>
+              )}
             </div>
             <div className="mw-metric">
               <div className="mw-metric-top">
@@ -797,24 +867,60 @@ export default function ProviderOverviewSection({
       <div className="mw-two-col">
         <div className="mw-panel">
           <div className="mw-panel-head">
-            <h3>GPU Inventory Summary</h3>
+            <div>
+              <h3>GPU Inventory Summary</h3>
+              {listingsReady && listings.length > 0 && (
+                <small className="mw-muted">
+                  Showing {summaryShownCount} of {listings.length} listing{listings.length === 1 ? '' : 's'}
+                </small>
+              )}
+            </div>
             <Link className="mw-link-btn" to="/dashboard/provider/listings">
               Manage listings →
             </Link>
           </div>
-          {listings.slice(0, 3).map((l) => (
+          {!listingsReady ? (
+            <div
+              className={listingsStatus === 'error' ? 'dash-pwd-alert dash-pwd-alert--error' : 'mw-info-box'}
+              role={listingsStatus === 'error' ? 'alert' : 'status'}
+              style={{ margin: '0 18px 18px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}
+            >
+              <span>
+                {listingsStatus === 'error' && listingsError
+                  ? `Listings unavailable: ${listingsError}`
+                  : listingsPlaceholder}
+              </span>
+              {listingsStatus === 'error' && onRetryListings && (
+                <button type="button" className="mw-secondary" onClick={onRetryListings}>
+                  <RefreshCw size={13} />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+          ) : listings.length === 0 ? (
+            <div className="mw-info-box" style={{ margin: '0 18px 18px' }}>
+              <span>No GPU listings yet.</span>
+            </div>
+          ) : listings.slice(0, 3).map((l) => {
+            const ownerLabel = l.providerId ? (l.providerName || l.providerId) : 'Unassigned / Platform-owned'
+            const currencyCode = (l.currency || 'INR').trim().toUpperCase()
+            const rateLabel = currencyCode === 'INR' ? `${money(l.price)}/hr` : `${currencyCode} ${l.price}/hr`
+            return (
             <div className="mw-list-row" key={l.id}>
               <span className="mw-icon-box"><Cpu size={18} /></span>
               <div className="mw-list-main">
                 <strong>{l.name}</strong>
-                <small>{l.vram} · {l.region} ({l.quantity} units)</small>
+                <small>
+                  {[l.vram, l.region].filter(Boolean).join(' · ')} ({l.quantity} units) · {ownerLabel}
+                </small>
               </div>
               <div className="mw-list-end">
-                <strong>{money(l.price)}/hr</strong>
+                <strong>{rateLabel}</strong>
                 <span className={`mw-status mw-status--${l.status.toLowerCase().replace(/\s+/g, '-')}`}>{l.status}</span>
               </div>
             </div>
-          ))}
+            )
+          })}
         </div>
 
         <div className="mw-panel">

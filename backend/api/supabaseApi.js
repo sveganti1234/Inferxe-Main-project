@@ -11,6 +11,7 @@ import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminConsoleApi } from './adminConsoleApi.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
+import { handleAdminLlmListingsApi } from './adminLlmListingsApi.js'
 import { handleAdminProvidersApi } from './adminProvidersApi.js'
 import { handleAdminCapacityOverridesApi } from './adminCapacityOverridesApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
@@ -248,6 +249,64 @@ function getGpuCatalog(supabase) {
   catalogCache.set(supabase, { at: Date.now(), promise })
   promise.catch(() => catalogCache.delete(supabase))  // never keep a failure
   return promise
+}
+
+// ── Admin GPU listing management (gpu_listings is the customer catalogue's source of truth) ──
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+// 'unavailable' is reserved for retired listings (see DELETE); admins set only these three.
+const SETTABLE_LISTING_STATUSES = ['available', 'paused', 'maintenance']
+const MAX_HOURLY_PRICE = 9_999_999_999.99 // numeric(12,2)
+const MAX_LISTING_QUANTITY = 100_000
+
+// Same eligibility rule as the customer catalogue, so "customer_visible" matches what customers see.
+async function loadListingProviderContext(supabase) {
+  const [eligible, all] = await Promise.all([
+    selectEligibleGpuProviders(supabase),
+    supabase.from('gpu_providers').select('id, name'),
+  ])
+  if (eligible?.error && eligible.error.code !== '42501') throw eligible.error
+  if (all?.error && all.error.code !== '42501') throw all.error
+  const names = new Map((all?.data || []).map((p) => [p.id, p.name]))
+  const eligibleProviders = (eligible?.data || []).map((p) => ({ id: p.id, name: p.name || names.get(p.id) || p.id }))
+  return { eligibleIds: new Set(eligibleProviders.map((p) => p.id)), eligibleProviders, names }
+}
+
+function formatAdminListing(row, ctx) {
+  const providerId = row.provider_id || null
+  return {
+    id: row.id,
+    name: row.name,
+    gpu_model: row.gpu_model,
+    vram: row.vram || '',
+    region: row.region || '',
+    quantity: Number(row.quantity) || 0,
+    price: Number(row.hourly_price) || 0,
+    currency: row.currency || 'INR',
+    status: row.status,
+    architecture: row.architecture || null,
+    bandwidth: row.bandwidth || null,
+    tflops: row.tflops || null,
+    provider_id: providerId,
+    provider_name: providerId ? ctx.names.get(providerId) || null : null,
+    customer_visible: row.status === 'available' && (!providerId || ctx.eligibleIds.has(providerId)),
+    created_at: row.created_at || null,
+    updated_at: row.updated_at || null,
+  }
+}
+
+async function recordListingAudit(supabase, { action, listingId, admin, details = {} }) {
+  try {
+    const { error } = await supabase.from('audit_logs').insert({
+      actor_user_id: admin?.id || null,
+      action,
+      target_type: 'gpu_listing',
+      target_id: String(listingId),
+      details: { administrator_email: admin?.email || null, administrator_role: admin?.role || null, ...details },
+    })
+    if (error) console.warn('[gpu-listings] Failed to write audit_logs:', error.message || error.code || 'unknown error')
+  } catch (err) {
+    console.warn('[gpu-listings] Failed to write audit_logs:', err?.message || 'unknown error')
+  }
 }
 
 function inferListingArchitecture(name) {
@@ -2258,6 +2317,13 @@ async function handleAdminApi(req, res, path, deps = {}) {
     if (path === '/api/admin/customers' || path.startsWith('/api/admin/customers/')) {
       return await handleAdminCustomerApi(req, res, path, { supabase, admin })
     }
+    if (path === '/api/admin/data/llm-listings' || path.startsWith('/api/admin/data/llm-listings/')) {
+      return await handleAdminLlmListingsApi(req, res, path, {
+        supabase,
+        admin,
+        readJsonBody: readCustomerJsonBody,
+      })
+    }
     // Persistent Volume Sync monitoring (read-only; GET requires users:view, verified above)
     if (path.startsWith('/api/admin/data/storage/')) {
       return await handleAdminStorageApi(req, res, path, { supabase })
@@ -2304,6 +2370,134 @@ async function handleAdminApi(req, res, path, deps = {}) {
       })
     }
 
+    // Admin listing inventory: every non-retired listing, whether customers can currently see it,
+    // and the providers a new listing may be assigned to.
+    if (path === '/api/admin/data/gpu-listings' && req.method === 'GET') {
+      const [listingsResult, ctx] = await Promise.all([
+        supabase.from('gpu_listings').select(WORKSPACE_SELECTS.gpu_listings).order('created_at', { ascending: false }),
+        loadListingProviderContext(supabase),
+      ])
+      if (listingsResult.error) throw listingsResult.error
+      const listings = (listingsResult.data || [])
+        .filter((row) => row.status !== 'unavailable')
+        .map((row) => formatAdminListing(row, ctx))
+      return sendJson(res, 200, { ok: true, listings, eligible_providers: ctx.eligibleProviders })
+    }
+
+    const listingMatch = path.match(/^\/api\/admin\/data\/gpu-listings\/([^/]+)$/)
+    if (listingMatch && (req.method === 'PATCH' || req.method === 'DELETE')) {
+      const listingId = listingMatch[1]
+      if (!UUID_RE.test(listingId)) return sendJson(res, 400, { ok: false, error: 'Invalid listing id.' })
+      const existingResult = await supabase
+        .from('gpu_listings')
+        .select(WORKSPACE_SELECTS.gpu_listings)
+        .eq('id', listingId)
+        .maybeSingle()
+      if (existingResult.error) throw existingResult.error
+      const existing = existingResult.data
+      if (!existing || existing.status === 'unavailable') {
+        return sendJson(res, 404, { ok: false, error: 'GPU listing was not found.' })
+      }
+
+      // Optimistic concurrency (PATCH and DELETE): the client sends the updated_at it last saw; a mismatch means
+      // another admin changed the listing since, so the request is refused with the current row instead of applied.
+      const conflict = async () => sendJson(res, 409, {
+        ok: false,
+        code: 'LISTING_CHANGED',
+        error: 'This listing was changed by another administrator. The latest version has been loaded; review it and try again.',
+        listing: formatAdminListing(
+          (await supabase.from('gpu_listings').select(WORKSPACE_SELECTS.gpu_listings).eq('id', listingId).maybeSingle()).data || existing,
+          await loadListingProviderContext(supabase),
+        ),
+      })
+      // Every write below is also conditional on the version just read, closing the read-to-write race.
+      const sameVersion = (query) => (existing.updated_at == null ? query.is('updated_at', null) : query.eq('updated_at', existing.updated_at))
+
+      if (req.method === 'PATCH') {
+        const body = await readCustomerJsonBody(req)
+        const unknown = Object.keys(body || {}).filter((k) => !['price', 'quantity', 'status', 'expected_updated_at'].includes(k))
+        if (unknown.length) {
+          return sendJson(res, 400, { ok: false, error: `Unexpected fields: ${unknown.join(', ')}. Only price, quantity and status can be changed.` })
+        }
+        if (body.expected_updated_at !== undefined && String(body.expected_updated_at) !== String(existing.updated_at)) {
+          return conflict()
+        }
+        const patch = {}
+        if (body.price !== undefined) {
+          const price = Number(body.price)
+          if (!Number.isFinite(price) || price <= 0 || price > MAX_HOURLY_PRICE) {
+            return sendJson(res, 400, { ok: false, error: 'Rate per hour must be a valid number greater than 0.' })
+          }
+          patch.hourly_price = Math.round(price * 100) / 100
+        }
+        if (body.quantity !== undefined) {
+          const quantity = Number(body.quantity)
+          if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_LISTING_QUANTITY) {
+            return sendJson(res, 400, { ok: false, error: `Quantity must be a whole number between 1 and ${MAX_LISTING_QUANTITY}.` })
+          }
+          patch.quantity = quantity
+        }
+        if (body.status !== undefined) {
+          const status = typeof body.status === 'string' ? body.status.trim().toLowerCase() : ''
+          if (!SETTABLE_LISTING_STATUSES.includes(status)) {
+            return sendJson(res, 400, { ok: false, error: `Status must be one of: ${SETTABLE_LISTING_STATUSES.join(', ')}.` })
+          }
+          patch.status = status
+        }
+        if (!Object.keys(patch).length) return sendJson(res, 400, { ok: false, error: 'Nothing to update.' })
+        patch.updated_at = new Date().toISOString()
+
+        const updated = await sameVersion(supabase.from('gpu_listings').update(patch).eq('id', listingId))
+          .select(WORKSPACE_SELECTS.gpu_listings)
+          .maybeSingle()
+        if (updated.error) throw updated.error
+        if (!updated.data) return conflict()
+        invalidateGpuCatalog(supabase)
+
+        const previous = { price: Number(existing.hourly_price), quantity: existing.quantity, status: existing.status }
+        await recordListingAudit(supabase, {
+          action: 'admin.gpu_listing.updated',
+          listingId,
+          admin,
+          details: { name: existing.name, previous, changes: { ...patch, updated_at: undefined } },
+        })
+        const ctx = await loadListingProviderContext(supabase)
+        return sendJson(res, 200, { ok: true, listing: formatAdminListing(updated.data, ctx), previous })
+      }
+
+      // DELETE: a listing that deployments point at is retired (status 'unavailable') so rental history keeps its
+      // link (deployments.listing_id is ON DELETE SET NULL); otherwise it is deleted.
+      // The version travels in the query string (?expected_updated_at=) because DELETE bodies are not reliable.
+      const expectedVersion = new URL(req.url || path, 'http://localhost').searchParams.get('expected_updated_at')
+      if (expectedVersion !== null && expectedVersion !== String(existing.updated_at)) return conflict()
+
+      const linked = await supabase.from('deployments').select('id').eq('listing_id', listingId).limit(1)
+      if (linked.error && linked.error.code !== '42501') throw linked.error
+      const hasDeployments = (linked.data || []).length > 0
+      const write = hasDeployments
+        ? supabase.from('gpu_listings').update({ status: 'unavailable', updated_at: new Date().toISOString() }).eq('id', listingId)
+        : supabase.from('gpu_listings').delete().eq('id', listingId)
+      const written = await sameVersion(write).select('id')
+      if (written.error) throw written.error
+      if (!(written.data || []).length) return conflict()
+      invalidateGpuCatalog(supabase)
+      const action = hasDeployments ? 'retired' : 'deleted'
+      await recordListingAudit(supabase, {
+        action: `admin.gpu_listing.${action}`,
+        listingId,
+        admin,
+        details: { name: existing.name, previous_status: existing.status },
+      })
+      return sendJson(res, 200, {
+        ok: true,
+        action,
+        listing_id: listingId,
+        message: hasDeployments
+          ? `"${existing.name}" was removed from the catalogue and retired; it is kept because deployments reference it.`
+          : `"${existing.name}" was permanently deleted.`,
+      })
+    }
+
     // Admin creates a marketplace GPU listing — persisted to gpu_listings for the customer GPU portal.
     if (path === '/api/admin/data/gpu-listings' && req.method === 'POST') {
       const body = await readCustomerJsonBody(req)
@@ -2317,16 +2511,15 @@ async function handleAdminApi(req, res, path, deps = {}) {
       const quantity = Math.max(1, Math.trunc(Number(body.quantity) || 1))
       const currency = typeof body.currency === 'string' && body.currency.trim() ? body.currency.trim() : 'INR'
       const requestedId = typeof body.listing_id === 'string' ? body.listing_id.trim() : ''
-      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
       // gpu_listings.id is uuid in Postgres — reject non-UUID client ids rather than insert and 503.
-      const listingId = uuidRe.test(requestedId) ? requestedId : crypto.randomUUID()
+      const listingId = UUID_RE.test(requestedId) ? requestedId : crypto.randomUUID()
       const architecture = (typeof body.architecture === 'string' && body.architecture.trim())
         || inferListingArchitecture(name || gpuModel)
       const bandwidth = typeof body.bandwidth === 'string' ? body.bandwidth.trim() : null
       const tflops = typeof body.tflops === 'string' ? body.tflops.trim() : null
 
       if (!name) return sendJson(res, 400, { ok: false, error: 'GPU Name / Model is required.' })
-      if (!Number.isFinite(price) || price <= 0) {
+      if (!Number.isFinite(price) || price <= 0 || price > MAX_HOURLY_PRICE) {
         return sendJson(res, 400, { ok: false, error: 'Rate per hour must be a valid number greater than 0.' })
       }
 
@@ -2338,7 +2531,7 @@ async function handleAdminApi(req, res, path, deps = {}) {
       const requestedProviderId = typeof body.provider_id === 'string' ? body.provider_id.trim() : ''
       let providerId = null
       if (requestedProviderId) {
-        if (!uuidRe.test(requestedProviderId)) {
+        if (!UUID_RE.test(requestedProviderId)) {
           return sendJson(res, 422, { ok: false, code: 'invalid_provider', error: 'provider_id must be a provider id (UUID).' })
         }
         const provider = await supabase.from('gpu_providers').select('id, archived_at').eq('id', requestedProviderId).maybeSingle()
@@ -2348,6 +2541,9 @@ async function handleAdminApi(req, res, path, deps = {}) {
         }
         providerId = provider.data.id
       }
+      const ctx = providerId
+        ? await loadListingProviderContext(supabase)
+        : { eligibleIds: new Set(), eligibleProviders: [], names: new Map() }
 
       const now = new Date().toISOString()
       const row = {
@@ -2371,34 +2567,63 @@ async function handleAdminApi(req, res, path, deps = {}) {
         updated_at: now,
       }
 
+      // Idempotent create: the admin form sends one listing_id per form, so a retry after a lost response
+      // returns the listing already saved instead of publishing a duplicate.
+      const findExisting = async () => {
+        if (!requestedId || listingId !== requestedId) return null
+        const found = await supabase.from('gpu_listings').select(WORKSPACE_SELECTS.gpu_listings).eq('id', listingId).maybeSingle()
+        if (found.error) throw found.error
+        return found.data || null
+      }
+      const replay = (existingRow) => {
+        const sameRequest = existingRow.status !== 'unavailable'
+          && (existingRow.provider_id ?? null) === (providerId ?? null)
+          && existingRow.name === name
+        if (!sameRequest) {
+          return sendJson(res, 409, { ok: false, code: 'LISTING_ID_IN_USE', error: 'This listing id is already used by a different listing.' })
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          status: 'success',
+          duplicate: true,
+          message: `GPU listing '${name}' was already added.`,
+          listing: { ...formatAdminListing(existingRow, ctx), gpu: existingRow.gpu_model, billing_unit: 'hr' },
+          listing_id: existingRow.id,
+        })
+      }
+
+      const before = await findExisting()
+      if (before) return replay(before)
+
       let insert = await supabase.from('gpu_listings').insert(row).select(WORKSPACE_SELECTS.gpu_listings).single()
       // shortcut: pre-043 fallback (PostgREST names one missing column; both are 043's); delete once 043 is applied everywhere.
       if (isMissingColumnError(insert.error, 'catalogue_activated_at') || isMissingColumnError(insert.error, 'listing_source')) {
         const { catalogue_activated_at: _activated, listing_source: _source, ...legacyRow } = row
         insert = await supabase.from('gpu_listings').insert(legacyRow).select(WORKSPACE_SELECTS.gpu_listings).single()
       }
-      if (insert.error) throw insert.error
+      if (insert.error) {
+        // A concurrent retry inserted the same id between the check and this insert.
+        const raced = insert.error.code === '23505' ? await findExisting() : null
+        if (raced) return replay(raced)
+        throw insert.error
+      }
       invalidateGpuCatalog(supabase)
 
       const persisted = insert.data || row
+      await recordListingAudit(supabase, {
+        action: 'admin.gpu_listing.created',
+        listingId: persisted.id,
+        admin,
+        details: { name, provider_id: providerId, hourly_price: price, quantity },
+      })
       return sendJson(res, 201, {
         ok: true,
         status: 'success',
         message: `New GPU listing '${name}' added to inventory.`,
         listing: {
-          id: persisted.id,
-          name: persisted.name,
-          gpu_model: persisted.gpu_model,
+          ...formatAdminListing(persisted, ctx),
           gpu: persisted.gpu_model,
-          vram: persisted.vram || vram || '',
-          region: persisted.region || region || '',
-          price: Number(persisted.hourly_price ?? price),
-          quantity: Number(persisted.quantity ?? quantity),
-          currency: persisted.currency || currency,
           billing_unit: 'hr',
-          status: 'Available',
-          architecture: persisted.architecture || architecture,
-          updated_at: persisted.updated_at || now,
         },
         listing_id: persisted.id,
       })
@@ -2738,7 +2963,9 @@ async function handleAdminApi(req, res, path, deps = {}) {
     console.error('[supabase-api] Administrator operation failed:', error.message)
     const detail = error?.message || 'The requested administrator data is currently unavailable.'
     // Surface Postgres/PostgREST details for listing writes so the admin UI is actionable.
-    const isListingWrite = String(path || '').includes('/api/admin/data/gpu-listings')
+    const isListingWrite =
+      String(path || '').includes('/api/admin/data/gpu-listings') ||
+      String(path || '').includes('/api/admin/data/llm-listings')
     return sendJson(res, error.statusCode || 503, {
       ok: false,
       error: error.statusCode || isListingWrite ? detail : 'The requested administrator data is currently unavailable.',
