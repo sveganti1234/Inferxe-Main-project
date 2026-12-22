@@ -31,6 +31,7 @@ import { NotebooksSection, ReviewsSection, RewardsSection, UsageDetail } from '.
 import { SovereignNodesMap } from '../../components/dashboard/SovereignNodesMap'
 import { InteractivePriceHistoryChart, type PriceHistoryRange, type GpuModel } from '../../components/dashboard/InteractivePriceHistoryChart'
 import ProviderOverviewSection from '../../components/dashboard/ProviderOverviewSection'
+import EarningsPayouts from '../../components/dashboard/EarningsPayouts'
 import ProviderOnboardingForm from '../../components/dashboard/ProviderOnboardingForm'
 
 type Listing = {
@@ -106,15 +107,6 @@ type NotificationItem = {
   read: boolean
 }
 
-type PayoutRecord = {
-  id: string
-  period: string
-  gross: number
-  fee: number
-  net: number
-  status: 'Paid' | 'Pending' | 'Processing'
-}
-
 const STORE = {
   listings: 'inferxe_demo_provider_listings_v1',
   deployments: 'inferxe_demo_deployments_v1',
@@ -125,8 +117,6 @@ const STORE = {
   notifications: 'inferxe_demo_notifications_v3',
   transactions: 'inferxe_demo_transactions_v2',
   announcementDismissed: 'inferxe_dismissed_gpu_announcement_v1',
-  payouts: 'inferxe_demo_provider_payouts_v1',
-  pendingPayout: 'inferxe_demo_provider_pending_payout_v1',
 }
 
 const initialListings: Listing[] = [
@@ -163,11 +153,6 @@ const initialOrders: OrderItem[] = [
   { id: 'ORD-8390', modelOrGpu: 'DeepSeek R1 671B · 8x NVIDIA H100', provider: 'CtrlS Datacenters (Hyderabad)', date: '04 Oct 2026', duration: '4 hours', cost: 8800, status: 'Completed', details: 'Frontier MoE reasoning benchmark evaluation', is_archived: false },
   { id: 'ORD-8312', modelOrGpu: 'Mistral 7B · 1x NVIDIA L4', provider: 'Yotta NM1 (Mumbai)', date: '01 Oct 2026', duration: '8 hours', cost: 480, status: 'Cancelled', details: 'Workload canceled by user before warm-up', is_archived: false },
   { id: 'ORD-8201', modelOrGpu: 'CodeQwen 7B · 1x NVIDIA L40S', provider: 'Sify Infinit (Chennai)', date: '25 Sep 2026', duration: '72 hours', cost: 7200, status: 'Archived', details: 'Archived monthly sandbox workload', is_archived: true },
-]
-
-const initialPayouts: PayoutRecord[] = [
-  { id: 'PO-2026-09', period: 'Sep 2026', gross: 110000, fee: 13200, net: 96800, status: 'Paid' },
-  { id: 'PO-2026-10', period: 'Oct 2026', gross: 72000, fee: 8640, net: 63360, status: 'Pending' },
 ]
 
 const initialNotifications: NotificationItem[] = [
@@ -281,7 +266,7 @@ const pageInfo: Record<string, { title: string; description: string; group: 'cus
   'provider/capacity': { title: 'Capacity & Health', description: 'Review sample capacity, availability and maintenance status.', group: 'admin' },
   'provider/workloads': { title: 'Workloads', description: 'Review example workloads allocated to your listed GPUs.', group: 'admin' },
   'provider/analytics': { title: 'Provider Analytics', description: 'Inspect illustrative utilization, uptime and workload performance.', group: 'admin' },
-  'provider/earnings': { title: 'Earnings & Payouts', description: 'Review estimated provider earnings and sample payout history.', group: 'admin' },
+  'provider/earnings': { title: 'Earnings & Payouts', description: 'GPU and LLM earnings, platform fees and provider payouts.', group: 'admin' },
   'provider/profile': { title: 'Provider Profile', description: 'Datacenter facilities, tier specifications, and payout details.', group: 'admin' },
   'users/map': { title: 'Sovereign Nodes Map', description: 'Geographic distribution of users and cluster nodes.', group: 'admin' },
 }
@@ -691,15 +676,6 @@ type ToastNotice = {
   const [isSavingListing, setIsSavingListing] = useState(false)
   const editIdempotencyKeyRef = useRef<string>('')
   const createIdempotencyKeyRef = useRef<string>('')
-  const [showPayoutModal, setShowPayoutModal] = useState(false)
-  const [payoutHistory, setPayoutHistory] = useState<PayoutRecord[]>(() =>
-    readStore(STORE.payouts, initialPayouts)
-  )
-  const [pendingPayout, setPendingPayout] = useState<number>(() =>
-    readStore(STORE.pendingPayout, 72000)
-  )
-  const [payoutAmount, setPayoutAmount] = useState<string>('72000')
-  const numericPayout = Math.floor(Number(payoutAmount)) || 0
   const [workloadTelemetry, setWorkloadTelemetry] = useState<Deployment | null>(null)
 
   const [profileName, setProfileName] = useState(sessionUser?.fullName || 'Sahith')
@@ -724,8 +700,6 @@ type ToastNotice = {
   useEffect(() => { saveStore(STORE.orders, orders) }, [orders])
   useEffect(() => { saveStore(STORE.wishlist, wishlist) }, [wishlist])
   useEffect(() => { saveStore(transactionsStorageKey, transactions) }, [transactionsStorageKey, transactions])
-  useEffect(() => { saveStore(STORE.payouts, payoutHistory) }, [payoutHistory])
-  useEffect(() => { saveStore(STORE.pendingPayout, pendingPayout) }, [pendingPayout])
   useEffect(() => {
     saveStore(STORE.notifications, notifications)
     try {
@@ -1384,67 +1358,6 @@ type ToastNotice = {
     } finally {
       setIsSavingListing(false)
     }
-  }
-
-  const handleConfirmPayout = (e?: FormEvent) => {
-    if (e) e.preventDefault()
-    if (numericPayout <= 0) {
-      flash('Please enter a valid amount greater than ₹0')
-      return
-    }
-    if (numericPayout > pendingPayout) {
-      flash(`Amount exceeds available pending payout of ${money(pendingPayout)}`)
-      return
-    }
-
-    let maxNum = 10
-    for (const r of payoutHistory) {
-      const m = r.id.match(/PO-(\d{4})-(\d+)/)
-      if (m) {
-        const n = parseInt(m[2], 10)
-        if (n > maxNum) maxNum = n
-      }
-    }
-    const nextSeq = String(maxNum + 1).padStart(2, '0')
-    const currentYear = new Date().getFullYear()
-    const nextId = `PO-${currentYear}-${nextSeq}`
-    const currentPeriod = new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
-    const fee = Math.round(numericPayout * 0.12)
-    const net = Math.round(numericPayout * 0.88)
-
-    const newRecord: PayoutRecord = {
-      id: nextId,
-      period: currentPeriod,
-      gross: numericPayout,
-      fee,
-      net,
-      status: 'Pending',
-    }
-
-    const updatedHistory = [...payoutHistory, newRecord]
-    const updatedPending = Math.max(0, pendingPayout - numericPayout)
-
-    setPayoutHistory(updatedHistory)
-    setPendingPayout(updatedPending)
-    saveStore(STORE.payouts, updatedHistory)
-    saveStore(STORE.pendingPayout, updatedPending)
-
-    setShowPayoutModal(false)
-    addNotification({
-      title: `Payout Requested: ${nextId}`,
-      detail: `Withdrawal request for ${money(numericPayout)} (Net ${money(net)}) initiated via RTGS/NEFT.`,
-      type: 'Billing',
-    })
-    flash(`Payout request ${nextId} of ${money(numericPayout)} submitted successfully!`)
-  }
-
-  const handleMarkPayoutPaid = (id: string) => {
-    const updated = payoutHistory.map((row) =>
-      row.id === id && row.status !== 'Paid' ? { ...row, status: 'Paid' as const } : row
-    )
-    setPayoutHistory(updated)
-    saveStore(STORE.payouts, updated)
-    flash(`Settlement ${id} marked as Paid.`)
   }
 
   const handleSendTestNotification = () => {
@@ -2955,97 +2868,7 @@ type ToastNotice = {
           </>
         )}
 
-        {/* ───────────────────────────────────────────────────────────
-            16. PROVIDER EARNINGS & PAYOUTS (route === 'provider/earnings')
-            ─────────────────────────────────────────────────────────── */}
-        {route === 'provider/earnings' && (
-          <>
-            <div className="mw-toolbar">
-              <div>
-                <h2>Earnings & Payouts</h2>
-                <p>Track accrued revenue from marketplace capacity allocations and review payout records.</p>
-              </div>
-              <button
-                className="mw-primary"
-                onClick={() => {
-                  setPayoutAmount(pendingPayout > 0 ? String(pendingPayout) : '0')
-                  setShowPayoutModal(true)
-                }}
-              >
-                <ArrowDownToLine size={16} /> Request Payment
-              </button>
-            </div>
-
-            <div className="mw-stat-grid">
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Estimated Gross</span><span className="mw-icon-box"><CircleDollarSign /></span></div>
-                <strong>₹2,84,400</strong>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Platform Fee (12%)</span><span className="mw-icon-box"><TrendingUp /></span></div>
-                <strong>₹34,128</strong>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Net Payout</span><span className="mw-icon-box"><Wallet /></span></div>
-                <strong>₹2,50,272</strong>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Pending Payout</span><span className="mw-icon-box"><ArrowDownToLine /></span></div>
-                <strong>{money(pendingPayout)}</strong>
-              </div>
-            </div>
-
-            <div className="mw-panel">
-              <div className="mw-panel-head">
-                <h3>Payout History</h3>
-                <span className="mw-muted">Settlement records</span>
-              </div>
-              <div className="mw-table-wrap">
-                <table className="mw-table">
-                  <thead>
-                    <tr>
-                      <th>Settlement ID</th>
-                      <th>Billing Period</th>
-                      <th>Gross Inflow</th>
-                      <th>Platform Fee</th>
-                      <th>Net Disbursed</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {[...payoutHistory]
-                      .sort((a, b) => b.id.localeCompare(a.id))
-                      .map((row) => (
-                        <tr key={row.id}>
-                          <td><strong>{row.id}</strong></td>
-                          <td>{row.period}</td>
-                          <td>{money(row.gross)}</td>
-                          <td>{money(row.fee)}</td>
-                          <td>{money(row.net)}</td>
-                          <td>
-                            {row.status === 'Paid' ? (
-                              <StatusBadge>{row.status}</StatusBadge>
-                            ) : (
-                              <button
-                                type="button"
-                                className="mw-secondary"
-                                style={{ padding: '4px 10px', fontSize: '0.75rem' }}
-                                title="Mark this settlement as Paid"
-                                onClick={() => handleMarkPayoutPaid(row.id)}
-                              >
-                                Mark Paid
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-              <p className="mw-footnote">Figures represent fictional UI simulations for evaluation purposes.</p>
-            </div>
-          </>
-        )}
+        {route === 'provider/earnings' && <EarningsPayouts />}
 
         {/* ───────────────────────────────────────────────────────────
             17. GPU COMPARISON MATRIX (route === 'compare')
@@ -5037,217 +4860,6 @@ type ToastNotice = {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* 9. Provider Payout Modal */}
-      {showPayoutModal && (
-        <div className="mw-modal-backdrop" onClick={() => setShowPayoutModal(false)}>
-          <div className="mw-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="mw-modal-head">
-              <h3>Request Payment</h3>
-              <button onClick={() => setShowPayoutModal(false)} aria-label="Close"><X size={16} /></button>
-            </div>
-            {pendingPayout <= 0 ? (
-              <div className="mw-modal-body" style={{ textAlign: 'center', padding: '28px 22px' }}>
-                <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--ink-2)', lineHeight: 1.6 }}>
-                  You currently have no pending earnings available for disbursement. All accrued revenue has already been requested.
-                </p>
-                <div style={{ marginTop: 16 }}>
-                  <button
-                    type="button"
-                    className="mw-secondary"
-                    onClick={() => {
-                      setPendingPayout(72000)
-                      setPayoutAmount('72000')
-                      saveStore(STORE.pendingPayout, 72000)
-                      flash('Demo pending balance reset to ₹72,000.')
-                    }}
-                  >
-                    Reset Demo Balance (₹72,000)
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <form onSubmit={handleConfirmPayout}>
-                <div className="mw-modal-body">
-                  {/* Available Balance Box */}
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '12px 16px',
-                      background: 'var(--cx-accent-soft)',
-                      border: '1px solid color-mix(in srgb, var(--cx-accent) 25%, transparent)',
-                      borderRadius: 10,
-                    }}
-                  >
-                    <div>
-                      <span style={{ fontSize: '0.72rem', color: 'var(--ink-3)', display: 'block', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                        Available to Withdraw
-                      </span>
-                      <strong style={{ fontSize: '1.25rem', color: 'var(--brand-hi, var(--cx-info))' }}>
-                        {money(pendingPayout)}
-                      </strong>
-                    </div>
-                    <span style={{ fontSize: '0.74rem', color: 'var(--ink-4)', maxWidth: 170, textAlign: 'right' }}>
-                      Max balance eligible for payout disbursement
-                    </span>
-                  </div>
-
-                  {/* Amount Input */}
-                  <div>
-                    <label
-                      htmlFor="payout-amount-input"
-                      style={{ fontSize: '0.78rem', color: 'var(--ink-2)', display: 'block', marginBottom: 6, fontWeight: 500 }}
-                    >
-                      Withdrawal Amount (₹)
-                    </label>
-                    <div style={{ position: 'relative' }}>
-                      <span
-                        style={{
-                          position: 'absolute',
-                          left: 14,
-                          top: '50%',
-                          transform: 'translateY(-50%)',
-                          color: 'var(--ink-3)',
-                          fontWeight: 600,
-                          fontSize: '1rem',
-                          pointerEvents: 'none',
-                        }}
-                      >
-                        ₹
-                      </span>
-                      <input
-                        id="payout-amount-input"
-                        type="number"
-                        min="1"
-                        max={pendingPayout}
-                        step="1"
-                        value={payoutAmount}
-                        onChange={(e) => {
-                          const sanitized = e.target.value.replace(/[^0-9]/g, '')
-                          setPayoutAmount(sanitized)
-                        }}
-                        placeholder="Enter amount to withdraw"
-                        style={{
-                          width: '100%',
-                          padding: '10px 14px 10px 34px',
-                          fontSize: '1.05rem',
-                          fontWeight: 600,
-                          fontFamily: 'var(--font-mono, monospace)',
-                          background: 'var(--bg-2)',
-                          border: '1px solid var(--line-2)',
-                          borderRadius: 8,
-                          color: 'var(--ink, #fff)',
-                          outline: 'none',
-                        }}
-                        autoFocus
-                        required
-                      />
-                    </div>
-                    {numericPayout > pendingPayout && (
-                      <span style={{ color: 'var(--cx-danger)', fontSize: '0.76rem', display: 'block', marginTop: 4 }}>
-                        Amount cannot exceed available pending earnings of {money(pendingPayout)}.
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Quick Select Presets */}
-                  <div>
-                    <span style={{ fontSize: '0.74rem', color: 'var(--ink-4)', display: 'block', marginBottom: 8, fontWeight: 500 }}>
-                      Quick Select Presets:
-                    </span>
-                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                      {[10000, 25000, 50000].filter((amt) => amt < pendingPayout).map((amt) => (
-                        <button
-                          key={amt}
-                          type="button"
-                          className={`mw-filter-pill ${numericPayout === amt ? 'is-active' : ''}`}
-                          onClick={() => setPayoutAmount(String(amt))}
-                          style={{ cursor: 'pointer' }}
-                        >
-                          {money(amt)}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        className={`mw-filter-pill ${numericPayout === pendingPayout ? 'is-active' : ''}`}
-                        onClick={() => setPayoutAmount(String(pendingPayout))}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        Max ({money(pendingPayout)})
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Live Breakdown Box */}
-                  {numericPayout > 0 && numericPayout <= pendingPayout && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
-                        padding: '12px 14px',
-                        background: 'var(--cx-surface)',
-                        borderRadius: 8,
-                        border: '1px solid var(--line)',
-                        fontSize: '0.82rem',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ink-2)' }}>
-                        <span>Gross Inflow Requested</span>
-                        <strong>{money(numericPayout)}</strong>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ink-3)' }}>
-                        <span>Platform Fee (12%)</span>
-                        <span style={{ color: 'var(--cx-warn)' }}>- {money(Math.round(numericPayout * 0.12))}</span>
-                      </div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          color: 'var(--ink)',
-                          borderTop: '1px solid rgba(255,255,255,0.08)',
-                          paddingTop: 6,
-                          fontWeight: 600,
-                        }}
-                      >
-                        <span>Net Disbursed to Bank</span>
-                        <span style={{ color: 'var(--brand-hi, var(--cx-info))' }}>
-                          {money(Math.round(numericPayout * 0.88))}
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ink-4)', fontSize: '0.74rem' }}>
-                        <span>Remaining Pending Balance</span>
-                        <span>{money(pendingPayout - numericPayout)}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="mw-info-box" style={{ marginTop: 0 }}>
-                    <ShieldCheck size={16} />
-                    <span>Simulated payout request. In production, disbursements are processed via NEFT/RTGS settlement to your registered bank account.</span>
-                  </div>
-                </div>
-
-                <div className="mw-modal-foot">
-                  <button type="button" className="mw-secondary" onClick={() => setShowPayoutModal(false)}>
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="mw-primary"
-                    disabled={numericPayout <= 0 || numericPayout > pendingPayout}
-                    style={numericPayout <= 0 || numericPayout > pendingPayout ? { opacity: 0.5, cursor: 'not-allowed' } : {}}
-                  >
-                    Confirm Payout
-                  </button>
-                </div>
-              </form>
-            )}
           </div>
         </div>
       )}

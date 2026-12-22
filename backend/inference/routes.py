@@ -664,6 +664,22 @@ def list_chat_models(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_ca
     return chat_gateway.list_models()
 
 
+@router.get(
+    "/admin/llm/models",
+    dependencies=[Depends(require_admin_session)],  # the admin Earnings page lists every integrated model, used or not
+    summary="Every integrated LLM model (admin)",
+    description="Each pinned gateway model and NVIDIA model with its provider, enabled flag, free flag and INR price per 1M tokens.",
+)
+def admin_list_llm_models():
+    # Routed names (tags, same-model groups, "auto") carry `providers`; they are not models of their own.
+    models = [m for m in chat_gateway.list_models()["data"] if "providers" not in m]
+    return {"success": True, "currency": "INR", "models": [{
+        "id": m["id"], "provider": m.get("owned_by"), "enabled": bool(m.get("enabled")),
+        "free": bool(m.get("free")) or str(m["id"]).endswith(":free"),
+        "input_inr_per_1m": m.get("input_inr_per_1m"), "output_inr_per_1m": m.get("output_inr_per_1m"),
+    } for m in models]}
+
+
 @router.get("/inference/stats", summary="Live provider stats", description="Per provider and model over the last 24 hours: requests, success rate, median latency, output tokens per second.")
 def inference_provider_stats(api_key: SupabaseAPIKeyRecord = Depends(verify_inference_caller)):
     return chat_gateway.provider_stats()

@@ -10,6 +10,7 @@ import { getSupabaseAdminClient, isLocalMockSupabaseEnabled } from '../lib/supab
 import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminConsoleApi } from './adminConsoleApi.js'
+import { handleAdminEarningsApi } from './adminEarningsApi.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
 import { handleAdminProvidersApi } from './adminProvidersApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
@@ -2159,9 +2160,17 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 async function handleAdminApi(req, res, path, deps = {}) {
   const isProviderRoute = path === '/api/admin/providers' || path.startsWith('/api/admin/providers/')
   const isConsoleRoute = path.startsWith('/api/admin/data/console/')
+  const isEarningsRoute = path === '/api/admin/data/earnings' || path.startsWith('/api/admin/data/earnings/')
   let admin
   try {
-    if (isProviderRoute) {
+    if (isEarningsRoute) {
+      // Anyone who may see invoices may see earnings; only a superadmin creates or pays a settlement.
+      const isRead = (req.method || 'GET').toUpperCase() === 'GET'
+      admin = deps.admin || (await verifyAdminRequest(req, isRead ? 'billing:invoices:view' : undefined, {
+        allowedRoles: isRead ? ['admin', 'superadmin'] : ['superadmin'],
+        supabaseClient: deps.supabase,
+      }))
+    } else if (isProviderRoute) {
       const isRead = (req.method || 'GET').toUpperCase() === 'GET'
       admin = deps.admin || (await verifyAdminRequest(
         req,
@@ -2194,6 +2203,7 @@ async function handleAdminApi(req, res, path, deps = {}) {
       if ((req.method || 'GET').toUpperCase() !== 'GET') invalidateGpuCatalog(supabase)
       return result
     }
+    if (isEarningsRoute) return await handleAdminEarningsApi(req, res, path, { supabase, admin })
     if (isConsoleRoute) {
       const queryString = (req.url || '').includes('?') ? (req.url || '').split('?')[1] : ''
       return await handleAdminConsoleApi(req, res, path, { supabase, queryString })
