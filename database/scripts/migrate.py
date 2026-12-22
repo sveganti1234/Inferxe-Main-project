@@ -218,6 +218,11 @@ PENDING = {
         "and (select count(*) from pg_trigger where not tgisinternal and tgname in ('gpu_capacity_overrides_guard', "
         "'gpu_capacity_overrides_audit', 'gpu_capacity_override_history_append_only')) = 3",
         [], "Anjana (GPU capacity allocation)"),
+    "049_llm_model_health_check_history.sql": (
+        "select to_regclass('public.llm_model_health_check_history') is not null "
+        "and to_regclass('public.idx_llm_model_health_provider_model_time') is not null "
+        "and to_regclass('public.idx_llm_model_health_status') is not null",
+        [], "Anjana (model-level LLM health history; backend by Sathvik)"),
 }
 # Every dependency must itself be registered, or `apply` could never see it applied.
 _UNREGISTERED = sorted({d for _m, deps, _w in PENDING.values() for d in deps} - set(PENDING))
@@ -285,6 +290,8 @@ NEEDED_BY = {
     "046_enforce_monthly_spend_limit.sql": "user_access_policies.monthly_spend_limit enforced on every wallet hold "
                                            "(IXW07 -> 402); refunds restore the limit",
     "048_gpu_capacity_overrides.sql": "admin GPU capacity overrides (available/paused/maintenance per live offer, spot included) with an append-only history; nothing reads them until the offer-selection change ships",
+    "049_llm_model_health_check_history.sql": "per-model LLM health-check history (nothing writes it until Sathvik's "
+                                              "backend persistence ships)",
 }
 
 
