@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ComponentType } from 'react'
 import { motion, useMotionValueEvent, useScroll, useTransform, type Variants } from 'framer-motion'
 import { Link } from 'react-router-dom'
 import {
@@ -20,7 +20,7 @@ import {
 } from 'lucide-react'
 import { CtaBand } from '../components/CtaBand'
 import { DotGlobe, type GlobeMarker } from '../components/platform/DotGlobe'
-import { HeroTiles } from '../components/platform/HeroTiles'
+import { HeroTiles, useTick } from '../components/platform/HeroTiles'
 import { EASE, PfAmbient, PfHero } from '../components/platform/PfHero'
 import { PlacementLab } from '../components/platform/PlacementLab'
 import { ProductRail } from '../components/platform/ProductRail'
@@ -32,6 +32,7 @@ import { Reveal, Stagger, StaggerItem } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
 import { GPUS, MODELS } from '../data/gpus'
 import { usePageMeta } from '../lib/hooks'
+import { GpuOrLlm, KeyTile } from '../components/platform/LlmParts'
 import '../styles/platform.css'
 
 /* ── Before / after ─────────────────────────────────────────── */
@@ -117,38 +118,120 @@ function Pipeline() {
   )
 }
 
-/* ── Everything around the GPU ──────────────────────────────── */
-const ESSENTIALS: { icon: LucideIcon; title: string; body: string }[] = [
-  {
-    icon: KeyRound,
-    title: 'API keys',
-    body: 'Create and revoke keys. The full key is shown only once.',
-  },
-  {
-    icon: Terminal,
-    title: 'SSH keys',
-    body: 'Register public keys. In the current demo they are stored in your browser session.',
-  },
-  {
-    icon: HardDrive,
-    title: 'Workspace storage',
-    body: 'Persistent volumes for datasets and checkpoints, being built now.',
-  },
-  {
-    icon: BarChart3,
-    title: 'Usage & analytics',
-    body: 'Request, token and latency views. Sample metrics in the current demo.',
-  },
-  {
-    icon: Bell,
-    title: 'Notifications',
-    body: 'Account and system events in the console.',
-  },
-  {
-    icon: HeartPulse,
-    title: 'GPU health checks',
-    body: 'Operators check GPU temperature, memory and errors from real telemetry, never estimates.',
-  },
+/* ── Everything around the GPU: each card has a small live screen. Values are illustrative. ── */
+const SSH_LINE = 'ssh-ed25519 AAAAC3NzaC1lZDI1 you@laptop'
+function SshScreen() {
+  const t = useTick(70) % (SSH_LINE.length + 30)
+  return (
+    <div className="pf-tile__api">
+      <p className="pf-tile__mono">
+        <b>add key</b> · public key only
+      </p>
+      <p className="pf-tile__reply" style={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
+        {SSH_LINE.slice(0, t)}
+        {t < SSH_LINE.length && <i className="pf-caret" />}
+      </p>
+      <p className={`pf-c-str pf-tile__out${t >= SSH_LINE.length ? ' is-on' : ''}`}>registered ✓</p>
+    </div>
+  )
+}
+
+function StorageScreen() {
+  const fill = 20 + ((useTick(500) * 3) % 60)
+  return (
+    <div className="pf-tile__fit">
+      <p className="pf-tile__mono">
+        workspace · <b>your files</b>
+      </p>
+      <div className="pf-tile__gauge">
+        <motion.i animate={{ width: `${fill}%` }} transition={{ duration: 0.5 }} />
+      </div>
+      <p className="pf-tile__big">
+        {fill} <small>GB of datasets and checkpoints</small>
+      </p>
+    </div>
+  )
+}
+
+const BARS = [38, 62, 45, 80, 55, 70, 92, 60]
+function UsageScreen() {
+  const t = useTick(900)
+  return (
+    <div className="pf-tile__fit">
+      <p className="pf-tile__mono">
+        requests per hour · <b>your traffic</b>
+      </p>
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, height: 90 }}>
+        {BARS.map((_, i) => (
+          <motion.i
+            key={i}
+            style={{ flex: 1, borderRadius: 4, background: 'linear-gradient(180deg, var(--brand-hi), var(--brand))', opacity: 0.85 }}
+            animate={{ height: `${BARS[(i + t) % BARS.length]}%` }}
+            transition={{ duration: 0.6, ease: EASE }}
+          />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+const EVENTS = ['Wallet topped up', 'API key created', 'Low balance warning', 'Deployment update']
+function NotifyScreen() {
+  const t = useTick(1500)
+  return (
+    <div className="pf-tile__rank">
+      <p className="pf-tile__mono">
+        notifications · <b>{(t % 9) + 1} new</b>
+      </p>
+      <ul>
+        {[0, 1, 2].map((k) => {
+          const e = EVENTS[(t + k) % EVENTS.length]
+          return (
+            <motion.li layout key={`${t}-${e}`} initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className={k === 0 ? 'is-top' : ''}>
+              <span>{e}</span>
+              <Bell size={12} aria-hidden />
+            </motion.li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+function HealthScreen() {
+  const t = useTick(1200)
+  const temp = 58 + ((t * 7) % 14)
+  const mem = 40 + ((t * 11) % 35)
+  return (
+    <div className="pf-tile__rank">
+      <p className="pf-tile__mono">
+        gpu-0 · <b>healthy</b>
+      </p>
+      <ul>
+        <li className="is-top">
+          <span>temperature</span>
+          <span>{temp} °C</span>
+        </li>
+        <li>
+          <span>memory used</span>
+          <span>{mem}%</span>
+        </li>
+        <li>
+          <span>ECC errors</span>
+          <span>0</span>
+        </li>
+      </ul>
+    </div>
+  )
+}
+
+const ESSENTIALS: { icon: LucideIcon; title: string; body: string; Screen: ComponentType }[] = [
+  { icon: KeyRound, title: 'API keys', body: 'Create and revoke keys. The full key is shown only once.', Screen: KeyTile },
+  { icon: Terminal, title: 'SSH keys', body: 'Register your public SSH keys once. They are saved to your account for your GPUs.', Screen: SshScreen },
+  { icon: HardDrive, title: 'Workspace storage', body: 'Upload, organise, download and delete files for datasets and checkpoints.', Screen: StorageScreen },
+  { icon: BarChart3, title: 'Usage & analytics', body: 'Request, token, latency and cost views built from your recorded requests.', Screen: UsageScreen },
+  { icon: Bell, title: 'Notifications', body: 'Account and system events in the console.', Screen: NotifyScreen },
+  { icon: HeartPulse, title: 'GPU health checks', body: 'Operators check GPU temperature, memory and errors from real telemetry, never estimates.', Screen: HealthScreen },
 ]
 
 /* ── Where capacity runs ────────────────────────────────────── */
@@ -224,7 +307,7 @@ const STAGE_ITEM: Variants = {
 export default function Platform() {
   usePageMeta(
     'Platform',
-    'Inferxe is an LLM inference marketplace: check which GPUs can run your model, rank the options on cost and speed, estimate the cost, and call a hosted model through one API. GPU deployments across providers are coming next.',
+    'Inferxe is an LLM inference marketplace: check which GPUs can run your model, rank the options on cost and speed, or call hosted LLMs through one API and pay per token from the same wallet.',
   )
   return (
     <div className="pf-page">
@@ -232,7 +315,7 @@ export default function Platform() {
       <PfHero
         pill="LLM inference marketplace"
         lines={['The right GPU', 'for your model.', 'No guesswork.']}
-        lead="Tell Inferxe the model you want to run and what matters most: budget, speed or location. It checks which GPUs can hold it, ranks the options by cost or speed, and lets you call a hosted model through one API. GPU deployments across providers come next."
+        lead="Two ways to run AI on one account and one wallet. Rent a GPU: tell Inferxe your model and what matters most, and it checks which GPUs can hold it and ranks them by cost or speed. Or skip the GPU: call hosted LLMs through one API in the LLM Portal and pay per token."
         actions={
           <>
             <LinkButton to="/signup" size="lg" arrow>
@@ -320,6 +403,23 @@ export default function Platform() {
             lead="What is in the console today, with its real status. Some tools are live, some are previews with sample data, and each one is labelled."
           />
           <ProductRail />
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="container">
+          <SectionHead
+            eyebrow="GPU or LLM"
+            title={
+              <>
+                Rent a GPU, or <span className="grad-text">just call a model.</span>
+              </>
+            }
+            lead="Not every project needs its own GPU. Pick the way that fits; both use the same account and wallet."
+          />
+          <Reveal>
+            <GpuOrLlm />
+          </Reveal>
         </div>
       </section>
 
@@ -519,20 +619,18 @@ export default function Platform() {
             title="The parts you would otherwise build yourself."
             lead="Running a model takes more than a GPU. Here is what surrounds it, and how far along each piece is."
           />
-          <Stagger className="pf-ess" stagger={0.06}>
+          <Stagger className="pf-tiles pf-tiles--3" stagger={0.08}>
             {ESSENTIALS.map((e) => (
-              <StaggerItem key={e.title}>
+              <StaggerItem key={e.title} className="pf-tile">
                 <Tilt>
-                  <div className="pf-ess__item">
-                    <span className="pf-ess__icon">
-                      <e.icon size={18} aria-hidden />
-                    </span>
-                    <div>
-                      <b>{e.title}</b>
-                      <p>{e.body}</p>
-                    </div>
+                  <div className="pf-tile__screen">
+                    <e.Screen />
                   </div>
                 </Tilt>
+                <span className="pf-tile__label">
+                  <e.icon size={14} aria-hidden /> {e.title}
+                </span>
+                <p className="pf-tile__body">{e.body}</p>
               </StaggerItem>
             ))}
           </Stagger>

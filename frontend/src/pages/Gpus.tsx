@@ -10,6 +10,7 @@ import { Reveal, Stagger, StaggerItem } from '../components/ui/Reveal'
 import { SectionHead } from '../components/ui/SectionHead'
 import { CurrencySelector } from '../components/widgets/CurrencySelector'
 import { GpuStudio } from '../components/widgets/GpuStudio'
+import { GpuOrLlm } from '../components/platform/LlmParts'
 import { BENCH_METRICS } from '../data/content'
 import { GPUS } from '../data/gpus'
 import { usePageMeta } from '../lib/hooks'
@@ -199,6 +200,23 @@ export default function Gpus() {
                 ))}
               </div>
             </div>
+          </Reveal>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="container">
+          <SectionHead
+            eyebrow="No GPU needed?"
+            title={
+              <>
+                Many models are <span className="grad-text">one API call away.</span>
+              </>
+            }
+            lead="If you only want answers from a model, the LLM Portal runs it for you and charges per token from the same wallet."
+          />
+          <Reveal>
+            <GpuOrLlm />
           </Reveal>
         </div>
       </section>

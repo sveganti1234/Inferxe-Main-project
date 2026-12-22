@@ -100,7 +100,8 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             "044_gpu_order_projection.sql", "045_coupon_reserve.sql",
             # 046: monthly_spend_limit enforced on wallet holds.
             "046_enforce_monthly_spend_limit.sql",
-            "048_gpu_capacity_overrides.sql"]  # 047 is reserved (settlement) and not in this chain
+            "048_gpu_capacity_overrides.sql",  # 047 is reserved (settlement) and not in this chain
+            "049_llm_model_health_check_history.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -305,11 +306,11 @@ def recovery(srv, r):
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("60 public tables (32 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+    r.ok("61 public tables (32 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
          " llm_model_endpoints, deployment_events, wallet_subpaisa_balances, wallet_subpaisa_entries"
          " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables + 3 serverless tables"
-         " + 2 coupon tables from 038_gpu + 2 capacity-override tables from 048)",
-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 60)
+         " + 2 coupon tables from 038_gpu + 2 capacity-override tables from 048 + llm_model_health_check_history from 049)",
+         one(cur, "select count(*) from pg_tables where schemaname='public'"), 61)
     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "
@@ -613,9 +614,9 @@ def migrate_tool(srv, r):
 
     rc, out = run("status")
     # 035 reads applied on a server without pg_cron (this local cluster): there is nothing to schedule here.
-    r.ok("status: all 42 pending migrations (both chains, 005, 019-027, 029-034, 036-037, 038_gpu, 039-046, 048) reported NOT applied; 035 reads "
+    r.ok("status: all 43 pending migrations (both chains, 005, 019-027, 029-034, 036-037, 038_gpu, 039-046, 048, 049) reported NOT applied; 035 reads "
          "applied without pg_cron and 038 is present from the baseline", (rc, out.count("NOT applied"), "applied      035" in out,
-         "applied      038" in out), (0, 42, True, True))
+         "applied      038" in out), (0, 43, True, True))
     rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
     r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
          (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
@@ -648,7 +649,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "023_inference_billing_detail_and_wallet_integrity.sql", "--confirm", "023_inference_billing_detail_and_wallet_integrity.sql")
     r.ok("apply 023 refused while 022 is missing", (rc != 0, "needs 022_fk_indexes_and_numeric_nan_guards.sql" in out), (True, True))
     rc, out = run("status")
-    r.ok("status after: 10 applied including baseline 038, 35 pending", (out.count("NOT applied"), out.count("  applied ")), (35, 10))
+    r.ok("status after: 10 applied including baseline 038, 36 pending", (out.count("NOT applied"), out.count("  applied ")), (36, 10))
     r.ok("status shows 019's low-traffic warning", "apply at low traffic" in out, True)
     r.ok("status never writes: no new objects from a status run",
          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
@@ -680,7 +681,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "022_fk_indexes_and_numeric_nan_guards.sql", "--confirm", "022_fk_indexes_and_numeric_nan_guards.sql")
     r.ok("apply 022 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 022: 12 applied, 33 pending", (out.count("NOT applied"), out.count("  applied ")), (33, 12))
+    r.ok("status after 022: 12 applied, 34 pending", (out.count("NOT applied"), out.count("  applied ")), (34, 12))
     name = "023_inference_billing_detail_and_wallet_integrity.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 023: applied and verified", (rc, "applied and verified" in out), (0, True))
@@ -716,8 +717,8 @@ def migrate_tool(srv, r):
          ("ok", "23514", "23514", "23514", "23514"))
     cur.execute("rollback")
     rc, out = run("status")
-    r.ok("status after 023: 13 applied, 32 pending; 022 still reads applied (023 names do not match its marker)",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (32, 13, True))
+    r.ok("status after 023: 13 applied, 33 pending; 022 still reads applied (023 names do not match its marker)",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (33, 13, True))
     name = "025_wallet_reservations.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 025 refused while 024 is missing", (rc != 0, "needs 024_wallet_balance_floor_and_append_only_ledger.sql" in out), (True, True))
@@ -739,16 +740,16 @@ def migrate_tool(srv, r):
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 036 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 036: 24 applied, 21 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (21, 24, True, True))
+    r.ok("status after 036: 24 applied, 22 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (22, 24, True, True))
     name = "037_llm_reservation_source_and_subpaisa_carry.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037: applied and verified", (rc, "applied and verified" in out), (0, True))
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 037: 25 applied, 20 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (20, 25, True, True))
+    r.ok("status after 037: 25 applied, 21 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (21, 25, True, True))
     env.pop("MIGRATION_DATABASE_URL")
     rc, out = run("status")
     r.ok("without MIGRATION_DATABASE_URL the tool stops (it never reads .env)", (rc != 0, "MIGRATION_DATABASE_URL" in out), (True, True))
@@ -2059,6 +2060,152 @@ def capacity_048(srv, r):
     conn.close()
 
 
+def model_health_049(srv, r):
+    """049: per-model LLM health-check history, next to the provider-level 021_llm_health_check_history."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import migrate  # noqa: E402  (markers only)
+
+    name = "049_llm_model_health_check_history.sql"
+    t = "public.llm_model_health_check_history"
+    db = DB_PREFIX + "mh049"
+    conn = srv.fresh_db(db)
+    cur = conn.cursor()
+    print("### 1m. Migration 049: per-model LLM health-check history")
+    for m in APPLIED + ["021_llm_health_check_history.sql"]:  # 049 needs 000 only; 021 is the table it must not touch
+        if m == "SEED":
+            cur.execute(SEED_ADMIN)
+            continue
+        rc, err = srv.psql_file(db, MIGRATIONS / m)
+        assert rc == 0, (m, err)
+    cur.execute("INSERT INTO public.llm_health_check_history (provider_id, display_name, status) VALUES ('groq', 'Groq', 'healthy')")
+    provider_table = ("select (select md5(string_agg(x::text, ',' order by x.id)) from public.llm_health_check_history x), "
+                      "(select string_agg(column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, '-'), ',' "
+                      "order by ordinal_position) from information_schema.columns where table_schema = 'public' "
+                      "and table_name = 'llm_health_check_history'), "
+                      "(select string_agg(indexdef, ',' order by indexname) from pg_indexes where tablename = 'llm_health_check_history'), "
+                      "(select string_agg(conname || pg_get_constraintdef(oid), ',' order by conname) from pg_constraint "
+                      "where conrelid = 'public.llm_health_check_history'::regclass), "
+                      "(select relacl::text from pg_class where oid = 'public.llm_health_check_history'::regclass), "
+                      "(select count(*) from pg_policy where polrelid = 'public.llm_health_check_history'::regclass)")
+    cur.execute(provider_table)
+    before = cur.fetchone()
+    marker = migrate.PENDING[name][0]
+    r.ok("049 marker reads not applied before 049", one(cur, marker), False)
+    for attempt in (1, 2):
+        rc, err = srv.psql_file(db, MIGRATIONS / name)
+        r.ok(f"049 applies (run {attempt})", (rc, "ERROR" in err), (0, False))
+    r.ok("049 marker reads applied", one(cur, marker), True)
+    r.ok("049: exactly the 12 specified columns, types, lengths, nullability and defaults",
+         one(cur, "select string_agg(column_name || ' ' || data_type || coalesce('(' || character_maximum_length || ')', '') || ' ' "
+                  "|| is_nullable || ' ' || coalesce(column_default, '-'), ', ' order by ordinal_position) "
+                  "from information_schema.columns where table_schema = 'public' and table_name = 'llm_model_health_check_history'"),
+         "id uuid NO gen_random_uuid(), provider_id character varying(64) NO -, model_id character varying(160) NO -, "
+         "display_name character varying(160) NO -, status character varying(32) NO -, score double precision YES -, "
+         "latency_ms double precision YES -, configured boolean NO -, enabled boolean NO -, "
+         "check_results jsonb NO '[]'::jsonb, errors jsonb NO '[]'::jsonb, checked_at timestamp with time zone NO now()")
+    r.ok("049: constraints are the uuid primary key and the three named checks, all validated (no unique, no foreign key)",
+         one(cur, f"select string_agg(contype::text || ':' || conname || ':' || convalidated || ':' || pg_get_constraintdef(oid), ' | ' "
+                  f"order by conname) from pg_constraint where conrelid = '{t}'::regclass "
+                  f"and contype <> 'n'"),  # PostgreSQL 18 lists NOT NULL as constraints; checked with the columns above
+         "p:llm_model_health_check_history_pkey:true:PRIMARY KEY (id) | "
+         "c:llm_model_health_check_latency_check:true:CHECK (((latency_ms IS NULL) OR (latency_ms >= (0)::double precision))) | "
+         "c:llm_model_health_check_score_check:true:CHECK (((score IS NULL) OR ((score >= (0)::double precision) AND "
+         "(score <= (100)::double precision)))) | "
+         "c:llm_model_health_check_status_check:true:CHECK (((status)::text = ANY ((ARRAY['healthy'::character varying, "
+         "'degraded'::character varying, 'unhealthy'::character varying, 'unknown'::character varying])::text[])))")
+    r.ok("049: the two specified indexes (checked_at DESC) plus the primary key; no unique index on (provider_id, model_id)",
+         one(cur, "select string_agg(indexdef, ' | ' order by indexname) from pg_indexes "
+                  "where schemaname = 'public' and tablename = 'llm_model_health_check_history'"),
+         "CREATE INDEX idx_llm_model_health_provider_model_time ON public.llm_model_health_check_history USING btree "
+         "(provider_id, model_id, checked_at DESC) | "
+         "CREATE INDEX idx_llm_model_health_status ON public.llm_model_health_check_history USING btree (status) | "
+         "CREATE UNIQUE INDEX llm_model_health_check_history_pkey ON public.llm_model_health_check_history USING btree (id)")
+    r.ok("049: RLS enabled (not forced), no policies",
+         one(cur, f"select relrowsecurity || ':' || relforcerowsecurity || ':' || (select count(*) from pg_policy where polrelid = c.oid) "
+                  f"from pg_class c where oid = '{t}'::regclass"), "true:false:0")
+    privs = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+    r.ok("049 grants: PUBLIC/anon/authenticated nothing; service_role SELECT and INSERT only (despite ALL default privileges)",
+         ({role: [p for p in privs if one(cur, f"select has_table_privilege('{role}', '{t}', '{p}')")]
+           for role in ("anon", "authenticated", "service_role")},
+          one(cur, f"select count(*) from information_schema.role_table_grants where table_schema = 'public' "
+                   f"and table_name = 'llm_model_health_check_history' and grantee = 'PUBLIC'")),
+         ({"anon": [], "authenticated": [], "service_role": ["SELECT", "INSERT"]}, 0))
+
+    ins = f"INSERT INTO {t} (provider_id, model_id, display_name, status, score, latency_ms, configured, enabled) VALUES "
+    ok_row = ins + "('groq', 'llama-3', 'Llama 3', '{s}', {sc}, {lat}, true, true)"
+    r.ok("049: status accepts healthy/degraded/unhealthy/unknown, refuses anything else and NULL (23514/23502)",
+         [as_pgcode(cur, "service_role", ok_row.format(s=s, sc="NULL", lat="NULL"))
+          for s in ("healthy", "degraded", "unhealthy", "unknown", "down", "HEALTHY", "")]
+         + [as_pgcode(cur, "service_role", ins + "('groq', 'm', 'M', NULL, NULL, NULL, true, true)")],
+         ["allowed"] * 4 + ["23514"] * 3 + ["23502"])
+    r.ok("049: score accepts NULL, 0, 55.5, 100; refuses -0.01 and 100.01",
+         [as_pgcode(cur, "service_role", ok_row.format(s="healthy", sc=sc, lat="NULL"))
+          for sc in ("NULL", "0", "55.5", "100", "-0.01", "100.01")],
+         ["allowed"] * 4 + ["23514"] * 2)
+    r.ok("049: latency_ms accepts NULL, 0, 1234.5; refuses -1",
+         [as_pgcode(cur, "service_role", ok_row.format(s="healthy", sc="NULL", lat=lat)) for lat in ("NULL", "0", "1234.5", "-1")],
+         ["allowed"] * 3 + ["23514"])
+    r.ok("049: provider_id, model_id, display_name, configured, enabled are required (23502)",
+         [as_pgcode(cur, "service_role", f"INSERT INTO {t} (provider_id, model_id, display_name, status, configured, enabled) "
+                                         f"VALUES ({v})")
+          for v in ("NULL, 'm', 'M', 'healthy', true, true", "'p', NULL, 'M', 'healthy', true, true",
+                    "'p', 'm', NULL, 'healthy', true, true", "'p', 'm', 'M', 'healthy', NULL, true",
+                    "'p', 'm', 'M', 'healthy', true, NULL")],
+         ["23502"] * 5)
+    r.ok("049: service_role cannot UPDATE, DELETE or TRUNCATE; anon and authenticated cannot SELECT or INSERT (42501)",
+         [as_pgcode(cur, "service_role", s) for s in (f"UPDATE {t} SET status = 'unknown'", f"DELETE FROM {t}", f"TRUNCATE {t}")]
+         + [as_pgcode(cur, role, s) for role in ("anon", "authenticated")
+            for s in (f"SELECT 1 FROM {t}", ok_row.format(s="healthy", sc="NULL", lat="NULL"))],
+         ["42501"] * 7)
+
+    # service_role writes and reads in one rolled-back transaction: defaults, many rows per model, different times
+    cur.execute("BEGIN")
+    cur.execute("SET LOCAL ROLE service_role")
+    cur.execute(ok_row.format(s="healthy", sc="NULL", lat="NULL") + " RETURNING id, check_results::text, errors::text, checked_at = now()")
+    r.ok("049: service_role INSERT with defaults: uuid id, check_results [] , errors [], checked_at now()",
+         cur.fetchone()[1:], ("[]", "[]", True))
+    cur.execute(f"INSERT INTO {t} (provider_id, model_id, display_name, status, score, latency_ms, configured, enabled, "
+                f"check_results, errors, checked_at) VALUES "
+                f"('groq', 'llama-3', 'Llama 3', 'degraded', 61.5, 820, true, true, '[{{\"check\": \"latency\"}}]', '[]', now() - interval '5 minutes'), "
+                f"('groq', 'llama-3', 'Llama 3', 'unhealthy', 0, NULL, true, false, '[]', '[\"timeout\"]', now() - interval '10 minutes'), "
+                f"('openrouter', 'llama-3', 'Llama 3', 'unknown', NULL, NULL, false, true, '[]', '[]', now() - interval '1 minute')")
+    r.ok("049: many rows for one (provider_id, model_id), each its own check time, newest first via the index's order",
+         one(cur, f"select string_agg(status, ',' order by checked_at desc) || ':' || count(distinct checked_at) || ':' "
+                  f"|| count(distinct id) from {t} where provider_id = 'groq' and model_id = 'llama-3'"),
+         "healthy,degraded,unhealthy:3:3")
+    cur.execute("ROLLBACK")
+    r.ok("049: the rolled-back rows left nothing behind", one(cur, f"select count(*) from {t}"), 0)
+
+    cur.execute(provider_table)
+    r.ok("049 leaves llm_health_check_history unchanged (rows, columns, indexes, constraints, grants, policy)",
+         cur.fetchone(), before)
+    rc, err = srv.psql_file(db, MIGRATIONS / name)
+    r.ok("049 re-run is a no-op (already applied)", (rc, "ERROR" in err, one(cur, f"select count(*) from {t}")), (0, False, 0))
+
+    cur.execute(rollback_sql(name, "-- Rollback"))
+    r.ok("049 rollback: table gone, marker reads not applied", (one(cur, f"select to_regclass('{t}') is null"), one(cur, marker)),
+         (True, False))
+    cur.execute(provider_table)
+    r.ok("049 rollback: llm_health_check_history unchanged", cur.fetchone(), before)
+    cur.execute(f"CREATE TABLE {t} (id uuid PRIMARY KEY, provider_id varchar(64) NOT NULL)")
+    try:
+        cur.execute((MIGRATIONS / name).read_text(encoding="utf-8"))
+        err = ""
+    except psycopg2.Error as e:
+        err = str(e)
+        cur.execute("ROLLBACK")
+    rc, _ = srv.psql_file(db, MIGRATIONS / name)
+    r.ok("049 refuses (and changes nothing) when a different table of that name exists",
+         (rc != 0, "different column list" in err, one(cur, f"select count(*) from information_schema.columns "
+                                                          f"where table_name = 'llm_model_health_check_history'"),
+          one(cur, "select count(*) from pg_indexes where indexname like 'idx_llm_model_health%'")),
+         (True, True, 2, 0))
+    cur.execute(f"DROP TABLE {t}")
+    rc, err = srv.psql_file(db, MIGRATIONS / name)
+    r.ok("049 re-applies after its rollback", (rc, "ERROR" in err, one(cur, marker)), (0, False, True))
+    conn.close()
+
+
 def gpu_014_production_shaped(srv, r):
     print("### 2. Migration 014 on a production-shaped gpu_health_history (ORM-created, as in production)")
     from sqlalchemy import create_engine, text
@@ -2294,6 +2441,7 @@ def main():
         spend_limit_042(srv, results)
         catalogue_042_043(srv, results)
         capacity_048(srv, results)
+        model_health_049(srv, results)
         gpu_014_production_shaped(srv, results)
         gpu_014_from_010(srv, results)
         baseline_noop(srv, results, workdir)
@@ -2301,7 +2449,7 @@ def main():
         pending_on_production_schema(srv, results, args.production_schema_dump)
     finally:
         if not args.keep:
-            for name in ("recovery", "016", "017", "tool", "billing", "res037", "limit042", "cat043", "cap048", "014", "014b", "noop", "prodcopy"):
+            for name in ("recovery", "016", "017", "tool", "billing", "res037", "limit042", "cat043", "cap048", "mh049", "014", "014b", "noop", "prodcopy"):
                 try:
                     srv.drop_db(DB_PREFIX + name)
                 except psycopg2.Error:

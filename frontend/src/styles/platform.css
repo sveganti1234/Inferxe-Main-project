@@ -593,3 +593,9 @@
   .pf-lab__controls, .pf-lab__results { padding: 20px; }
   .pf-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* ── Three-column tile grid with live screens (LLM Portal, Platform) ── */
+.pf-tiles.pf-tiles--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px 22px; max-width: none; }
+.pf-tile__body { color: var(--ink-3); font-size: 0.9rem; margin: 0; }
+@media (max-width: 1000px) { .pf-tiles.pf-tiles--3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .pf-tiles.pf-tiles--3 { grid-template-columns: 1fr; } }

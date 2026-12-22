@@ -1,13 +1,21 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, Navigate, useParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, Search } from 'lucide-react'
-import { DOC_GROUPS, DOC_PAGES, DOCS_UPDATED, type DocBlock, type DocPage } from '../data/docs'
+import { DOC_GROUPS, DOC_PAGES, DOCS_UPDATED, type DocBlock, type DocPage, type DocProduct } from '../data/docs'
 import { usePageMeta } from '../lib/hooks'
 import '../styles/docs.css'
 
 const PAGES = new Map(DOC_PAGES.map((p) => [p.slug, p]))
+const PRODUCTS: { id: DocProduct; label: string }[] = [
+  { id: 'gpu', label: 'GPU Docs' },
+  { id: 'llm', label: 'LLM Docs' },
+]
+// App remounts the page on every path change, so the tab a reader chose lives here, not in component state.
+let lastProduct: DocProduct = 'gpu'
+/** The product's own groups plus the shared ones (no product), in sidebar order. */
+const groupsFor = (product: DocProduct) => DOC_GROUPS.filter((g) => !g.product || g.product === product)
 // Reading order = sidebar order, skipping "soon" items (they have no page).
-const ORDER = DOC_GROUPS.flatMap((g) => g.items.filter((i) => !i.soon).map((i) => i.slug))
+const orderFor = (product: DocProduct) => groupsFor(product).flatMap((g) => g.items.filter((i) => !i.soon).map((i) => i.slug))
 
 function words(page: DocPage) {
   let n = page.lead.split(/\s+/).length
@@ -98,16 +106,23 @@ function Block({ block }: { block: DocBlock }) {
   )
 }
 
-function Sidebar({ current }: { current: string }) {
+function Sidebar({ current, product, onPick }: { current: string; product: DocProduct; onPick: (p: DocProduct) => void }) {
   const [query, setQuery] = useState('')
   const [closed, setClosed] = useState<Record<string, boolean>>({})
   const q = query.trim().toLowerCase()
-  const groups = DOC_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !q || i.title.toLowerCase().includes(q)) })).filter(
+  const groups = groupsFor(product).map((g) => ({ ...g, items: g.items.filter((i) => !q || i.title.toLowerCase().includes(q)) })).filter(
     (g) => g.items.length,
   )
 
   return (
     <aside className="docs-side" aria-label="Documentation">
+      <div className="docs-switch" role="group" aria-label="Documentation product">
+        {PRODUCTS.map((p) => (
+          <button key={p.id} type="button" aria-pressed={p.id === product} className={p.id === product ? 'is-active' : ''} onClick={() => onPick(p.id)}>
+            {p.label}
+          </button>
+        ))}
+      </div>
       <label className="docs-search">
         <Search size={15} aria-hidden />
         <input type="search" placeholder="Search docs" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search docs" />
@@ -196,11 +211,29 @@ function Toc({ page }: { page: DocPage }) {
 export default function Docs() {
   const { slug } = useParams()
   const page = slug ? PAGES.get(slug) : undefined
-  const group = useMemo(() => DOC_GROUPS.find((g) => g.items.some((i) => i.slug === slug))?.title, [slug])
+  const navigate = useNavigate()
+  const owner = useMemo(() => DOC_GROUPS.find((g) => g.items.some((i) => i.slug === slug)), [slug])
+  const group = owner?.title
+  // A product page sets the tab; a shared page keeps the tab the reader was on.
+  const [picked, setPicked] = useState<DocProduct>(lastProduct)
+  const product = owner?.product ?? picked
+  useEffect(() => {
+    lastProduct = product
+  }, [product])
+  const pick = (p: DocProduct) => {
+    lastProduct = p
+    setPicked(p)
+    // Leaving a page of the other product: open the first page that belongs to the picked one.
+    if (owner?.product && owner.product !== p) {
+      const first = DOC_GROUPS.find((g) => g.product === p)?.items.find((i) => !i.soon)
+      if (first) navigate(`/docs/${first.slug}`)
+    }
+  }
   usePageMeta(page ? `${page.title} · Docs` : 'Docs', page?.lead ?? 'Inferxe documentation.')
 
   if (!page) return <Navigate to="/docs/quick-start" replace />
 
+  const ORDER = orderFor(product)
   const at = ORDER.indexOf(page.slug)
   const prev = at > 0 ? PAGES.get(ORDER[at - 1]) : undefined
   const next = at < ORDER.length - 1 ? PAGES.get(ORDER[at + 1]) : undefined
@@ -208,7 +241,7 @@ export default function Docs() {
 
   return (
     <div className="container docs">
-      <Sidebar current={page.slug} />
+      <Sidebar current={page.slug} product={product} onPick={pick} />
 
       <article className="docs-article">
         <nav className="docs-crumbs" aria-label="Breadcrumb">

@@ -1,5 +1,6 @@
 import { CtaBand } from '../components/CtaBand'
 import { Lifecycle, StageStory, TraceCard } from '../components/platform/HowParts'
+import { LlmFlowStory } from '../components/platform/LlmParts'
 import { PfAmbient, PfHero } from '../components/platform/PfHero'
 import { LinkButton } from '../components/ui/Button'
 import { Reveal } from '../components/ui/Reveal'
@@ -46,6 +47,26 @@ export default function HowItWorks() {
             lead="Each step has one job and hands a clear result to the next. Scroll through them; each one shows whether it runs today or is still to come."
           />
           <StageStory />
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="container">
+          <SectionHead
+            eyebrow="LLM calls"
+            title={
+              <>
+                From API call to <span className="grad-text">per-token charge.</span>
+              </>
+            }
+            lead="Calling a hosted model through the LLM Portal skips GPU placement. Here is what happens to each request, from your key to your wallet."
+          />
+          <LlmFlowStory />
+          <Reveal>
+            <LinkButton to="/llm-portal" variant="glass">
+              Explore the LLM Portal
+            </LinkButton>
+          </Reveal>
         </div>
       </section>
 
