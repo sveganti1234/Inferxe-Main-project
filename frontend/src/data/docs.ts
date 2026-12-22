@@ -319,7 +319,7 @@ export const DOC_PAGES: DocPage[] = [
               head: ['Status', 'Meaning'],
               rows: [
                 ['401', 'The API key is missing or was rejected: it may be invalid, revoked or expired.'],
-                ['402', 'Not enough wallet credits for a paid model, or your monthly spending limit is reached. Nothing is charged.'],
+                ['402', 'Not enough available wallet credits for a paid model. Nothing is charged; add credits and try again.'],
                 ['403', 'The key is not allowed to run inference.'],
                 ['404', 'Unknown model. List models with GET /api/v1/models.'],
                 ['409', 'The Idempotency-Key was already used.'],
@@ -399,10 +399,10 @@ export const DOC_PAGES: DocPage[] = [
               'Before a paid model is called, Inferxe holds the most the request could cost on your wallet.',
               'When the reply finishes, the actual cost is charged once and the rest of the hold is released.',
               'If your balance cannot cover a paid request, it is refused with 402 and nothing is charged.',
-              'If you set a monthly spending limit and reach it, paid requests are refused with 402.',
             ],
           },
-          { p: 'Rates are on the Pricing page. Every API response includes what the request cost.' },
+          { p: 'Rates are on the Pricing page. Every API response includes what the request cost. Usage & billing in LLM Docs covers holds, top-ups, history and low-balance notifications in detail.' },
+          { note: 'Monthly spending limits are not enforced yet: a limit you save on the Billing page is stored, but requests are not stopped when you pass it.' },
         ],
       },
       {
@@ -605,38 +605,161 @@ export const DOC_PAGES: DocPage[] = [
   {
     slug: 'llm-usage-billing',
     title: 'Usage & billing',
-    lead: 'Your credits, LLM spend and wallet activity, on the Billing page of the LLM portal.',
+    lead: 'How model calls use tokens, how they are charged to your wallet, and where to follow your usage and spend.',
     sections: [
       {
-        id: 'credits',
-        title: 'Credits',
+        id: 'tokens',
+        title: 'Token usage',
         blocks: [
-          { p: 'Paid model calls deduct from your credit balance in INR. Free-tier models cost ₹0. How each request is charged is explained in Billing & wallet.' },
-          { shot: '/docs/llm-billing.webp', url: '/llm/billing', alt: 'The Billing & credits page' },
-          { p: 'Click Add credits to top up. Where online payments are enabled you pay with Paytm, and the credits are added once Paytm confirms the payment. Where demo top-ups are enabled, credits are added without a payment.' },
+          { p: 'Every model call is measured in tokens, the pieces of text a model reads and writes. Each request has two counts:' },
+          {
+            table: {
+              head: ['Count', 'What it measures'],
+              rows: [
+                ['Input tokens', 'Everything you send: system, user and earlier assistant messages in the conversation.'],
+                ['Output tokens', 'The reply the model generates, up to your max_tokens (default 1,024).'],
+              ],
+            },
+          },
+          { p: 'Both counts appear in each API response (usage.prompt_tokens and usage.completion_tokens), under each Playground reply, and in your usage history.' },
+          { note: 'Because input tokens include the whole conversation, every new message in a long chat costs more input tokens than the one before. Start a new chat when the earlier context is no longer needed.' },
         ],
       },
       {
-        id: 'spend',
-        title: 'Spend and usage',
+        id: 'charges',
+        title: 'Input and output billing',
         blocks: [
+          { p: 'Each model has two rates, in INR per 1 million tokens: one for input and one for output. A request costs:' },
+          { code: 'cost = input tokens × input rate ÷ 1,000,000\n     + output tokens × output rate ÷ 1,000,000', lang: 'text', title: 'Cost of one request' },
+          { p: 'For example, this is the share of each rate that a request uses:' },
+          {
+            table: {
+              head: ['Input tokens', 'Output tokens', 'Cost'],
+              rows: [
+                ['1,000', '500', '0.001 × input rate + 0.0005 × output rate'],
+                ['10,000', '1,000', '0.01 × input rate + 0.001 × output rate'],
+                ['100,000', '4,000', '0.1 × input rate + 0.004 × output rate'],
+              ],
+            },
+          },
+          { p: 'Free models have both rates at ₹0, so their requests cost nothing. Current rates for every model are on the Pricing page.' },
+        ],
+      },
+      {
+        id: 'deductions',
+        title: 'Wallet deductions',
+        blocks: [
+          { p: 'Paid model calls are paid from your wallet credits, in INR, in two steps:' },
           {
             list: [
-              'Recorded LLM spend and LLM spend by model.',
-              'Per-token model pricing — input and output prices per 1M tokens.',
-              'Wallet transactions, filterable by credits and charges.',
-              'Payment gateway orders.',
+              'Hold — before the model is called, Inferxe sets aside the most the request could cost: your prompt plus max_tokens of output, at the price of the most expensive provider that might answer.',
+              'Charge — when the reply finishes, the actual cost is charged once and the rest of the hold is released.',
             ],
           },
-          { p: 'Orders & History lists every inference request with its cost, and can be filtered by date, status, model and provider.' },
+          { p: 'Only the final charge appears in your wallet transactions, as a Usage charge with the model in its description. Requests to free models are never held.' },
+          {
+            table: {
+              head: ['What happens', 'What you pay'],
+              rows: [
+                ['The reply completes', 'The cost of the input and output tokens used.'],
+                ['Every provider fails or times out before replying', 'Nothing. The hold is released.'],
+                ['You stop a streamed reply, or it breaks part-way', 'You may be charged for the tokens already generated.'],
+                ['The request is refused (for example, not enough credits)', 'Nothing.'],
+              ],
+            },
+          },
+          { note: 'A lower max_tokens means a smaller hold, so less of your balance is set aside while a request runs.' },
+          { shot: '/docs/llm-billing.webp', url: '/llm/billing', alt: 'Recorded LLM spend and LLM spend by model on the Billing page' },
         ],
       },
       {
-        id: 'limit',
-        title: 'Spending limit and alerts',
+        id: 'insufficient',
+        title: 'Insufficient balance',
         blocks: [
-          { p: 'Set an optional monthly spending limit in INR and turn on low-balance and spending alerts. Once the limit is reached, paid requests are refused with a 402 error.' },
-          { note: 'Invoices are not available yet.' },
+          { p: 'If your available balance cannot cover the hold for a paid request, the request is refused before any model is called and nothing is charged.' },
+          {
+            table: {
+              head: ['Where', 'What you see'],
+              rows: [
+                ['API', 'HTTP 402, with a message that your available wallet balance is insufficient.'],
+                ['Playground', '“Insufficient wallet credits. Add credits in Billing to continue.”'],
+              ],
+            },
+          },
+          { p: 'Available balance is your balance minus anything currently held, so holds for running requests or GPU workloads also count. Add credits and send the request again. Free models keep working at ₹0.' },
+        ],
+      },
+      {
+        id: 'top-ups',
+        title: 'Top-ups',
+        blocks: [
+          { p: 'Click Add credits on the Billing page (or in the portal sidebar). Pick a quick amount — ₹250, ₹500, ₹1,000 or ₹5,000 — or type your own.' },
+          {
+            table: {
+              head: ['Method', 'How it works'],
+              rows: [
+                ['Pay with Paytm', 'Shown when online payments are enabled. You pay in INR through Paytm; credits are added only after Paytm confirms the payment succeeded, and a payment is never credited twice.'],
+                ['Add credits (demo top-up)', 'Works only where Inferxe has enabled self-service top-ups; otherwise it is refused. Credits are added without a payment.'],
+              ],
+            },
+          },
+          {
+            list: [
+              'Your wallet is always in INR. Demo top-ups can also be entered in USD, EUR, GBP or AED; the dialog shows the INR amount you will receive at a fixed rate.',
+              'The dialog shows the most you can add at a time.',
+              'Every top-up appears in Wallet transactions; Paytm attempts also appear under Payment gateway orders.',
+              'Credits cannot be withdrawn. Refunds are issued by the Inferxe team.',
+            ],
+          },
+        ],
+      },
+      {
+        id: 'history',
+        title: 'Usage history',
+        blocks: [
+          { p: 'Billing (/llm/billing) shows your spend and every wallet movement:' },
+          {
+            table: {
+              head: ['Section', 'What it shows'],
+              rows: [
+                ['Recorded LLM spend', 'Total LLM spend, with the number of requests and tokens.'],
+                ['LLM spend by model', 'Requests, tokens (in / out) and cost for each model, across Playground and API key calls.'],
+                ['Per-token model pricing', 'Input and output rates per 1M tokens, filterable by All, Paid or Free.'],
+                ['Wallet transactions', 'Date, type (Top-up, Usage charge, Refund…), description, amount and balance after. Filter by credits or charges.'],
+                ['Payment gateway orders', 'Paytm top-up attempts and their status.'],
+              ],
+            },
+          },
+          { p: 'The display currency menu changes only how amounts are shown; your wallet and charges stay in INR.' },
+          { p: 'Orders & History (/llm/orders-history) lists every inference request: order ID, model, provider, tokens used, amount and status, with totals for orders, successful and failed requests, tokens and spend. Search by order ID, model or provider, or filter by status, model and provider.' },
+          { note: 'Failed requests are listed with 0 tokens and cost ₹0.' },
+          { p: 'From code, GET /api/v1/usage returns your totals; add include_records=true for the individual requests (model, provider, tokens, latency, status and cost).' },
+        ],
+      },
+      {
+        id: 'notifications',
+        title: 'Low-balance notifications',
+        blocks: [
+          { p: 'Inferxe sends an in-app notification (the bell in the portal) when your balance falls to each of these levels:' },
+          {
+            table: {
+              head: ['Balance', 'Notification'],
+              rows: [
+                ['₹100 or less', 'Warning'],
+                ['₹25 or less', 'Critical'],
+                ['₹0 or less', 'Exhausted'],
+              ],
+            },
+          },
+          { p: 'Each level notifies you once as your balance drops into it. The levels reset when your balance goes back above ₹100. Notifications are not sent by email.' },
+        ],
+      },
+      {
+        id: 'limits',
+        title: 'Monthly spending limits',
+        blocks: [
+          { p: 'The Monthly spend limit card on the Billing page lets you save a monthly amount in INR and an alerts preference.' },
+          { note: 'This limit is not enforced yet. Saving it does not stop requests when you pass it and does not send alerts — the only alerts are the low-balance notifications above. Inferxe does not currently cap monthly spend, so keep an eye on your balance and spend.' },
         ],
       },
     ],
@@ -644,32 +767,87 @@ export const DOC_PAGES: DocPage[] = [
   {
     slug: 'llm-pricing',
     title: 'Pricing',
-    lead: 'Live per-token rates for the models on the Inferxe gateway.',
+    lead: 'Every model has an input and an output rate per 1 million tokens. Here is how to read, compare and pay them.',
     sections: [
       {
-        id: 'rates',
-        title: 'Token rates',
+        id: 'per-million',
+        title: 'Per-million-token pricing',
         blocks: [
-          { p: 'The public LLM pricing page (/llm-pricing) lists customer rates in INR per 1M tokens, commission included. Switch between input and output rates, search, filter by provider and sort.' },
+          { p: 'Rates are customer prices in INR per 1 million tokens, with Inferxe’s platform commission already included. You pay for the tokens each request uses.' },
+          {
+            table: {
+              head: ['Rate', 'Applies to'],
+              rows: [
+                ['Input', 'Tokens you send: your messages and the earlier conversation.'],
+                ['Output', 'Tokens the model generates in its reply.'],
+              ],
+            },
+          },
+          { p: 'A request’s cost is its input tokens times the input rate plus its output tokens times the output rate, each divided by 1,000,000. Usage & billing has worked examples.' },
           { shot: '/docs/llm-pricing.webp', url: '/llm-pricing', alt: 'Live token rates on the LLM pricing page' },
-          { p: 'The same rates appear in the catalogue and under Per-token model pricing on the Billing page.' },
         ],
       },
       {
         id: 'tiers',
-        title: 'Billing tiers',
+        title: 'Free and paid models',
         blocks: [
           {
             table: {
-              head: ['Tier', 'Meaning'],
+              head: ['Tier', 'Price', 'Notes'],
               rows: [
-                ['Pay-as-you-go', 'Charged per token from your credits.'],
-                ['Free (dev & testing)', 'No charge (₹0).'],
-                ['Unpriced', 'No rate is configured, so the model is shown as Unavailable.'],
+                ['Pay-as-you-go', 'Per token, from your credits', 'Paid models. The request is held and charged as described in Usage & billing.'],
+                ['Free (dev & testing)', '₹0', 'Shared, rate-limited capacity for development and testing. These include models whose names end in :free.'],
+                ['Unpriced', '—', 'No rate is configured, so the model is shown as Unavailable.'],
               ],
             },
           },
-          { p: 'A model whose provider is not configured is shown as “Provider not configured”.' },
+          { note: 'Free models are used only when you name them in the model field. "auto" and capability routing always choose a paid model.' },
+          { p: 'A model whose provider is not configured is shown with the gateway status “Provider not configured”.' },
+        ],
+      },
+      {
+        id: 'compare',
+        title: 'Comparing model prices',
+        blocks: [
+          { p: 'Four places show the same live rates:' },
+          {
+            table: {
+              head: ['Where', 'What you can do'],
+              rows: [
+                ['Pricing page (/llm-pricing)', 'Public. Switch between input and output rates, search, filter by provider and sort by price (lowest or highest first). Expand a model for both rates, its billing tier, provider, endpoint ID, gateway status and capabilities.'],
+                ['LLM Catalog (/llm/models)', 'Each card shows the cheapest input and output rate for the model. Open a model to see its price from every provider, with the cheapest tagged.'],
+                ['Billing (/llm/billing)', 'Per-token model pricing for every model, filterable by All, Paid or Free.'],
+                ['GET /api/v1/models', 'For code: every model with input_inr_per_1m and output_inr_per_1m.'],
+              ],
+            },
+          },
+          { p: 'The same model can be offered by several providers at different prices. Pick the right one with the model field:' },
+          {
+            table: {
+              head: ['model', 'Who answers'],
+              rows: [
+                ['auto', 'Inferxe picks a paid model and provider.'],
+                ['<model>', 'That model, from the cheapest provider by default ("route": "fastest" picks the quickest instead).'],
+                ['<provider>/<model>', 'That model, from that provider only, at that provider’s rate.'],
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'how-billing-works',
+        title: 'How Inferxe billing works',
+        blocks: [
+          {
+            list: [
+              'Add credits to your INR wallet from the Billing page.',
+              'Send a request. For a paid model, the most it could cost is held on your wallet; free models skip this.',
+              'The model replies. The response reports its tokens and cost.',
+              'The actual cost is charged once and the rest of the hold is released.',
+              'The charge appears in Wallet transactions, LLM spend by model and Orders & History.',
+            ],
+          },
+          { p: 'If your available balance cannot cover the hold, the request is refused with 402 and nothing is charged.' },
         ],
       },
     ],
