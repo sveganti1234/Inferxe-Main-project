@@ -68,7 +68,8 @@ _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 TRUSTED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
-TRUSTED_TELEMETRY_RESOURCES = frozenset({"inference_requests", "routing_decisions", "llm_model_endpoints"})
+TRUSTED_TELEMETRY_RESOURCES = frozenset({"inference_requests", "routing_decisions", "llm_model_endpoints",
+                                         "gpu_capacity_overrides"})
 _SAFE_ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_]{1,32}$")
 _HEX_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{32,}$")
 
@@ -1187,6 +1188,17 @@ class SupabaseTelemetryRepository:
         )
         if not isinstance(data, list):
             raise SupabaseTelemetryServiceUnavailableError("Unexpected response querying the LLM catalogue.")
+        return data
+
+    def list_capacity_overrides(self) -> List[Dict[str, Any]]:
+        """Blocking GPU capacity overrides (migration 048); raises while the table does not exist."""
+        data = self._request_json(
+            "GET",
+            "gpu_capacity_overrides",
+            query_params={"select": "provider_id,gpu_id,region,status", "status": "in.(paused,maintenance)"},
+        )
+        if not isinstance(data, list):
+            raise SupabaseTelemetryServiceUnavailableError("Unexpected response querying GPU capacity overrides.")
         return data
 
     def record_routing_decision(

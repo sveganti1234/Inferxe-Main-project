@@ -12,6 +12,7 @@ import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminConsoleApi } from './adminConsoleApi.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
 import { handleAdminProvidersApi } from './adminProvidersApi.js'
+import { handleAdminCapacityOverridesApi } from './adminCapacityOverridesApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
 
 const WORKSPACE_SELECTS = {
@@ -2209,10 +2210,12 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
 
 async function handleAdminApi(req, res, path, deps = {}) {
   const isProviderRoute = path === '/api/admin/providers' || path.startsWith('/api/admin/providers/')
+  // GPU capacity overrides (048) follow the provider routes' rule: read admin/superadmin, change superadmin only.
+  const isCapacityRoute = path === '/api/admin/capacity-overrides' || path.startsWith('/api/admin/capacity-overrides/')
   const isConsoleRoute = path.startsWith('/api/admin/data/console/')
   let admin
   try {
-    if (isProviderRoute) {
+    if (isProviderRoute || isCapacityRoute) {
       const isRead = (req.method || 'GET').toUpperCase() === 'GET'
       admin = deps.admin || (await verifyAdminRequest(
         req,
@@ -2244,6 +2247,9 @@ async function handleAdminApi(req, res, path, deps = {}) {
       // Approval, activation, archival and deletion change which providers customers may see.
       if ((req.method || 'GET').toUpperCase() !== 'GET') invalidateGpuCatalog(supabase)
       return result
+    }
+    if (isCapacityRoute) {
+      return await handleAdminCapacityOverridesApi(req, res, path, { supabase, admin })
     }
     if (isConsoleRoute) {
       const queryString = (req.url || '').includes('?') ? (req.url || '').split('?')[1] : ''
@@ -2797,7 +2803,9 @@ export function createSupabaseApiMiddleware(deps = {}) {
       path === '/api/admin/customers' ||
       path.startsWith('/api/admin/customers/') ||
       path === '/api/admin/providers' ||
-      path.startsWith('/api/admin/providers/')
+      path.startsWith('/api/admin/providers/') ||
+      path === '/api/admin/capacity-overrides' ||
+      path.startsWith('/api/admin/capacity-overrides/')
     ) {
       return handleAdminApi(req, res, path, deps)
     }
