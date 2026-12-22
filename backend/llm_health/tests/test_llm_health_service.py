@@ -90,3 +90,41 @@ def test_database_failure_rollback_does_not_break_health_check() -> None:
     report = asyncio.run(service.check_provider("mock", persist=True))
     assert report.status == LlmHealthStatus.HEALTHY
     assert report.score == 100.0
+
+
+def test_check_all_reports_persisted_true_on_commit_success() -> None:
+    import asyncio
+    from unittest.mock import MagicMock
+
+    registry = LlmProviderRegistry()
+    registry.register(MockLlmProvider(), replace=True)
+    engine = LlmHealthEngine(registry=registry)
+    session = MagicMock()
+    service = LlmHealthService(engine=engine, session_factory=lambda: session)
+
+    sys_report = asyncio.run(service.check_all(persist=True))
+    assert sys_report.persisted is True
+    assert sys_report.persistence_warning is None
+    assert sys_report.healthy_count == 1
+    session.commit.assert_called_once()
+    session.rollback.assert_not_called()
+
+
+def test_check_all_reports_persisted_false_and_rolls_back_on_commit_failure() -> None:
+    import asyncio
+    from unittest.mock import MagicMock
+
+    registry = LlmProviderRegistry()
+    registry.register(MockLlmProvider(), replace=True)
+    engine = LlmHealthEngine(registry=registry)
+    session = MagicMock()
+    session.commit.side_effect = RuntimeError("EMAXCONNSESSION")
+    service = LlmHealthService(engine=engine, session_factory=lambda: session)
+
+    sys_report = asyncio.run(service.check_all(persist=True))
+    assert sys_report.persisted is False
+    assert sys_report.persistence_warning is not None
+    assert "failed" in sys_report.persistence_warning.lower()
+    assert sys_report.healthy_count == 1
+    assert sys_report.providers[0].status == LlmHealthStatus.HEALTHY
+    session.rollback.assert_called_once()

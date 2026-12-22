@@ -130,6 +130,14 @@ function statusMeta(order: OrderView, palette: ThemePalette) {
       bg: palette.accentSoft,
     }
   }
+  if (order.ended) {
+    return {
+      pill: 'Ended',
+      description: 'Reserved time ended; deployment stopped and settled',
+      fg: palette.accent,
+      bg: palette.accentSoft,
+    }
+  }
   if (order.status === 'completed') {
     return {
       pill: 'Completed',

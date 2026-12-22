@@ -23,6 +23,7 @@ from .service import (
     InsufficientAvailableBalanceError,
     SpendLimitReachedError,
     NotificationService,
+    OrderStateConflict,
     ProfileConflictError,
     ReservationConflictError,
     ReservationFeatureDisabledError,
@@ -59,6 +60,9 @@ class PriceUpdateRequest(BaseModel):
     gpu_id: str = Field(..., min_length=1)
     new_price: float = Field(..., gt=0)
     idempotency_key: Optional[str] = None
+    # The saved listing's name and price before the change (from the admin listings API).
+    gpu_name: Optional[str] = Field(default=None, max_length=128)
+    old_price: Optional[float] = Field(default=None, gt=0)
 
 class GpuListingCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
@@ -151,6 +155,18 @@ class InternalLlmWalletDebitRequest(BaseModel):
     request_id: str = Field(..., min_length=1, max_length=128)
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
+
+
+class InternalOrderWalletDebitRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    order_id: str = Field(..., pattern=r"^[0-9a-fA-F-]{36}$")
+    amount: float = Field(..., gt=0)
+    description: str = Field(default="GPU reservation order", min_length=1, max_length=255)
+
+
+class InternalOrderCancelRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    order_id: str = Field(..., pattern=r"^[0-9a-fA-F-]{36}$")
 
 
 class InternalWalletReserveRequest(BaseModel):
@@ -442,6 +458,8 @@ def update_gpu_price(
             gpu_id=req.gpu_id,
             new_price=req.new_price,
             idempotency_key=req.idempotency_key,
+            gpu_name=req.gpu_name,
+            old_price=req.old_price,
         )
         return result
     except Exception as exc:
@@ -719,6 +737,55 @@ def internal_llm_wallet_debit(req: InternalLlmWalletDebitRequest):
         )
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+
+
+@router.post("/wallet/internal/order-debit", dependencies=[Depends(require_internal_service)])
+def internal_order_wallet_debit(req: InternalOrderWalletDebitRequest):
+    """
+    Internal loopback endpoint for the customer API (Express) to charge a checkout order to the wallet.
+    The amount is the server's own quote; one charge per order (idempotency key order:<id>:charge).
+    """
+    key = f"order:{req.order_id.lower()}:charge"
+    try:
+        result = NotificationService.process_wallet_debit(
+            user_id=req.user_id,
+            amount=req.amount,
+            description=req.description,
+            idempotency_key=key,
+            transaction_type="usage_charge",
+            source="order",
+            transaction_reference=f"order:{req.order_id.lower()}",
+            order_id=req.order_id.lower(),
+        )
+    except ValueError as ve:
+        # insufficient (or held) balance: a definite refusal, nothing was charged
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(ve))
+    if result.get("status") == "skipped":  # a retry of an order that was already charged: report that charge
+        with DBConnection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM wallet_transactions WHERE idempotency_key = %s AND user_id = %s;", (key, req.user_id))
+            row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A charge for this order is already in progress.")
+        return {"status": "success", "transaction_id": str(row[0]), "duplicate": True}
+    return result
+
+
+@router.post("/wallet/internal/order-cancel", dependencies=[Depends(require_internal_service)])
+def internal_order_cancel(req: InternalOrderCancelRequest):
+    """
+    Internal loopback endpoint for the customer API (Express) to cancel an order. A wallet charge is refunded in full
+    (key order:<id>:refund) only before the order's reservation starts; the cancel and the refund are one transaction.
+    """
+    try:
+        return NotificationService.process_order_cancel_refund(user_id=req.user_id, order_id=req.order_id.lower())
+    except LookupError as le:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(le))
+    except OrderStateConflict as oc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": oc.code, "message": str(oc)})
+    except ValueError as ve:
+        # nothing was changed: the order keeps its status and the wallet its balance
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(ve))
 
 
 @router.post("/wallet/internal/reservations/reserve", dependencies=[Depends(require_internal_service)])

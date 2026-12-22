@@ -14,7 +14,8 @@ const requests = [1, 10, 89, 120, 400].map((days, i) => ({
   id: `r${i}`, user_id: 'sub-a', status: 'success', created_at: new Date(Date.now() - days * DAY).toISOString(),
 }))
 
-function fakeSupabase({ catalogError = false, inferenceDenied = false, providers = [], listings = [{ id: 'l1' }] } = {}) {
+// catalogView: rows of migration 043's customer_gpu_catalog view; undefined = the view does not exist (before 043).
+function fakeSupabase({ catalogError = false, inferenceDenied = false, providers = [], listings = [{ id: 'l1' }], catalogView } = {}) {
   const log = []
   const client = {
     log,
@@ -24,6 +25,9 @@ function fakeSupabase({ catalogError = false, inferenceDenied = false, providers
         log.push({ ...st })
         if (table === 'profiles') return { data: { user_id: 'sub-a', status: 'active', role: 'customer', organization_id: null }, error: null }
         if (catalogError && (table === 'gpu_listings' || table === 'gpu_providers')) return { data: null, error: { code: '57014', message: 'timeout' } }
+        if (table === 'customer_gpu_catalog') {
+          return catalogView ? { data: catalogView, error: null } : { data: null, error: { code: 'PGRST205', message: 'not found' } }
+        }
         if (inferenceDenied && table === 'inference_requests') return { data: null, count: null, error: { code: '42501', message: 'permission denied' } }
         let rows = table === 'inference_requests' ? requests : table === 'gpu_listings' ? listings : []
         if (table === 'gpu_providers') {
@@ -143,4 +147,16 @@ test('the GPU catalogue offers only active, approved, non-archived providers and
   assert.equal(status, 200)
   assert.deepEqual(body.workspace.gpu_providers.map((p) => p.id), ['p-live'])
   assert.deepEqual(body.workspace.gpu_listings.map((l) => l.id), ['l0', 'l5'], 'listings of ineligible providers are hidden; platform listings stay')
+})
+
+test('after 043 the catalogue comes from customer_gpu_catalog only: never-activated listings are not read at all', async () => {
+  const supabase = fakeSupabase({
+    providers: [{ id: 'p-live', status: 'active', onboarding_status: 'approved', archived_at: null }],
+    listings: [{ id: 'hidden-platform', provider_id: null }],
+    catalogView: [{ id: 'activated', provider_id: null }, { id: 'hosted', provider_id: 'p-live' }],
+  })
+  const { status, body } = await loadWorkspace(supabase)
+  assert.equal(status, 200)
+  assert.deepEqual(body.workspace.gpu_listings.map((l) => l.id), ['activated', 'hosted'])
+  assert.ok(!supabase.log.some((q) => q.table === 'gpu_listings'), 'no fallback read of the raw table once the view exists')
 })

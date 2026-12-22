@@ -76,14 +76,38 @@ async def lifespan(app: FastAPI):
         logger.debug("Database startup traceback:\n%s", traceback.format_exc())
     _start_vector_store_warmup()
     reaper_stop, reaper_thread = _start_wallet_reservation_reaper()
+    retention_stop, retention_thread = _start_notification_retention_sweeper()
     try:
         yield
     finally:
+        if retention_stop is not None:
+            retention_stop.set()
+        if retention_thread is not None:
+            retention_thread.join(timeout=2.0)
         if reaper_stop is not None:
             reaper_stop.set()
         if reaper_thread is not None:
             reaper_thread.join(timeout=2.0)
         close_pool()
+
+
+def _start_notification_retention_sweeper():
+    """Run 30-day public.notifications retention cleanup on startup and once every 24 hours."""
+    from backend.notifications.service import NotificationService
+
+    stop_event = threading.Event()
+
+    def _run():
+        while not stop_event.is_set():
+            try:
+                NotificationService.purge_expired_notifications(30)
+            except Exception as exc:
+                logger.warning("Notification retention cleanup failed: %s", exc)
+            stop_event.wait(86400.0)
+
+    thread = threading.Thread(target=_run, name="notification-retention-sweeper", daemon=True)
+    thread.start()
+    return stop_event, thread
 
 
 def _start_vector_store_warmup():

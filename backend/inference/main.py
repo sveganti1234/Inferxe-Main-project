@@ -46,7 +46,9 @@ from inference.database import (
 from inference.routes import router, _close_health_http_client
 from inference.chat_gateway import set_stats_repository
 from inference.supabase_telemetry import get_telemetry_repository
+from providers.capacity_overrides import CapacityOverrides
 from providers.llm_router import set_catalog_loader
+from providers.registry import get_registry as get_gpu_provider_registry
 from gpu_health.routes import router as gpu_health_router
 from llm_health.routes import router as llm_health_router
 from inference.notebook_proxy import router as notebook_proxy_router
@@ -109,6 +111,8 @@ async def lifespan(app: FastAPI):
         # LLM catalogue (llm_model_endpoints) and live provider stats come from Supabase; both fall back when it is absent.
         telemetry = get_telemetry_repository()
         set_catalog_loader(telemetry.list_llm_model_endpoints)
+        # Admin GPU capacity overrides (migration 048): paused/maintenance offers are never listed as available or selected.
+        get_gpu_provider_registry().set_capacity_overrides(CapacityOverrides(telemetry.list_capacity_overrides))
         set_stats_repository(telemetry)
 
     # Initialize inference concurrency semaphore

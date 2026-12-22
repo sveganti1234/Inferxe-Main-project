@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { useLocation, Link, useNavigate } from 'react-router-dom'
+import { ProviderAnalyticsView } from '../../components/dashboard/ProviderAnalyticsView'
+import { useLocation, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
-  Activity, Archive, ArrowDownToLine, ArrowUpDown, Bell, Check, ChevronDown, ChevronRight,
+  Activity, Archive, ArrowDownToLine, ArrowUpDown, Bell, Bot, Check, ChevronDown, ChevronRight,
   CircleDollarSign, Copy, Cpu, Download, Eye, EyeOff, FileText,
   Heart, Info, KeyRound, LayoutGrid, List, Lock, MapPin, Play, Plus,
-  Search, Server, Share2, ShieldCheck, Terminal,
+  RefreshCw, Search, Server, Share2, ShieldCheck, Terminal,
   Trash2, TrendingUp, User, Users, Wallet, Wrench, X, Zap,
 } from 'lucide-react'
 import { DashboardLayout } from '../../components/dashboard/DashboardLayout'
@@ -26,13 +27,22 @@ import {
   createBackendSshKey,
   deleteBackendSshKey,
 } from '../../lib/sshKeyService'
-import { updateAdminGpuPrice, createAdminGpuListing } from '../../lib/adminNotificationService'
+import {
+  updateAdminGpuPrice,
+  createAdminGpuListing,
+  fetchAdminGpuListings,
+  updateAdminGpuListing,
+  removeAdminGpuListing,
+  type EligibleGpuProvider,
+  type GpuListingItem,
+} from '../../lib/adminNotificationService'
 import { NotebooksSection, ReviewsSection, RewardsSection, UsageDetail } from './ExtraSections'
 import { SovereignNodesMap } from '../../components/dashboard/SovereignNodesMap'
 import { InteractivePriceHistoryChart, type PriceHistoryRange, type GpuModel } from '../../components/dashboard/InteractivePriceHistoryChart'
 import ProviderOverviewSection from '../../components/dashboard/ProviderOverviewSection'
 import EarningsPayouts from '../../components/dashboard/EarningsPayouts'
 import ProviderOnboardingForm from '../../components/dashboard/ProviderOnboardingForm'
+import LlmListingsWorkspace from '../../components/dashboard/LlmListingsWorkspace'
 
 type Listing = {
   id: string
@@ -42,10 +52,47 @@ type Listing = {
   region: string
   quantity: number
   price: number
+  currency?: string
   status: 'Available' | 'Paused' | 'Maintenance'
   arch?: string
   bandwidth?: string
   tflops?: string
+  providerId?: string | null
+  providerName?: string | null
+  /** From the backend: customers can currently see and rent this listing. */
+  customerVisible?: boolean
+  /** gpu_listings.updated_at as loaded: sent back so stale edits are refused instead of overwriting. */
+  updatedAt?: string | null
+}
+
+type ListingStatusLabel = Listing['status']
+const LISTING_STATUS_TO_DB: Record<ListingStatusLabel, 'available' | 'paused' | 'maintenance'> = {
+  Available: 'available',
+  Paused: 'paused',
+  Maintenance: 'maintenance',
+}
+
+function toListing(item: GpuListingItem): Listing {
+  const status: ListingStatusLabel =
+    item.status === 'paused' ? 'Paused' : item.status === 'maintenance' ? 'Maintenance' : 'Available'
+  return {
+    id: item.id,
+    name: item.name,
+    gpu: item.gpu_model || item.name,
+    vram: item.vram || '',
+    region: item.region || '',
+    quantity: Number(item.quantity) || 0,
+    price: Number(item.price) || 0,
+    currency: (item.currency || 'INR').trim().toUpperCase(),
+    status,
+    arch: item.architecture || undefined,
+    bandwidth: item.bandwidth || undefined,
+    tflops: item.tflops || undefined,
+    providerId: item.provider_id ?? null,
+    providerName: item.provider_name ?? null,
+    customerVisible: item.customer_visible === true,
+    updatedAt: item.updated_at ?? null,
+  }
 }
 
 type Deployment = {
@@ -108,7 +155,8 @@ type NotificationItem = {
 }
 
 const STORE = {
-  listings: 'inferxe_demo_provider_listings_v1',
+  // Cache of the last gpu_listings load, read by AdminHeaderSearch; never a data source for this page.
+  listings: 'inferxe_admin_gpu_listings_cache_v1',
   deployments: 'inferxe_demo_deployments_v1',
   keys: 'inferxe_demo_api_keys_v1',
   sshKeys: 'inferxe_demo_ssh_keys_v1',
@@ -118,14 +166,6 @@ const STORE = {
   transactions: 'inferxe_demo_transactions_v2',
   announcementDismissed: 'inferxe_dismissed_gpu_announcement_v1',
 }
-
-const initialListings: Listing[] = [
-  { id: 'gpu-101', name: 'NVIDIA L40S', gpu: 'L40S', vram: '48 GB', region: 'Mumbai, IN', quantity: 8, price: 100, status: 'Available', arch: 'Ada Lovelace', bandwidth: '864 GB/s', tflops: '91.6 TFLOPS' },
-  { id: 'gpu-102', name: 'NVIDIA L4', gpu: 'L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: 16, price: 60, status: 'Available', arch: 'Ada Lovelace', bandwidth: '300 GB/s', tflops: '30.3 TFLOPS' },
-  { id: 'gpu-103', name: 'NVIDIA A100', gpu: 'A100 80GB', vram: '80 GB', region: 'Chennai, IN', quantity: 4, price: 210, status: 'Paused', arch: 'Ampere', bandwidth: '2039 GB/s', tflops: '77.9 TFLOPS' },
-  { id: 'gpu-104', name: 'NVIDIA H100 SXM5', gpu: 'H100', vram: '80 GB', region: 'Mumbai, IN', quantity: 8, price: 275, status: 'Available', arch: 'Hopper', bandwidth: '3350 GB/s', tflops: '134.0 TFLOPS' },
-  { id: 'gpu-105', name: 'NVIDIA H200', gpu: 'H200', vram: '141 GB', region: 'Delhi, IN', quantity: 2, price: 340, status: 'Maintenance', arch: 'Hopper', bandwidth: '4800 GB/s', tflops: '140.0 TFLOPS' },
-]
 
 /** Catalog + marketplace extras for Add GPU Listing. */
 const LISTING_GPU_OPTIONS: { label: string; vram: string; price: string }[] = [
@@ -260,9 +300,9 @@ const pageInfo: Record<string, { title: string; description: string; group: 'cus
   reviews: { title: 'Reviews & Notes', description: 'Rate completed orders and keep private notes about GPUs and providers.', group: 'customer' },
   rewards: { title: 'Rewards & Discounts', description: 'Referral discounts, coupon codes and creator trial codes.', group: 'customer' },
   faq: { title: 'FAQ & Support Hub', description: 'Frequently asked questions, architecture guidelines, and support.', group: 'customer' },
-  provider: { title: 'Provider Overview', description: 'Review datacenter provider applications, onboarding status, and operational supply.', group: 'admin' },
+  provider: { title: 'Provider Overview', description: 'Monitor GPU datacenter supply and LLM inference providers, onboarding status, and gateway health.', group: 'admin' },
   'provider/onboarding': { title: 'Provider Onboarding', description: 'Create, edit, and submit datacenter provider profiles persisted in Supabase.', group: 'admin' },
-  'provider/listings': { title: 'GPU Listings', description: 'Add, edit, pause or remove GPU listings in demo mode.', group: 'admin' },
+  'provider/listings': { title: 'Listings', description: 'Manage GPU hardware listings and inspect LLM gateway model listings.', group: 'admin' },
   'provider/capacity': { title: 'Capacity & Health', description: 'Review sample capacity, availability and maintenance status.', group: 'admin' },
   'provider/workloads': { title: 'Workloads', description: 'Review example workloads allocated to your listed GPUs.', group: 'admin' },
   'provider/analytics': { title: 'Provider Analytics', description: 'Inspect illustrative utilization, uptime and workload performance.', group: 'admin' },
@@ -274,8 +314,18 @@ const pageInfo: Record<string, { title: string; description: string; group: 'cus
 export default function MarketplaceWorkspace() {
   const location = useLocation()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const rawRoute = location.pathname.replace('/dashboard/', '').replace(/^\/+|\/+$/g, '') || 'customer'
   const route = rawRoute === 'overview' ? 'customer' : rawRoute
+  const rawListingsTab = (searchParams.get('tab') || searchParams.get('section') || '').trim().toLowerCase()
+  const activeListingsTab: 'gpu' | 'llm' = rawListingsTab === 'llm' ? 'llm' : 'gpu'
+  const handleListingsTabSwitch = (nextTab: 'gpu' | 'llm') => {
+    const next = new URLSearchParams(searchParams)
+    next.delete('section')
+    if (nextTab === 'gpu') next.delete('tab')
+    else next.set('tab', 'llm')
+    setSearchParams(next, { replace: true })
+  }
   const onboardingProviderId = useMemo(
     () => new URLSearchParams(location.search).get('id'),
     [location.search],
@@ -306,7 +356,13 @@ export default function MarketplaceWorkspace() {
   const transactionsStorageKey = cognitoSub ? `inferxe_demo_transactions_v2_${cognitoSub}` : STORE.transactions
 
   // Global Workspace State
-  const [listings, setListings] = useState<Listing[]>(() => readStore(STORE.listings, initialListings))
+  // GPU listings come from gpu_listings via the admin API (no browser-storage seed data).
+  const [listings, setListings] = useState<Listing[]>([])
+  const [listingsLoad, setListingsLoad] = useState<{ status: 'loading' | 'ready' | 'error'; error?: string }>({
+    status: 'loading',
+  })
+  const [eligibleProviders, setEligibleProviders] = useState<EligibleGpuProvider[]>([])
+  const [listingBusyId, setListingBusyId] = useState<string | null>(null)
   const [deployments, setDeployments] = useState<Deployment[]>(() => readStore(STORE.deployments, initialDeployments))
   // Only keys returned by the inference backend are listed (no demo keys, no shared localStorage copy).
   const [keys, setKeys] = useState<ApiKey[]>([])
@@ -672,6 +728,7 @@ type ToastNotice = {
   const [showAddListing, setShowAddListing] = useState(false)
   const [listingForm, setListingForm] = useState({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
   const [listingGpuSelect, setListingGpuSelect] = useState('NVIDIA L4')
+  const [listingProviderId, setListingProviderId] = useState('')
   const [editingListing, setEditingListing] = useState<Listing | null>(null)
   const [isSavingListing, setIsSavingListing] = useState(false)
   const editIdempotencyKeyRef = useRef<string>('')
@@ -694,8 +751,29 @@ type ToastNotice = {
     flash('User profile and organization preferences updated.')
   }
 
-  // Sync to localStorage
-  useEffect(() => { saveStore(STORE.listings, listings) }, [listings])
+  const loadListings = useCallback(async (signal?: AbortSignal) => {
+    setListingsLoad({ status: 'loading' })
+    const res = await fetchAdminGpuListings(signal)
+    if (signal?.aborted) return
+    if (!res.ok) {
+      setListingsLoad({ status: 'error', error: res.error })
+      return
+    }
+    setListings(res.listings.map(toListing))
+    setEligibleProviders(res.eligibleProviders)
+    setListingsLoad({ status: 'ready' })
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadListings(controller.signal)
+    return () => controller.abort()
+  }, [loadListings])
+
+  // Sync to localStorage (listings: only real data, as a cache for the admin header search)
+  useEffect(() => {
+    if (listingsLoad.status === 'ready') saveStore(STORE.listings, listings)
+  }, [listings, listingsLoad.status])
   useEffect(() => { saveStore(STORE.deployments, deployments) }, [deployments])
   useEffect(() => { saveStore(STORE.orders, orders) }, [orders])
   useEffect(() => { saveStore(STORE.wishlist, wishlist) }, [wishlist])
@@ -1259,38 +1337,118 @@ type ToastNotice = {
 
     const targetListing = editingListing
     const numericPrice = Number(targetListing.price)
+    const numericQuantity = Number(targetListing.quantity)
     if (isNaN(numericPrice) || numericPrice <= 0) {
-      flash('Failed to update GPU price', 'Please enter a valid price greater than ₹0/hr.')
+      flash('Failed to update GPU listing', 'Please enter a valid price greater than ₹0/hr.')
+      return
+    }
+    if (!Number.isInteger(numericQuantity) || numericQuantity < 1) {
+      flash('Failed to update GPU listing', 'Quantity must be a whole number of at least 1.')
+      return
+    }
+
+    // Send only what the admin changed, so an untouched field can never overwrite another admin's change.
+    const original = listings.find((l) => l.id === targetListing.id)
+    const patch: Parameters<typeof updateAdminGpuListing>[1] = { expected_updated_at: targetListing.updatedAt ?? null }
+    if (!original || numericPrice !== original.price) patch.price = numericPrice
+    if (!original || numericQuantity !== original.quantity) patch.quantity = numericQuantity
+    if (!original || targetListing.status !== original.status) patch.status = LISTING_STATUS_TO_DB[targetListing.status]
+    if (patch.price === undefined && patch.quantity === undefined && patch.status === undefined) {
+      setEditingListing(null)
+      flash('No changes to save.')
       return
     }
 
     setIsSavingListing(true)
     try {
-      const idemKey = editIdempotencyKeyRef.current || `gpu_price_${targetListing.id}_${numericPrice}_${Date.now()}`
-      editIdempotencyKeyRef.current = idemKey
-
-      const res = await updateAdminGpuPrice(targetListing.id, numericPrice, {
-        idempotencyKey: idemKey,
-      })
-
+      // gpu_listings is what customers see; persist there first.
+      const res = await updateAdminGpuListing(targetListing.id, patch)
       if (!res.ok) {
-        flash('Failed to update GPU price', res.error || 'Server rejected the price update.')
+        if (res.conflict) {
+          const current = toListing(res.conflict)
+          setListings((prev) => prev.map((l) => (l.id === current.id ? current : l)))
+          setEditingListing(null)
+          editIdempotencyKeyRef.current = ''
+          flash('Listing changed by another administrator', res.error)
+          return
+        }
+        flash('Failed to update GPU listing', res.error)
         return
       }
 
-      const confirmedPrice = typeof res.data?.new_price === 'number' ? res.data.new_price : numericPrice
-      setListings((prev) => {
-        const next = prev.map((l) => (l.id === targetListing.id ? { ...targetListing, price: confirmedPrice } : l))
-        saveStore(STORE.listings, next)
-        return next
-      })
+      const saved = toListing(res.listing)
+      setListings((prev) => prev.map((l) => (l.id === saved.id ? saved : l)))
+
+      // Best-effort customer price-change notifications with the saved listing's real name and previous price.
+      if (res.previous && res.previous.price !== saved.price) {
+        const idemKey = editIdempotencyKeyRef.current || `gpu_price_${saved.id}_${saved.price}_${Date.now()}`
+        editIdempotencyKeyRef.current = idemKey
+        void updateAdminGpuPrice(saved.id, saved.price, {
+          idempotencyKey: idemKey,
+          gpuName: saved.name,
+          oldPrice: res.previous.price,
+        }).catch(() => {})
+      }
+
       setEditingListing(null)
       editIdempotencyKeyRef.current = ''
-      flash(`GPU listing "${targetListing.name}" updated.`)
+      flash(`GPU listing "${saved.name}" updated.`)
     } catch (err: any) {
-      flash('Failed to update GPU price', err?.message || 'Network error occurred.')
+      flash('Failed to update GPU listing', err?.message || 'Network error occurred.')
     } finally {
       setIsSavingListing(false)
+    }
+  }
+
+  /** Persist a status change (Pause / Publish / Maintenance) to gpu_listings. */
+  const changeListingStatus = async (listing: Listing, status: ListingStatusLabel): Promise<boolean> => {
+    if (listingBusyId) return false
+    setListingBusyId(listing.id)
+    try {
+      const res = await updateAdminGpuListing(listing.id, {
+        status: LISTING_STATUS_TO_DB[status],
+        expected_updated_at: listing.updatedAt ?? null,
+      })
+      if (!res.ok) {
+        if (res.conflict) {
+          const current = toListing(res.conflict)
+          setListings((prev) => prev.map((l) => (l.id === current.id ? current : l)))
+          flash('Listing changed by another administrator', res.error)
+          return false
+        }
+        flash('Failed to update GPU listing', res.error)
+        return false
+      }
+      const saved = toListing(res.listing)
+      setListings((prev) => prev.map((l) => (l.id === saved.id ? saved : l)))
+      flash(`GPU "${saved.name}" set to ${saved.status}.`)
+      return true
+    } finally {
+      setListingBusyId(null)
+    }
+  }
+
+  const handleRemoveListing = async (listing: Listing) => {
+    if (listingBusyId) return
+    if (!window.confirm(`Remove "${listing.name}" (${listing.region}) from the GPU catalogue? Customers will no longer see it.`)) return
+    setListingBusyId(listing.id)
+    try {
+      const res = await removeAdminGpuListing(listing.id, listing.updatedAt)
+      if (!res.ok) {
+        if (res.conflict) {
+          // Show the other admin's change instead of removing a listing the admin has not seen.
+          const current = toListing(res.conflict)
+          setListings((prev) => prev.map((l) => (l.id === current.id ? current : l)))
+          flash('Listing changed by another administrator', 'Nothing was removed. Review the latest version and try again.')
+          return
+        }
+        flash('Failed to remove GPU listing', res.error)
+        return
+      }
+      setListings((prev) => prev.filter((l) => l.id !== listing.id))
+      flash(res.action === 'retired' ? 'GPU listing retired' : 'GPU listing removed', res.message)
+    } finally {
+      setListingBusyId(null)
     }
   }
 
@@ -1306,12 +1464,15 @@ type ToastNotice = {
       flash('Failed to add GPU listing', 'GPU model and region are required.')
       return
     }
+    if (!listingProviderId) {
+      flash('Failed to add GPU listing', 'Select an approved, active provider for this listing.')
+      return
+    }
 
     setIsSavingListing(true)
     try {
-      const idemKey =
-        createIdempotencyKeyRef.current ||
-        `gpu_create_${cleanGpuName}_${cleanRegion}_${priceNum}_${Date.now()}`
+      // One listing id per open form: a retry after a lost response returns the saved listing, not a duplicate.
+      const idemKey = createIdempotencyKeyRef.current || crypto.randomUUID()
       createIdempotencyKeyRef.current = idemKey
 
       const res = await createAdminGpuListing({
@@ -1321,6 +1482,8 @@ type ToastNotice = {
         region: cleanRegion,
         price: priceNum,
         quantity: quantityNum,
+        provider_id: listingProviderId,
+        listing_id: idemKey,
         idempotency_key: idemKey,
       })
 
@@ -1330,29 +1493,21 @@ type ToastNotice = {
       }
 
       const persisted = res.data?.listing
-      const catalogMatch = LISTING_GPU_OPTIONS.find((o) => o.label === cleanGpuName)
-      const item: Listing = {
-        id: persisted?.id || `gpu-${Date.now()}`,
-        name: cleanGpuName,
-        gpu: cleanGpuName.replace(/^NVIDIA\s+/i, ''),
-        vram: listingForm.vram || catalogMatch?.vram || '24 GB',
-        region: cleanRegion,
-        quantity: quantityNum,
-        price: persisted?.price || priceNum,
-        status: 'Available',
-        arch: persisted?.architecture || undefined,
+      if (!persisted?.id) {
+        // Saved, but the response was incomplete: reload rather than show a guessed row.
+        void loadListings()
+      } else {
+        setListings((prev) => [toListing(persisted), ...prev.filter((l) => l.id !== persisted.id)])
       }
-
-      setListings((prev) => {
-        const next = [item, ...prev]
-        saveStore(STORE.listings, next)
-        return next
-      })
       setShowAddListing(false)
       setListingGpuSelect('NVIDIA L4')
       setListingForm({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
+      setListingProviderId('')
       createIdempotencyKeyRef.current = ''
-      flash(`New GPU listing "${item.name}" added — visible on the customer GPU portal.`)
+      flash(
+        res.data?.duplicate ? `GPU listing "${cleanGpuName}" was already added.` : `New GPU listing "${cleanGpuName}" added.`,
+        persisted?.customer_visible ? 'It is now visible in the customer GPU catalogue.' : undefined,
+      )
     } catch (err: any) {
       flash('Failed to add GPU listing', err?.message || 'Network error occurred.')
     } finally {
@@ -2469,6 +2624,9 @@ type ToastNotice = {
         {route === 'provider' && (
           <ProviderOverviewSection
             listings={listings}
+            listingsStatus={listingsLoad.status}
+            listingsError={listingsLoad.status === 'error' ? listingsLoad.error : null}
+            onRetryListings={() => void loadListings()}
             money={money}
             flash={flash}
             isSuperAdmin={isSuperAdmin}
@@ -2490,35 +2648,91 @@ type ToastNotice = {
         )}
 
         {/* ───────────────────────────────────────────────────────────
-            12. PROVIDER GPU LISTINGS (route === 'provider/listings')
+            12. PROVIDER LISTINGS (route === 'provider/listings')
             ─────────────────────────────────────────────────────────── */}
         {route === 'provider/listings' && (
           <>
+            <div className="mw-provider-tab-bar">
+              <div className="dash-console-tabs mw-provider-tabs" role="tablist" aria-label="Listing Categories">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeListingsTab === 'gpu'}
+                  className={`dash-console-tab ${activeListingsTab === 'gpu' ? 'is-active' : ''}`}
+                  onClick={() => handleListingsTabSwitch('gpu')}
+                >
+                  <Cpu size={15} />
+                  <span>GPU Listings</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeListingsTab === 'llm'}
+                  className={`dash-console-tab ${activeListingsTab === 'llm' ? 'is-active' : ''}`}
+                  onClick={() => handleListingsTabSwitch('llm')}
+                >
+                  <Bot size={15} />
+                  <span>LLM Listings</span>
+                </button>
+              </div>
+            </div>
+
+            {activeListingsTab === 'llm' ? (
+              <LlmListingsWorkspace />
+            ) : (
+              <div className="mw-provider-tab-panel" role="tabpanel" aria-label="GPU Listings Workspace">
             <div className="mw-toolbar">
               <div>
                 <h2>GPU Inventory & Listings</h2>
                 <p>Publish, edit or pause GPU node allocations for marketplace tenants.</p>
               </div>
-              <button
-                className="mw-primary"
-                disabled={isSavingListing}
-                onClick={() => {
-                  if (showAddListing) createIdempotencyKeyRef.current = ''
-                  setEditingListing(null)
-                  if (!showAddListing) {
-                    setListingGpuSelect('NVIDIA L4')
-                    setListingForm({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
-                  }
-                  setShowAddListing(!showAddListing)
-                }}
-              >
-                {showAddListing ? <X size={16} /> : <Plus size={16} />}
-                {showAddListing ? 'Cancel' : 'Add GPU Listing'}
-              </button>
+              <div className="mw-llm-toolbar-actions">
+                <button
+                  type="button"
+                  className="mw-secondary"
+                  disabled={listingsLoad.status === 'loading' || isSavingListing}
+                  onClick={() => void loadListings()}
+                >
+                  <RefreshCw size={15} className={listingsLoad.status === 'loading' ? 'spin' : ''} />
+                  <span>{listingsLoad.status === 'loading' ? 'Refreshing...' : 'Refresh'}</span>
+                </button>
+                <button
+                  className="mw-primary"
+                  disabled={isSavingListing}
+                  onClick={() => {
+                    if (showAddListing) createIdempotencyKeyRef.current = ''
+                    setEditingListing(null)
+                    if (!showAddListing) {
+                      setListingGpuSelect('NVIDIA L4')
+                      setListingForm({ gpu: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad, IN', quantity: '4', price: '60' })
+                    }
+                    setShowAddListing(!showAddListing)
+                  }}
+                >
+                  {showAddListing ? <X size={16} /> : <Plus size={16} />}
+                  {showAddListing ? 'Cancel' : 'Add GPU Listing'}
+                </button>
+              </div>
             </div>
 
             {showAddListing && (
               <form className="mw-panel mw-form mw-listing-form" onSubmit={handleSaveListing}>
+                <label>
+                  Provider
+                  <select
+                    required
+                    value={listingProviderId}
+                    disabled={isSavingListing || eligibleProviders.length === 0}
+                    onChange={(e) => setListingProviderId(e.target.value)}
+                  >
+                    <option value="">
+                      {eligibleProviders.length === 0 ? 'No approved, active providers' : 'Select provider…'}
+                    </option>
+                    {eligibleProviders.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </label>
                 <label>
                   GPU Model
                   <select
@@ -2597,18 +2811,41 @@ type ToastNotice = {
                     onChange={(e) => setListingForm({ ...listingForm, price: e.target.value })}
                   />
                 </label>
-                <button className="mw-primary" type="submit" disabled={isSavingListing}>
+                {eligibleProviders.length === 0 && (
+                  <small className="mw-muted">
+                    Approve and activate a datacenter provider in Provider Overview before adding listings.
+                  </small>
+                )}
+                <button className="mw-primary" type="submit" disabled={isSavingListing || !listingProviderId}>
                   {isSavingListing ? 'Saving...' : 'Save Listing'}
                 </button>
               </form>
             )}
 
             <div className="mw-panel">
+              {listingsLoad.status === 'loading' ? (
+                <div className="mw-info-box" role="status" style={{ margin: 18 }}>
+                  <span>Loading GPU listings…</span>
+                </div>
+              ) : listingsLoad.status === 'error' ? (
+                <div role="alert" className="dash-pwd-alert dash-pwd-alert--error" style={{ margin: 18 }}>
+                  <span>Could not load GPU listings: {listingsLoad.error}</span>
+                  <button type="button" className="mw-secondary" onClick={() => void loadListings()} style={{ marginLeft: 'auto' }}>
+                    Retry
+                  </button>
+                </div>
+              ) : listings.length === 0 ? (
+                <div className="mw-empty">
+                  <h3>No GPU listings yet</h3>
+                  <p>Add a listing for an approved, active provider to offer it in the customer GPU catalogue.</p>
+                </div>
+              ) : (
               <div className="mw-table-wrap">
                 <table className="mw-table">
                   <thead>
                     <tr>
                       <th>GPU Model</th>
+                      <th>Provider</th>
                       <th>VRAM</th>
                       <th>Region</th>
                       <th>Quantity</th>
@@ -2618,12 +2855,15 @@ type ToastNotice = {
                     </tr>
                   </thead>
                   <tbody>
-                    {listings.map((l) => (
+                    {listings.map((l) => {
+                      const busy = listingBusyId === l.id
+                      return (
                       <tr key={l.id}>
                         <td>
                           <strong>{l.name}</strong>
-                          <small>{l.id}</small>
+                          <small>{l.customerVisible ? 'In customer catalogue' : 'Hidden from customers'}</small>
                         </td>
+                        <td>{l.providerName || (l.providerId ? 'Unknown provider' : 'Unassigned / Platform-owned')}</td>
                         <td>{l.vram}</td>
                         <td>{l.region}</td>
                         <td>{l.quantity}</td>
@@ -2632,24 +2872,20 @@ type ToastNotice = {
                         <td>
                           <div className="mw-actions">
                             <button
-                              onClick={() => {
-                                setListings((prev) =>
-                                  prev.map((x) => (x.id === l.id ? { ...x, status: x.status === 'Available' ? 'Paused' : 'Available' } : x))
-                                )
-                              }}
+                              disabled={busy}
+                              onClick={() => void changeListingStatus(l, l.status === 'Available' ? 'Paused' : 'Available')}
                             >
                               {l.status === 'Available' ? 'Pause' : 'Publish'}
                             </button>
                             <button
-                              onClick={() => {
-                                setListings((prev) =>
-                                  prev.map((x) => (x.id === l.id ? { ...x, status: x.status === 'Maintenance' ? 'Available' : 'Maintenance' } : x))
-                                )
-                              }}
+                              disabled={busy}
+                              aria-label={l.status === 'Maintenance' ? `End maintenance for ${l.name}` : `Put ${l.name} into maintenance`}
+                              title={l.status === 'Maintenance' ? 'End maintenance' : 'Maintenance'}
+                              onClick={() => void changeListingStatus(l, l.status === 'Maintenance' ? 'Available' : 'Maintenance')}
                             >
                               <Wrench size={13} />
                             </button>
-                            <button onClick={() => {
+                            <button disabled={busy} onClick={() => {
                               setShowAddListing(false)
                               setEditingListing(l)
                             }}>
@@ -2657,18 +2893,25 @@ type ToastNotice = {
                             </button>
                             <button
                               className="mw-danger"
-                              onClick={() => setListings((prev) => prev.filter((x) => x.id !== l.id))}
+                              disabled={busy}
+                              aria-label={`Remove ${l.name}`}
+                              title="Remove listing"
+                              onClick={() => void handleRemoveListing(l)}
                             >
                               <Trash2 size={13} />
                             </button>
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
+              </div>
+            )}
           </>
         )}
 
@@ -2716,36 +2959,33 @@ type ToastNotice = {
                     />
                   </div>
                   <div className="mw-actions" style={{ marginTop: 8 }}>
-                    <button onClick={() => {
-                      setListings((prev) => prev.map((x) => (x.id === l.id ? { ...x, status: 'Available' } : x)))
+                    <button disabled={listingBusyId === l.id || l.status === 'Available'} onClick={async () => {
+                      if (!(await changeListingStatus(l, 'Available'))) return
                       addNotification({
                         title: `GPU Marked Available: ${l.name}`,
                         detail: `${l.name} (${l.gpu}) is now online and available in ${l.region}.`,
                         type: 'Marketplace',
                       })
-                      flash(`GPU "${l.name}" set to Available.`)
                     }}>
                       Set Available
                     </button>
-                    <button onClick={() => {
-                      setListings((prev) => prev.map((x) => (x.id === l.id ? { ...x, status: 'Maintenance' } : x)))
+                    <button disabled={listingBusyId === l.id || l.status === 'Maintenance'} onClick={async () => {
+                      if (!(await changeListingStatus(l, 'Maintenance'))) return
                       addNotification({
                         title: `GPU In Maintenance: ${l.name}`,
                         detail: `${l.name} (${l.gpu}) shifted to scheduled maintenance.`,
                         type: 'Marketplace',
                       })
-                      flash(`GPU "${l.name}" set to Maintenance.`)
                     }}>
                       Set Maintenance
                     </button>
-                    <button onClick={() => {
-                      setListings((prev) => prev.map((x) => (x.id === l.id ? { ...x, status: 'Paused' } : x)))
+                    <button disabled={listingBusyId === l.id || l.status === 'Paused'} onClick={async () => {
+                      if (!(await changeListingStatus(l, 'Paused'))) return
                       addNotification({
                         title: `GPU Listing Paused: ${l.name}`,
                         detail: `${l.name} lease requests paused by provider.`,
                         type: 'Marketplace',
                       })
-                      flash(`GPU "${l.name}" listing paused.`)
                     }}>
                       Pause
                     </button>
@@ -2807,66 +3047,7 @@ type ToastNotice = {
         {/* ───────────────────────────────────────────────────────────
             15. PROVIDER ANALYTICS (route === 'provider/analytics')
             ─────────────────────────────────────────────────────────── */}
-        {route === 'provider/analytics' && (
-          <>
-            <div className="mw-stat-grid">
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Cluster Utilization</span><span className="mw-icon-box"><Activity /></span></div>
-                <strong>72%</strong>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Uptime SLA</span><span className="mw-icon-box"><ShieldCheck /></span></div>
-                <strong>99.96%</strong>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Active Streams</span><span className="mw-icon-box"><Zap /></span></div>
-                <strong>1,284</strong>
-              </div>
-              <div className="mw-metric">
-                <div className="mw-metric-top"><span>Avg TTFT</span><span className="mw-icon-box"><TrendingUp /></span></div>
-                <strong>38 ms</strong>
-              </div>
-            </div>
-
-            <div className="mw-two-col">
-              <div className="mw-panel">
-                <div className="mw-panel-head">
-                  <h3>Utilization by GPU Model</h3>
-                  <span className="mw-muted">Sample telemetry</span>
-                </div>
-                {listings.map((l, i) => (
-                  <div className="mw-progress-row" key={l.id}>
-                    <div>
-                      <span>{l.name}</span>
-                      <strong>{[72, 54, 88, 64, 42][i % 5]}%</strong>
-                    </div>
-                    <div className="mw-progress">
-                      <span style={{ width: `${[72, 54, 88, 64, 42][i % 5]}%` }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="mw-panel">
-                <div className="mw-panel-head">
-                  <h3>Provider Reliability Verification</h3>
-                </div>
-                {[
-                  'Hardware health monitoring daemon installed',
-                  'Sub-10ms network interconnect verified',
-                  'Automated tenant isolation policies enabled',
-                  'Zero data retention telemetry confirmed',
-                ].map((item, idx) => (
-                  <div className="mw-check-row" key={item}>
-                    <Check size={16} />
-                    <span>{item}</span>
-                    <StatusBadge>{idx < 3 ? 'Verified' : 'Pending'}</StatusBadge>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </>
-        )}
+        {route === 'provider/analytics' && <ProviderAnalyticsView />}
 
         {route === 'provider/earnings' && <EarningsPayouts />}
 

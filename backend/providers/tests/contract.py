@@ -12,7 +12,23 @@ from typing import TYPE_CHECKING
 
 from ..base import BaseGpuProvider, ProviderUnsupportedOperationError
 from ..capabilities import ProviderCapability
-from ..types import InstanceStatusEnum, ProvisionRequest
+from ..capacity_overrides import SPOT_SUFFIX
+from ..types import GpuOffering, InstanceStatusEnum, PricingTypeEnum, ProvisionRequest
+
+
+def assert_spot_offer_ids(tc: unittest.TestCase, offerings: "list[GpuOffering]") -> None:
+    """Capacity overrides (migration 048) key a GPU by its on-demand gpu_id and match its spot offer by removing
+    '-spot': every spot offer is '{base}-spot' with an on-demand offer 'base' in the same region, and no on-demand
+    gpu_id ends in '-spot'."""
+    on_demand = {(o.gpu_id, o.region) for o in offerings if o.pricing_type != PricingTypeEnum.SPOT}
+    for offer in offerings:
+        if offer.pricing_type == PricingTypeEnum.SPOT:
+            tc.assertTrue(offer.gpu_id.endswith(SPOT_SUFFIX), f"spot offer {offer.gpu_id!r} must end in {SPOT_SUFFIX!r}")
+            base = offer.gpu_id[: -len(SPOT_SUFFIX)]
+            tc.assertIn((base, offer.region), on_demand,
+                        f"spot offer {offer.gpu_id!r} has no on-demand offer {base!r} in region {offer.region!r}")
+        else:
+            tc.assertFalse(offer.gpu_id.endswith(SPOT_SUFFIX), f"on-demand offer {offer.gpu_id!r} ends in {SPOT_SUFFIX!r}")
 
 if TYPE_CHECKING:
     _ContractBase = unittest.IsolatedAsyncioTestCase
@@ -53,6 +69,10 @@ class ProviderContractTestMixin(_ContractBase):
         health = await provider.check_api_health()
         self.assertEqual(health["provider_id"], provider.provider_id)
         self.assertIn(health["status"], {"connected", "missing_credentials", "unavailable"})
+
+    async def test_contract_spot_offer_ids(self) -> None:
+        provider = await self._create_contract_provider()
+        assert_spot_offer_ids(self, await provider.list_offerings())
 
     async def test_contract_offerings_normalized(self) -> None:
         provider = await self._create_contract_provider()

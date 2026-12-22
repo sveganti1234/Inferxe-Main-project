@@ -18,28 +18,6 @@
   background-image: none !important;
 }
 
-/* Sidebar count badges (admin accounts, roles, permissions). */
-.adm-nav__badge {
-  position: relative;
-  margin-left: auto;
-  min-width: 22px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-family: var(--cx-font-mono);
-  font-size: 0.7rem;
-  font-weight: 600;
-  text-align: center;
-  color: var(--cx-accent);
-  background: var(--cx-accent-soft);
-}
-.adm-console .cx-nav__item[aria-current='page'] .adm-nav__badge {
-  color: var(--cx-accent-ink);
-  background: rgba(0, 0, 0, 0.16);
-}
-.adm-console .is-rail .adm-nav__badge {
-  display: none;
-}
-
 /* Role chip in the account menu. */
 .adm-role-chip {
   display: inline-block;
@@ -1765,7 +1743,45 @@
 .adm-console .dash-shell.adm-console__pages .mw-metric { padding: 18px 20px; }
 .adm-console .dash-shell.adm-console__pages .mw-metric > strong { font-weight: 600; letter-spacing: -0.02em; }
 .adm-console .dash-shell.adm-console__pages .mw-gpu-card:hover { transform: translateY(-2px); }
+.adm-console .dash-shell.adm-console__pages .mw-provider-tabs {
+  background: var(--cx-surface);
+  border-color: var(--cx-border);
+  border-radius: 14px;
+}
+.adm-console[data-cx-theme='light'] .dash-shell.adm-console__pages .mw-provider-tabs {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: var(--cx-border-2);
+}
+.adm-console .dash-shell.adm-console__pages .mw-provider-tabs .dash-console-tab {
+  color: var(--cx-text-3);
+  border-radius: 10px;
+}
+.adm-console .dash-shell.adm-console__pages .mw-provider-tabs .dash-console-tab:hover {
+  color: var(--cx-text);
+}
+.adm-console .dash-shell.adm-console__pages .mw-provider-tabs .dash-console-tab.is-active {
+  background: var(--cx-accent);
+  color: var(--cx-accent-ink);
+}
 .adm-console .dash-shell.adm-console__pages .mw-panel-head { border-color: var(--cx-border) !important; }
+.adm-console .dash-shell.adm-console__pages .mw-provider-workspace-foot,
+.adm-console .dash-shell.adm-console__pages .mw-llm-row {
+  border-color: var(--cx-border) !important;
+}
+.adm-console .dash-shell.adm-console__pages .mw-llm-telemetry-cell strong,
+.adm-console .dash-shell.adm-console__pages .mw-provider-modal-kv strong,
+.adm-console .dash-shell.adm-console__pages .mw-llm-req-cell strong {
+  color: var(--cx-text) !important;
+}
+.adm-console .dash-shell.adm-console__pages .mw-provider-workspace-foot {
+  color: var(--cx-text-3) !important;
+}
+.adm-console[data-cx-theme='light'] .dash-shell.adm-console__pages .mw-llm-dir-head,
+.adm-console[data-cx-theme='light'] .dash-shell.adm-console__pages .mw-provider-dir-head {
+  background: var(--cx-surface-2) !important;
+  color: var(--cx-text-3) !important;
+  border-color: var(--cx-border) !important;
+}
 .adm-console .dash-shell.adm-console__pages .mw-toolbar h2 { font-weight: 600; letter-spacing: -0.015em; }
 
 /* Inner tiles */

@@ -27,7 +27,7 @@ from backend.notifications.db import DBConfigError, DBConnection, PoolTimeoutErr
 
 SIZE = 3
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DB_ENV_VARS = ("DB_POOL_SIZE", "DB_POOL_TIMEOUT", "DB_STATEMENT_TIMEOUT_MS")
+DB_ENV_VARS = ("DB_POOL_SIZE", "DB_POOL_MAX_IDLE", "DB_POOL_TIMEOUT", "DB_STATEMENT_TIMEOUT_MS")
 
 
 class FakeCursor:
@@ -141,8 +141,33 @@ def test_concurrency_bounded(fake_db):
         t.join(10)
     assert errors == []
     assert peak <= SIZE
-    assert len(fake_db) <= SIZE
+    # Never more than SIZE open at once; once idle, only POOL_MAX_IDLE (1) stays open to hold a pooler slot.
+    assert sum(1 for c in fake_db if not c.closed) <= 1
     assert free_slots(db.get_pool()) == SIZE
+
+
+def test_idle_connections_capped(fake_db, monkeypatch):
+    """Connections returned beyond DB_POOL_MAX_IDLE are closed, so an idle process holds few session slots."""
+    pool = db.get_pool()
+    conns = [pool.getconn() for _ in range(SIZE)]
+    for conn in conns:
+        pool.putconn(conn)
+    assert len(pool._idle) == 1 and pool._idle[0] is conns[0]
+    assert [c.closed for c in conns] == [0, 1, 1]
+    assert free_slots(pool) == SIZE
+
+    monkeypatch.setattr(db, "POOL_MAX_IDLE", 0)  # 0: nothing kept, every connection closes on return
+    conn = pool.getconn()
+    pool.putconn(conn)
+    assert conn.closed == 1 and pool._idle == []
+
+
+def test_connections_carry_application_name(monkeypatch):
+    monkeypatch.setenv("SUPABASE_DATABASE_URL", "postgresql://u:p@127.0.0.1:5432/inferxe_test")
+    monkeypatch.delenv("NOTIFICATIONS_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(db, "assert_database_target_allowed", lambda *a, **k: None)
+    assert db.get_connection_params()["application_name"] == "inferxe-notifications-db"
 
 
 def test_wait_timeout(fake_db):

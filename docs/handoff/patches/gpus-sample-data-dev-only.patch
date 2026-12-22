@@ -1,0 +1,49 @@
+diff --git a/frontend/src/features/customer/pages/GpusPage.tsx b/frontend/src/features/customer/pages/GpusPage.tsx
+index 2cc116d..51d3cca 100644
+--- a/frontend/src/features/customer/pages/GpusPage.tsx
++++ b/frontend/src/features/customer/pages/GpusPage.tsx
+@@ -73,8 +73,8 @@ export default function GpusPage() {
+   const [comparedGpuIds, setComparedGpuIds] = useState<string[]>([])
+   const [showCompareModal, setShowCompareModal] = useState(false)
+   const [showSampleData, setShowSampleData] = useState<boolean>(() => {
+-    // In test environment, default to empty when unpopulated; in browser/dev, default to showing sample capacity if live data is empty
+-    return import.meta.env.MODE !== 'test'
++    // Sample capacity only in local development (never in production builds, never in tests): it cannot be deployed.
++    return import.meta.env.DEV && import.meta.env.MODE !== 'test'
+   })
+ 
+   // Local overlay so a save/unsave is reflected immediately; cleared whenever fresh workspace data arrives.
+diff --git a/frontend/src/tests/customer/gpuMarketplaceRestoration.test.tsx b/frontend/src/tests/customer/gpuMarketplaceRestoration.test.tsx
+index 1e963e6..5b80ce9 100644
+--- a/frontend/src/tests/customer/gpuMarketplaceRestoration.test.tsx
++++ b/frontend/src/tests/customer/gpuMarketplaceRestoration.test.tsx
+@@ -121,6 +121,29 @@ describe('GPU Marketplace Restored Features', () => {
+     expect(text()).toContain('₹340/hr')
+   })
+ 
++  it('never shows sample capacity in a production build; shows it by default only in local development', async () => {
++    vi.stubEnv('DEV', false)
++    vi.stubEnv('MODE', 'production')
++    try {
++      await renderGpusPage()
++      expect(text()).not.toContain('Development Sample Dataset')
++      expect(byText('button', /Load sovereign development sample data/)).toBeFalsy()
++    } finally {
++      vi.unstubAllEnvs()
++    }
++    act(() => root!.unmount())
++    root = null
++    document.body.replaceChildren()
++    vi.stubEnv('DEV', true)
++    vi.stubEnv('MODE', 'development')
++    try {
++      await renderGpusPage()
++      expect(text()).toContain('Development Sample Dataset')
++    } finally {
++      vi.unstubAllEnvs()
++    }
++  })
++
+   it('filters hardware using quick pills (Ada Lovelace, Hopper, Available, Paused)', async () => {
+     await renderGpusPage()
+     await click(byText('button', /Load sovereign development sample data/))

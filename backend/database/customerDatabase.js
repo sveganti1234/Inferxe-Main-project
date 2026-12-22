@@ -9,14 +9,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(__dirname, '../..')
 const DB_DIR = path.join(ROOT_DIR, 'database')
 const DB_PATH = path.join(DB_DIR, 'inferxe_customers.db')
-const BACKUP_DIR = path.join(DB_DIR, 'backups')
 
-// Ensure database and backup directories exist
+// Ensure the database directory exists
 if (!fs.existsSync(DB_DIR)) {
   fs.mkdirSync(DB_DIR, { recursive: true })
-}
-if (!fs.existsSync(BACKUP_DIR)) {
-  fs.mkdirSync(BACKUP_DIR, { recursive: true })
 }
 
 let dbInstance = null
@@ -752,111 +748,6 @@ export function registerOrUpdateCustomer({
   }
 }
 
-/**
- * Synchronize existing registered customers (e.g. from Cognito user pools or registry).
- * - Deduplicates using Cognito sub and email.
- * - Prevents duplicate records.
- * - DOES NOT overwrite existing activity history, registration dates, or login timestamps.
- */
-export function syncCustomersBatch(customersList = []) {
-  const db = getDatabase()
-  const nowIso = new Date().toISOString()
-  let syncedCount = 0
-  let updatedCount = 0
-  let newCount = 0
-
-  for (const raw of customersList) {
-    const email = (raw.email || '').trim().toLowerCase()
-    if (!email) continue
-    const cognito_sub = (raw.cognito_sub || raw.sub || '').trim() || null
-
-    let existing = null
-    if (cognito_sub) {
-      existing = db.prepare('SELECT * FROM customers WHERE cognito_sub = ?').get(cognito_sub)
-    }
-    if (!existing) {
-      existing = db.prepare('SELECT * FROM customers WHERE email = ?').get(email)
-    }
-
-    if (existing) {
-      // Backfill missing fields without resetting active or historical timestamps
-      const updatedSub = cognito_sub || existing.cognito_sub
-      const updatedPhone = raw.phone_number || raw.phone || existing.phone_number
-      const updatedOrg = raw.organization || existing.organization
-      const updatedName = (raw.full_name || raw.name || '').trim() || existing.full_name
-
-      db.prepare(`
-        UPDATE customers
-        SET
-          cognito_sub = ?,
-          full_name = ?,
-          phone_number = ?,
-          organization = ?,
-          updated_at = ?
-        WHERE customer_id = ?
-      `).run(updatedSub, updatedName, updatedPhone, updatedOrg, nowIso, existing.customer_id)
-
-      updatedCount++
-    } else {
-      const customerId = `cst_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
-      const sub = cognito_sub || `sub_${crypto.randomUUID().replace(/-/g, '')}`
-      const name = (raw.full_name || raw.name || '').trim() || email.split('@')[0]
-      const regDate = raw.registration_date || raw.created_at || nowIso
-
-      db.prepare(`
-        INSERT INTO customers (
-          customer_id,
-          cognito_sub,
-          full_name,
-          email,
-          phone_number,
-          organization,
-          role,
-          registration_date,
-          last_login_at,
-          last_active_at,
-          last_heartbeat_at,
-          account_status,
-          login_count,
-          created_at,
-          updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        customerId,
-        sub,
-        name,
-        email,
-        raw.phone_number || raw.phone || null,
-        raw.organization || null,
-        raw.role || 'customer',
-        regDate,
-        raw.last_login_at || null,
-        raw.last_active_at || regDate,
-        raw.last_heartbeat_at || regDate,
-        raw.account_status || 'active',
-        raw.login_count || (raw.last_login_at ? 1 : 0),
-        regDate,
-        nowIso,
-      )
-
-      logCustomerActivity({
-        customer_id: customerId,
-        event_type: 'registration',
-        event_timestamp: regDate,
-        metadata: {
-          source: 'Cognito Customer Sync',
-          synced_at: nowIso,
-        },
-      })
-
-      newCount++
-    }
-    syncedCount++
-  }
-
-  return { ok: true, syncedCount, updatedCount, newCount }
-}
-
 // In-memory heartbeat cache to debounce high-frequency database writes (avoids excessive writes while staying lightweight)
 const lastHeartbeatCache = new Map()
 
@@ -1194,83 +1085,6 @@ export function exportCustomersToCsv() {
   }
 
   return lines.join('\r\n')
-}
-
-/**
- * Create a timestamped backup of the SQLite database.
- */
-export function backupDatabase() {
-  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19)
-  const backupFileName = `inferxe_customers_backup_${timestamp}.db`
-  const backupFilePath = path.join(BACKUP_DIR, backupFileName)
-
-  const db = getDatabase()
-  // Run PRAGMA wal_checkpoint to ensure all WAL pages are committed and truncated
-  try {
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
-  } catch {}
-
-  const activePath = getDatabasePath()
-  fs.copyFileSync(activePath, backupFilePath)
-  const stats = fs.statSync(backupFilePath)
-
-  return {
-    ok: true,
-    backupFile: backupFileName,
-    backupPath: backupFilePath,
-    sizeBytes: stats.size,
-    timestamp: new Date().toISOString(),
-  }
-}
-
-/**
- * Restore customer database from an existing backup file.
- */
-export function restoreDatabase(backupFileName) {
-  const cleanFileName = path.basename(backupFileName)
-  const backupFilePath = path.join(BACKUP_DIR, cleanFileName)
-
-  if (!fs.existsSync(backupFilePath)) {
-    throw new Error(`Backup file not found: ${cleanFileName}`)
-  }
-
-  const stats = fs.statSync(backupFilePath)
-  if (stats.size === 0) {
-    throw new Error('Backup file is empty')
-  }
-
-  // Close active connection
-  if (dbInstance) {
-    try {
-      dbInstance.exec('PRAGMA wal_checkpoint(TRUNCATE);')
-      dbInstance.close()
-    } catch {}
-    dbInstance = null
-  }
-
-  const activePath = getDatabasePath()
-  // Remove existing WAL & SHM files to ensure clean state
-  try {
-    if (fs.existsSync(activePath + '-wal')) fs.unlinkSync(activePath + '-wal')
-    if (fs.existsSync(activePath + '-shm')) fs.unlinkSync(activePath + '-shm')
-  } catch {}
-
-  // Overwrite active database with backup file
-  fs.copyFileSync(backupFilePath, activePath)
-
-  // Re-open and verify restored database
-  const restoredDb = getDatabase()
-  try {
-    restoredDb.exec('REINDEX;')
-  } catch {}
-  const countRow = restoredDb.prepare('SELECT COUNT(*) AS count FROM customers').get()
-
-  return {
-    ok: true,
-    restoredFrom: cleanFileName,
-    customerCount: countRow?.count || 0,
-    timestamp: new Date().toISOString(),
-  }
 }
 
 /**

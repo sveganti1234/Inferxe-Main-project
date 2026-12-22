@@ -1,0 +1,359 @@
+diff --git a/backend/inference/wallet_billing.py b/backend/inference/wallet_billing.py
+index 3bab6bd..4eabfab 100644
+--- a/backend/inference/wallet_billing.py
++++ b/backend/inference/wallet_billing.py
+@@ -452,6 +452,37 @@ def release_gpu_deployment(
+     return row if isinstance(row, dict) else {"reservation_id": reservation_id, "status": "released"}
+ 
+ 
++def reserve_coupon(rpc: Any, *, user_id: str, code: str, base_inr: Decimal, reservation_key: str) -> Dict[str, Any]:
++    """Reserve one use of `code` in the database (045 coupon_reserve: row lock, limits, database time).
++
++    Raises BillingError; callers must treat any error as "coupon not applied" (fail closed)."""
++    row = rpc.call(
++        "coupon_reserve",
++        {
++            "p_user_id": user_id,
++            "p_code": code,
++            "p_base_inr": str(settle_amount(base_inr)),
++            "p_reservation_key": reservation_key,
++            "p_portal_scope": "gpu",
++        },
++    )
++    if not isinstance(row, dict) or not row.get("redemption_id"):
++        raise BillingError(503, "Coupon service returned an invalid response.")
++    return row
++
++
++def attach_coupon(rpc: Any, *, user_id: str, redemption_id: str, deployment_id: str) -> None:
++    """Link a reserved coupon use to its deployment (settle/release find it by deployment_id)."""
++    rpc.call("coupon_attach_redemption", {
++        "p_user_id": user_id, "p_redemption_id": redemption_id, "p_deployment_id": deployment_id, "p_order_id": None,
++    })
++
++
++def release_coupon(rpc: Any, *, user_id: str, redemption_id: str) -> None:
++    """Give a reserved coupon use back (the hold or the launch failed). Idempotent."""
++    rpc.call("coupon_release_redemption", {"p_user_id": user_id, "p_redemption_id": redemption_id})
++
++
+ class InferenceBill:
+     """One customer request: one hold, settled or released exactly once whatever the attempts and threads do."""
+ 
+diff --git a/backend/inference/gpu_deployment_service.py b/backend/inference/gpu_deployment_service.py
+index 95a0dde..25ccd12 100644
+--- a/backend/inference/gpu_deployment_service.py
++++ b/backend/inference/gpu_deployment_service.py
+@@ -528,6 +528,34 @@ class GpuDeploymentService:
+         except ValueError:
+             return None
+ 
++    @staticmethod
++    def _reserve_coupon_or_refuse(rpc: Any, *, user_id: str, code: str, base_inr: Decimal, quoted_discount: Decimal,
++                                  reservation_key: str) -> str:
++        """Reserve the coupon in the database or refuse the request (fail closed); returns the redemption id."""
++        try:
++            row = wallet_billing.reserve_coupon(rpc, user_id=user_id, code=code, base_inr=base_inr,
++                                                reservation_key=reservation_key)
++        except BillingError as err:
++            if str(err.code or "").startswith("IXC"):
++                raise DeploymentRequestError(f"Coupon code '{code}' cannot be applied: {err}") from err
++            logger.warning("Coupon reservation failed for %s (%s); refusing the coupon.", code, err.code or err.status_code)
++            raise DeploymentRequestError(
++                f"Coupon code '{code}' could not be verified right now. Try again, or deploy without the coupon."
++            ) from err
++        if Decimal(str(row.get("discount_amount_inr"))) != quoted_discount:
++            GpuDeploymentService._release_coupon_quietly(rpc, user_id, str(row["redemption_id"]))
++            raise DeploymentRequestError(f"Coupon code '{code}' terms changed. Refresh the quote and try again.")
++        return str(row["redemption_id"])
++
++    @staticmethod
++    def _release_coupon_quietly(rpc: Any, user_id: str, redemption_id: Optional[str]) -> None:
++        if not redemption_id or rpc is None:
++            return
++        try:
++            wallet_billing.release_coupon(rpc, user_id=user_id, redemption_id=redemption_id)
++        except Exception as err:  # noqa: BLE001 - an unlinked reservation stops counting after 1 hour (045)
++            logger.warning("Could not release coupon redemption %s (%s).", redemption_id, type(err).__name__)
++
+     def _validate_and_compute_quote(
+         self,
+         *,
+@@ -893,6 +921,7 @@ class GpuDeploymentService:
+         reserved_until_iso: Optional[str] = None
+         billing_mode: Optional[str] = None
+         clean_coupon = (coupon_code or "").strip().upper() or None
++        coupon_redemption_id: Optional[str] = None
+         wallet_rpc = self._active_wallet_rpc()
+ 
+         if duration_hours is not None:
+@@ -908,20 +937,31 @@ class GpuDeploymentService:
+                 raise BillingError(503, "Wallet billing service is unavailable to authorize this reservation.")
+             ttl_seconds = int(duration_hours) * 3600 + wallet_billing.GPU_SETTLEMENT_BUFFER_SECONDS
+             hold_ref = f"gpu:{idempotency_key}" if idempotency_key else f"gpu:{deployment_id}"
+-            hold_row = wallet_billing.reserve_gpu_deployment(
+-                wallet_rpc,
+-                user_id=user_id,
+-                reference=hold_ref,
+-                amount_inr=total_hold,
+-                ttl_seconds=ttl_seconds,
+-                metadata={
+-                    "deployment_id": deployment_id,
+-                    "offer_id": resolved_offer_id,
+-                    "duration_hours": int(duration_hours),
+-                    "coupon_code": clean_coupon,
+-                    "hourly_rate_inr": prepaid_quote["hourly_rate_inr"],
+-                },
+-            )
++            if clean_coupon:
++                # The database decides (045): one locked, limit-checked use, reserved before any money is held.
++                coupon_redemption_id = self._reserve_coupon_or_refuse(
++                    wallet_rpc, user_id=user_id, code=clean_coupon,
++                    base_inr=Decimal(str(prepaid_quote["base_cost_inr"])), quoted_discount=discount_dec,
++                    reservation_key=hold_ref,
++                )
++            try:
++                hold_row = wallet_billing.reserve_gpu_deployment(
++                    wallet_rpc,
++                    user_id=user_id,
++                    reference=hold_ref,
++                    amount_inr=total_hold,
++                    ttl_seconds=ttl_seconds,
++                    metadata={
++                        "deployment_id": deployment_id,
++                        "offer_id": resolved_offer_id,
++                        "duration_hours": int(duration_hours),
++                        "coupon_code": clean_coupon,
++                        "hourly_rate_inr": prepaid_quote["hourly_rate_inr"],
++                    },
++                )
++            except Exception:
++                self._release_coupon_quietly(wallet_rpc, user_id, coupon_redemption_id)
++                raise
+             reservation_id = str(hold_row["reservation_id"])
+             reserved_until_iso = (datetime.now(timezone.utc) + timedelta(hours=int(duration_hours))).isoformat()
+             billing_mode = "prepaid_hold"
+@@ -1006,6 +1046,7 @@ class GpuDeploymentService:
+                     wallet_billing.release_gpu_deployment(wallet_rpc, user_id=user_id, reservation_id=reservation_id, reason="deployment conflict")
+                 except Exception:
+                     pass
++            self._release_coupon_quietly(wallet_rpc, user_id, coupon_redemption_id)
+             raise
+         except Exception:
+             if reservation_id and wallet_rpc is not None:
+@@ -1013,21 +1054,17 @@ class GpuDeploymentService:
+                     wallet_billing.release_gpu_deployment(wallet_rpc, user_id=user_id, reservation_id=reservation_id, reason="deployment creation failed")
+                 except Exception:
+                     pass
++            self._release_coupon_quietly(wallet_rpc, user_id, coupon_redemption_id)
+             raise
+ 
+-        if clean_coupon and prepaid_quote is not None:
+-            rec_redemption = getattr(self.repo, "record_coupon_redemption", None)
+-            if callable(rec_redemption):
+-                try:
+-                    rec_redemption({
+-                        "user_id": user_id,
+-                        "coupon_code": clean_coupon,
+-                        "deployment_id": deployment_id,
+-                        "discount_amount_inr": discount_for_redemption,
+-                        "status": "reserved",
+-                    })
+-                except Exception as err:  # noqa: BLE001
+-                    logger.warning("Could not record coupon redemption for %s (%s).", deployment_id, type(err).__name__)
++        if coupon_redemption_id and wallet_rpc is not None:
++            try:
++                wallet_billing.attach_coupon(wallet_rpc, user_id=user_id, redemption_id=coupon_redemption_id,
++                                             deployment_id=deployment_id)
++            except Exception as err:  # noqa: BLE001
++                # The use stays reserved (and counted for 1 hour) but settlement cannot mark it applied: log loudly.
++                logger.error("Could not link coupon redemption %s to deployment %s (%s).",
++                             coupon_redemption_id, deployment_id, type(err).__name__)
+ 
+         emit_deployment_lifecycle_notification(
+             "initiated",
+diff --git a/backend/inference/supabase_deployments.py b/backend/inference/supabase_deployments.py
+index 0cdf066..1b4ba06 100644
+--- a/backend/inference/supabase_deployments.py
++++ b/backend/inference/supabase_deployments.py
+@@ -261,8 +261,9 @@ class SupabaseDeploymentRepository:
+                 },
+                 table="coupon_redemptions",
+             ))
+-        except DeploymentStoreError:
+-            return {"total": 0, "user": 0}
++        except DeploymentStoreError as err:
++            # Fail closed: an unreadable count must never look like "unused" (the quote then refuses the coupon).
++            raise DeploymentStoreUnavailableError("Coupon usage could not be read.") from err
+         total = len(rows)
+         user_cnt = sum(1 for r in rows if user_id and r.get("user_id") == user_id)
+         return {"total": total, "user": user_cnt}
+diff --git a/backend/inference/tests/test_gpu_prepaid_billing.py b/backend/inference/tests/test_gpu_prepaid_billing.py
+index 1a1cbd8..e8f1f64 100644
+--- a/backend/inference/tests/test_gpu_prepaid_billing.py
++++ b/backend/inference/tests/test_gpu_prepaid_billing.py
+@@ -9,7 +9,7 @@ import sys
+ import unittest
+ import uuid
+ from datetime import datetime, timedelta, timezone
+-from decimal import Decimal
++from decimal import ROUND_HALF_UP, Decimal
+ from pathlib import Path
+ from unittest.mock import AsyncMock, patch
+ 
+@@ -160,12 +160,15 @@ class InMemoryPrepaidRepo(InMemoryDeploymentRepo):
+ class FakeWalletRpc:
+     """In-memory atomic wallet hold/settle/release ledger matching 025/037 semantics."""
+ 
+-    def __init__(self, balances=None):
++    def __init__(self, balances=None, repo=None):
+         self.balances = {k: Decimal(str(v)) for k, v in (balances or {"alice": "5000.00"}).items()}
+         self.reservations = {}
+         self.by_ref = {}
+         self.calls = []
+         self.fail_missing_037 = False
++        self.repo = repo  # coupon functions (045) read/write repo.coupons / repo.redemptions, like the database does
++        self.coupon_keys = {}
++        self.coupon_error = None  # e.g. BillingError(503, "connection lost") to simulate a store failure
+ 
+     def balance_summary(self, user_id):
+         bal = self.balances.get(user_id, Decimal("0.00"))
+@@ -280,15 +283,72 @@ class FakeWalletRpc:
+             res["released_amount"] = res["amount"]
+             return {"reservation_id": res_id, "status": "released", "released_amount": str(res["amount"])}
+ 
++        if function in ("coupon_reserve", "coupon_attach_redemption", "coupon_release_redemption"):
++            return self._coupon(function, args)
++
+         raise BillingError(503, f"Unexpected function {function}")
+ 
++    def _coupon(self, function, args):
++        """In-memory mirror of 045 (limits over reserved+applied uses; idempotent by reservation key)."""
++        if self.repo is None:
++            raise BillingError(503, f"function public.{function} does not exist", "42883")
++        if self.coupon_error is not None:
++            raise self.coupon_error
++        uid = args["p_user_id"]
++        if function == "coupon_reserve":
++            code = str(args["p_code"]).strip().upper()
++            base = Decimal(str(args["p_base_inr"]))
++            key = (uid, args["p_reservation_key"])
++            c = self.repo.coupons.get(code)
++            if not c or not c.get("is_active", True) or str(c.get("portal_scope") or "gpu") not in ("gpu", "all"):
++                raise BillingError(400, f"coupon {code} is not valid", "IXC01")
++            if key in self.coupon_keys:
++                row = self.repo.redemptions[self.coupon_keys[key]]
++                return {"redemption_id": row["id"], "coupon_code": code, "discount_amount_inr": str(row["discount_amount_inr"]),
++                        "created": False}
++            live = [r for r in self.repo.redemptions.values()
++                    if r["coupon_code"] == code and r["status"] in ("reserved", "applied")]
++            counts = {"total": len(live), "user": sum(1 for r in live if r["user_id"] == uid)}
++            if c.get("max_uses") is not None and counts["total"] >= int(c["max_uses"]):
++                raise BillingError(409, f"coupon {code} has reached its usage limit", "IXC04")
++            if c.get("per_user_limit") is not None and counts["user"] >= int(c["per_user_limit"]):
++                raise BillingError(409, f"coupon {code} has reached its per-user limit", "IXC05")
++            value = Decimal(str(c["discount_value"]))
++            if c["discount_type"] == "percent":
++                disc = (base * value / Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
++                if c.get("max_discount_inr") is not None:
++                    disc = min(disc, Decimal(str(c["max_discount_inr"])))
++            else:
++                disc = value
++            disc = min(disc, base)
++            rid = str(uuid.uuid4())
++            self.repo.redemptions[rid] = {"id": rid, "user_id": uid, "coupon_code": code, "deployment_id": None,
++                                          "discount_amount_inr": disc, "status": "reserved"}
++            self.coupon_keys[key] = rid
++            return {"redemption_id": rid, "coupon_code": code, "discount_amount_inr": str(disc), "created": True}
++        rid = args["p_redemption_id"]
++        row = next((r for r in self.repo.redemptions.values() if r.get("id") == rid and r["user_id"] == uid), None)
++        if function == "coupon_attach_redemption":
++            if row is None:
++                return False
++            for k, v in list(self.repo.redemptions.items()):
++                if v is row:
++                    del self.repo.redemptions[k]
++            row["deployment_id"] = args["p_deployment_id"]
++            self.repo.redemptions[args["p_deployment_id"]] = row  # the in-memory repo keys redemptions by deployment
++            return True
++        if row is not None and row["status"] == "reserved":
++            row["status"] = "released"
++            return True
++        return False
++
+ 
+ class TestGpuPrepaidBillingFlow(unittest.TestCase):
+     def setUp(self):
+         self.repo = InMemoryPrepaidRepo()
+         self.ssh_repo = FakeSshRepo()
+         self.registry = ProviderRegistry(enabled=["mock"], discover_plugins=False)
+-        self.wallet = FakeWalletRpc({"alice": "10000.00"})
++        self.wallet = FakeWalletRpc({"alice": "10000.00"}, repo=self.repo)
+         self.service = GpuDeploymentService(
+             repo=self.repo,
+             ssh_repo=self.ssh_repo,
+@@ -468,6 +528,64 @@ class TestGpuPrepaidBillingFlow(unittest.TestCase):
+         self.assertEqual(self.wallet.balance_summary("alice")["balance_inr"], Decimal("10000.00"))
+         self.assertEqual(self.repo.count_coupon_redemptions("INFERXE10", "alice"), {"total": 0, "user": 0})
+ 
++    def _launch(self, key, coupon="INFERXE10"):
++        return self.client.post(
++            "/api/v1/gpu/deployments",
++            headers=self.auth,
++            json={"name": key, "model_name": "m", "gpu_id": "l4", "duration_hours": 4, "coupon_code": coupon, "idempotency_key": key},
++        )
++
++    def test_coupon_is_reserved_in_the_database_before_the_wallet_hold(self):
++        resp = self._launch("k-order-1")
++        self.assertEqual(resp.status_code, 201, resp.text)
++        names = [c[0] for c in self.wallet.calls]
++        self.assertLess(names.index("coupon_reserve"), names.index("wallet_reserve"))
++        self.assertLess(names.index("wallet_reserve"), names.index("coupon_attach_redemption"))
++        dep_id = resp.json()["id"]
++        self.assertEqual(self.repo.redemptions[dep_id]["deployment_id"], dep_id)
++        self.assertEqual(self.repo.count_coupon_redemptions("INFERXE10", "alice"), {"total": 1, "user": 1})
++
++    def test_coupon_store_failure_refuses_the_coupon_and_holds_nothing(self):
++        self.wallet.coupon_error = BillingError(503, "connection lost")
++        resp = self._launch("k-store-down")
++        self.assertEqual(resp.status_code, 400, resp.text)
++        self.assertIn("could not be verified", resp.text)
++        self.assertNotIn("wallet_reserve", [c[0] for c in self.wallet.calls])
++        self.assertEqual(self.wallet.balance_summary("alice")["held_amount_inr"], Decimal("0.00"))
++
++    def test_coupon_function_missing_fails_closed(self):
++        self.wallet.repo = None  # 045 not applied: coupon_reserve does not exist
++        resp = self._launch("k-no-045")
++        self.assertEqual(resp.status_code, 400, resp.text)
++        self.assertNotIn("wallet_reserve", [c[0] for c in self.wallet.calls])
++        no_coupon = self._launch("k-no-045-plain", coupon=None)
++        self.assertEqual(no_coupon.status_code, 201, no_coupon.text)  # deploying without a coupon still works
++
++    def test_database_coupon_limit_refuses_before_the_hold(self):
++        self.repo.coupons["ONCE"] = {"code": "ONCE", "discount_type": "percent", "discount_value": 5, "is_active": True,
++                                     "portal_scope": "gpu", "per_user_limit": 1, "min_subtotal_inr": 0}
++        self.assertEqual(self._launch("k-once-1", coupon="ONCE").status_code, 201)
++        with patch.object(self.repo, "count_coupon_redemptions", return_value={"total": 0, "user": 0}):
++            # the quote's early count is stale (concurrent request): the database still refuses
++            second = self._launch("k-once-2", coupon="ONCE")
++        self.assertEqual(second.status_code, 400, second.text)
++        self.assertEqual(len([c for c in self.wallet.calls if c[0] == "wallet_reserve"]), 1)
++
++    def test_insufficient_balance_releases_the_reserved_coupon(self):
++        self.wallet.balances["alice"] = Decimal("1.00")
++        resp = self._launch("k-poor-wallet")
++        self.assertEqual(resp.status_code, 402, resp.text)
++        self.assertEqual(self.repo.count_coupon_redemptions("INFERXE10", "alice"), {"total": 0, "user": 0})
++
++    def test_postgrest_coupon_count_error_is_not_zero(self):
++        from inference.supabase_deployments import (
++            DeploymentStoreError, DeploymentStoreUnavailableError, SupabaseDeploymentRepository,
++        )
++        repo = SupabaseDeploymentRepository.__new__(SupabaseDeploymentRepository)
++        with patch.object(SupabaseDeploymentRepository, "_request", side_effect=DeploymentStoreError("down"), create=True):
++            with self.assertRaises(DeploymentStoreUnavailableError):
++                repo.count_coupon_redemptions("INFERXE10", "alice")
++
+     def test_reconciler_expires_reserved_deployment_and_settles_capped_duration(self):
+         created = self.service.create(
+             user_id="alice",

@@ -56,9 +56,9 @@ class TestAdminGpuPriceUpdate:
         mock_cur.fetchone.side_effect = [
             {"id": "gpu-101", "name": "NVIDIA L40S", "price": 100.0, "region": "Mumbai, IN"},
         ]
-        # Mock users for customer and admin queries
+        # Mock active customers (profiles) and admin queries
         mock_cur.fetchall.side_effect = [
-            [{"id": "usr_cust_01"}, {"id": "usr_cust_02"}],  # customers
+            [{"user_id": "usr_cust_01"}, {"user_id": "usr_cust_02"}],  # profiles (customers)
             [{"id": "ab4948d8-55ed-4448-9d16-8c9801f43dc1"}],  # admin_users
         ]
 
@@ -94,6 +94,74 @@ class TestAdminGpuPriceUpdate:
             assert admin_call["related_entity_id"] == "gpu-101"
 
             mock_conn.commit.assert_called_once()
+
+    def _run_price_update(self, mock_cur, **kwargs):
+        mock_conn = MagicMock()
+        mock_conn.cursor.return_value = mock_cur
+        with patch("backend.notifications.service.DBConnection") as mock_db, \
+             patch.object(NotificationService, "record_outbox_event", return_value=("evt", False)), \
+             patch.object(NotificationService, "_ensure_admin_profile", return_value=True), \
+             patch.object(NotificationService, "_broadcast_notifications", return_value=1) as mock_broadcast:
+            mock_db.return_value.__enter__.return_value = mock_conn
+            res = NotificationService.process_gpu_price_update(admin_user_id="adm-001", **kwargs)
+        sqls = [c[0][0] for c in mock_cur.execute.call_args_list]
+        return res, mock_conn, mock_broadcast, sqls
+
+    def test_price_update_uses_caller_listing_name_and_previous_price(self):
+        """A gpu_listings uuid unknown to gpu_inventory is notified with the real name/price, not defaults."""
+        mock_cur = MagicMock()
+        mock_cur.fetchall.side_effect = [[{"user_id": "cust-1"}], [{"id": "adm-001"}]]
+        res, conn, broadcast, sqls = self._run_price_update(
+            mock_cur,
+            gpu_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            new_price=125.0,
+            gpu_name="NVIDIA L40S",
+            old_price=100.0,
+            idempotency_key="k1",
+        )
+        assert res["status"] == "success"
+        assert res["old_price"] == 100.0
+        customer_call = broadcast.call_args_list[0]
+        assert customer_call[0][1] == ["cust-1"]
+        assert "NVIDIA L40S" in customer_call[1]["message"] and "₹100" in customer_call[1]["message"]
+        assert "H100" not in customer_call[1]["message"]
+        assert not any("SELECT id, name, price, region FROM gpu_inventory" in s for s in sqls)
+        assert not any("INSERT INTO gpu_inventory" in s for s in sqls)
+        assert any("FROM profiles WHERE role = 'customer'" in s for s in sqls)
+        assert not any("FROM users WHERE role = 'customer'" in s for s in sqls)
+        conn.commit.assert_called_once()
+
+    def test_price_update_skips_unknown_gpu_without_inventing_values(self):
+        """No name/old price and no gpu_inventory row: skipped and rolled back, nothing fabricated or sent."""
+        mock_cur = MagicMock()
+        mock_cur.fetchone.return_value = None
+        res, conn, broadcast, sqls = self._run_price_update(
+            mock_cur, gpu_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", new_price=90.0, idempotency_key="k2",
+        )
+        assert res["status"] == "skipped"
+        broadcast.assert_not_called()
+        assert not any("INSERT INTO gpu_inventory" in s for s in sqls)
+        conn.rollback.assert_called_once()
+        conn.commit.assert_not_called()
+
+    def test_price_update_has_no_placeholder_customer(self):
+        """With no active customers, nobody is targeted (no usr_demo_customer fallback)."""
+        mock_cur = MagicMock()
+        mock_cur.fetchall.side_effect = [[], [{"id": "adm-001"}]]
+        res, _, broadcast, _ = self._run_price_update(
+            mock_cur, gpu_id="cccccccc-cccc-4ccc-8ccc-cccccccccccc", new_price=80.0,
+            gpu_name="NVIDIA L4", old_price=60.0, idempotency_key="k3",
+        )
+        assert res["status"] == "success"
+        assert broadcast.call_args_list[0][0][1] == []
+
+    def test_price_update_route_passes_listing_name_and_previous_price(self):
+        req = router.PriceUpdateRequest(gpu_id="x", new_price=125, gpu_name="NVIDIA L40S", old_price=100)
+        admin = MagicMock(user_id="adm-001")
+        with patch.object(NotificationService, "process_gpu_price_update", return_value={"status": "success"}) as proc:
+            router.update_gpu_price(req, admin)
+        assert proc.call_args.kwargs["gpu_name"] == "NVIDIA L40S"
+        assert proc.call_args.kwargs["old_price"] == 100
 
     def test_process_gpu_price_update_noop_when_identical_price(self):
         """Verifies no-op when new_price equals old_price."""

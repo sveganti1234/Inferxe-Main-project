@@ -72,6 +72,7 @@ class FakeCursor:
                 {"column_name": "transaction_type", "data_type": "text"},
                 {"column_name": "source", "data_type": "character varying"},
                 {"column_name": "transaction_reference", "data_type": "text"},
+                {"column_name": "order_id", "data_type": "uuid"},
             ]
         elif s.startswith("SELECT id, status FROM notification_outbox"):
             key = params[0]
@@ -489,3 +490,61 @@ def test_reservation_endpoints_validate_inputs_and_map_errors(fake_wallet_db, mo
             )
         )
     assert bad_uuid.value.status_code == 400
+
+
+ORDER_ID = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff"
+
+
+def _order_debit_lookup(monkeypatch, db):
+    """The router's own DBConnection (duplicate lookup) reads the same fake ledger."""
+    class Cur:
+        def execute(self, sql, params):
+            key, uid = params
+            self._row = next(((r["id"],) for r in db.transaction_rows.values()
+                              if r.get("idempotency_key") == key and r["user_id"] == uid), None)
+
+        def fetchone(self):
+            return self._row
+
+    class Conn:
+        def __enter__(self):
+            return SimpleNamespace(cursor=lambda *a, **k: Cur())
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(wallet_router_mod, "DBConnection", lambda *a, **k: Conn())
+
+
+def test_order_debit_charges_once_and_links_the_order(fake_wallet_db, monkeypatch):
+    _order_debit_lookup(monkeypatch, fake_wallet_db)
+    req = wallet_router_mod.InternalOrderWalletDebitRequest(user_id="u1", order_id=ORDER_ID, amount=100.0, description="GPU reservation ORD-1")
+    res = wallet_router_mod.internal_order_wallet_debit(req)
+    assert res["status"] == "success"
+    tx = fake_wallet_db.transaction_rows[res["transaction_id"]]
+    assert (tx["transaction_type"], tx["direction"], tx["source"]) == ("usage_charge", "debit", "order")
+    assert tx["transaction_reference"] == f"order:{ORDER_ID}"
+    assert tx["order_id"] == ORDER_ID
+    assert tx["idempotency_key"] == f"order:{ORDER_ID}:charge"
+    assert fake_wallet_db.balance == Decimal("50.00")
+    # a retry of the same order is not charged again and reports the original charge
+    again = wallet_router_mod.internal_order_wallet_debit(req)
+    assert again == {"status": "success", "transaction_id": res["transaction_id"], "duplicate": True}
+    assert fake_wallet_db.balance == Decimal("50.00")
+    assert len(fake_wallet_db.transaction_rows) == 1
+
+
+def test_order_debit_refuses_more_than_the_balance_with_402(fake_wallet_db, monkeypatch):
+    _order_debit_lookup(monkeypatch, fake_wallet_db)
+    req = wallet_router_mod.InternalOrderWalletDebitRequest(user_id="u1", order_id=ORDER_ID, amount=150.01)
+    with pytest.raises(HTTPException) as exc:
+        wallet_router_mod.internal_order_wallet_debit(req)
+    assert exc.value.status_code == 402
+    assert fake_wallet_db.balance == Decimal("150.00")
+    assert fake_wallet_db.transaction_rows == {}
+
+
+def test_order_debit_validates_the_order_id_and_amount():
+    for bad in ({"order_id": "not-a-uuid", "amount": 1}, {"order_id": ORDER_ID, "amount": 0}, {"order_id": ORDER_ID, "amount": -5}):
+        with pytest.raises(Exception):
+            wallet_router_mod.InternalOrderWalletDebitRequest(user_id="u1", **bad)

@@ -41,6 +41,13 @@ def _make_internal_headers(secret: str, ts: int | None = None) -> dict[str, str]
     }
 
 
+# 8001 writes through its SQLAlchemy engine's pool (never the notifications pool): a pooled connection
+# whose driver_connection is the fake psycopg2 connection.
+def _engine_over(conn):
+    pooled = type("Pooled", (), {"driver_connection": conn, "close": lambda self: None})()
+    return type("Engine", (), {"raw_connection": lambda self: pooled})()
+
+
 class TestPhase1RoutingAndProfileSync(unittest.TestCase):
     def test_sync_customer_profile_endpoint_creates_and_updates_profile(self):
         client = TestClient(app)
@@ -165,8 +172,7 @@ class TestPhase1RoutingAndProfileSync(unittest.TestCase):
         cur = _MissingProfileCursor()
         conn = _Conn(cur)
 
-        with patch("backend.notifications.db._resolve_notifications_dsn", return_value="postgresql://u:p@127.0.0.1:5432/db"), \
-                patch("backend.notifications.db.DBConnection", lambda **_: conn), \
+        with patch.object(inf_notif, "_shared_notifications_engine", return_value=_engine_over(conn)), \
                 self.assertLogs("inferxe.notifications.helper", level=logging.ERROR) as cm:
             result = inf_notif.insert_customer_notification_safe(
                 user_id="unsynced-user",
@@ -214,8 +220,7 @@ class TestPhase1RoutingAndProfileSync(unittest.TestCase):
         cur = _ValidProfileCursor()
         conn = _Conn(cur)
 
-        with patch("backend.notifications.db._resolve_notifications_dsn", return_value="postgresql://u:p@127.0.0.1:5432/db"), \
-                patch("backend.notifications.db.DBConnection", lambda **_: conn), \
+        with patch.object(inf_notif, "_shared_notifications_engine", return_value=_engine_over(conn)), \
                 patch.object(notif_service.NotificationService, "_create_notification_internal", return_value="notif-uuid-1") as mock_create:
             result = inf_notif.insert_customer_notification_safe(
                 user_id="synced-cust-1",

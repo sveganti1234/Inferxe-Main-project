@@ -174,9 +174,16 @@ export default function LlmHealthDashboard() {
         offset: 0,
       })
       setHistory(histRes.items)
-      setBanner(
-        `Health check completed: ${res.healthy_count} healthy, ${res.degraded_count} degraded, ${res.unhealthy_count} unhealthy.`,
-      )
+      if (res.persisted === false) {
+        setBanner(
+          res.persistence_warning ||
+            'Health check completed, but saving history to the database failed.',
+        )
+      } else {
+        setBanner(
+          `Health check completed: ${res.healthy_count} healthy, ${res.degraded_count} degraded, ${res.unhealthy_count} unhealthy.`,
+        )
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to run LLM health check.')
     } finally {

@@ -79,7 +79,7 @@ describe('Continuous Company page, Scroll Spy, and Contact', () => {
     expect(directCompanyLink?.textContent?.trim()).toBe('Company')
 
     const dropdownButtons = Array.from(nav!.querySelectorAll('button.nav__link')).map((b) => b.textContent?.trim())
-    expect(dropdownButtons).toEqual(['Product'])
+    expect(dropdownButtons).toEqual(['Product', 'Pricing'])
   })
 
   it('renders all 7 modules in exact order on one continuous Company page with Overview active at top', async () => {

@@ -8,7 +8,7 @@
  */
 import { formatCurrency, toFiniteNumber } from './selectors'
 import type { GpuDeployment, GpuOffering, GpuProviderStatus } from './serviceClients'
-import type { CustomerWorkspace } from './types'
+import type { CustomerWorkspace, Deployment } from './types'
 
 export interface ListingView {
   id: string
@@ -720,193 +720,24 @@ export interface OrderView {
   currency: string
   status: OrderStatus
   deploymentId: string | null
+  /** Linked to a deployment: the deployment service owns its status and settlement; it is never cancelled from Orders. */
+  deploymentManaged: boolean
+  /** Completed because the deployment's reserved time ran out (shown as "Ended"). */
+  ended: boolean
   details: Record<string, any>
   createdAt: string | null
   updatedAt: string | null
 }
 
-export const SAMPLE_ORDERS: OrderView[] = [
-  {
-    id: 'ord-8492-uuid',
-    orderNumber: 'ORD-8492',
-    workload: 'Qwen 2.5 7B',
-    hardware: '1x NVIDIA L4',
-    workloadHardware: 'Qwen 2.5 7B · 1x NVIDIA L4',
-    datacenterFacility: 'Yotta NM1 (Mumbai)',
-    orderDate: '10 Oct 2026',
-    orderDateIso: '2026-10-10T14:30:00Z',
-    duration: '24 hours',
-    durationMinutes: 1440,
-    estimatedCost: '₹1,440',
-    estimatedCostNum: 1440,
-    actualCost: '₹1,440',
-    actualCostNum: 1440,
-    currency: 'INR',
-    status: 'running',
-    deploymentId: 'dep_1',
-    details: {
-      gpu_model: '1x NVIDIA L4',
-      workload: 'Qwen 2.5 7B',
-      datacenter: 'Yotta NM1 (Mumbai)',
-      specs: '24GB VRAM · 300 GB/s · PCIe Gen 4',
-      start_date: '10 Oct 2026, 14:30',
-      end_date: '11 Oct 2026, 14:30',
-      duration: '24 hours',
-      estimated_cost: '₹1,440',
-      actual_cost: '₹1,440',
-      payment_method: 'Prepaid Wallet',
-      payment_status: 'Active Debit',
-      transaction_id: 'TX-1048',
-      invoice_number: 'INV-2026-08492',
-    },
-    createdAt: '2026-10-10T14:30:00Z',
-    updatedAt: '2026-10-10T14:30:00Z',
-  },
-  {
-    id: 'ord-8431-uuid',
-    orderNumber: 'ORD-8431',
-    workload: 'Llama 3.1 8B',
-    hardware: '1x NVIDIA L40S',
-    workloadHardware: 'Llama 3.1 8B · 1x NVIDIA L40S',
-    datacenterFacility: 'E2E Cloud (Noida)',
-    orderDate: '08 Oct 2026',
-    orderDateIso: '2026-10-08T09:15:00Z',
-    duration: '12 hours',
-    durationMinutes: 720,
-    estimatedCost: '₹1,200',
-    estimatedCostNum: 1200,
-    actualCost: '₹1,200',
-    actualCostNum: 1200,
-    currency: 'INR',
-    status: 'completed',
-    deploymentId: 'dep_2',
-    details: {
-      gpu_model: '1x NVIDIA L40S',
-      workload: 'Llama 3.1 8B',
-      datacenter: 'E2E Cloud (Noida)',
-      specs: '48GB VRAM · 864 GB/s · Ada Lovelace',
-      start_date: '08 Oct 2026, 09:15',
-      end_date: '08 Oct 2026, 21:15',
-      duration: '12 hours',
-      estimated_cost: '₹1,200',
-      actual_cost: '₹1,200',
-      payment_method: 'Prepaid Wallet',
-      payment_status: 'Paid & Settled',
-      transaction_id: 'TX-1032',
-      invoice_number: 'INV-2026-08431',
-    },
-    createdAt: '2026-10-08T09:15:00Z',
-    updatedAt: '2026-10-08T21:15:00Z',
-  },
-  {
-    id: 'ord-8390-uuid',
-    orderNumber: 'ORD-8390',
-    workload: 'DeepSeek R1 671B',
-    hardware: '8x NVIDIA H100',
-    workloadHardware: 'DeepSeek R1 671B · 8x NVIDIA H100',
-    datacenterFacility: 'CtrlS Datacenters (Hyderabad)',
-    orderDate: '04 Oct 2026',
-    orderDateIso: '2026-10-04T16:00:00Z',
-    duration: '4 hours',
-    durationMinutes: 240,
-    estimatedCost: '₹8,800',
-    estimatedCostNum: 8800,
-    actualCost: '₹8,800',
-    actualCostNum: 8800,
-    currency: 'INR',
-    status: 'completed',
-    deploymentId: null,
-    details: {
-      gpu_model: '8x NVIDIA H100',
-      workload: 'DeepSeek R1 671B',
-      datacenter: 'CtrlS Datacenters (Hyderabad)',
-      specs: '640GB SXM5 · 3.35 TB/s · NVLink 4',
-      start_date: '04 Oct 2026, 16:00',
-      end_date: '04 Oct 2026, 20:00',
-      duration: '4 hours',
-      estimated_cost: '₹8,800',
-      actual_cost: '₹8,800',
-      payment_method: 'Prepaid Wallet',
-      payment_status: 'Paid & Settled',
-      transaction_id: 'TX-1011',
-      invoice_number: 'INV-2026-08390',
-    },
-    createdAt: '2026-10-04T16:00:00Z',
-    updatedAt: '2026-10-04T20:00:00Z',
-  },
-  {
-    id: 'ord-8312-uuid',
-    orderNumber: 'ORD-8312',
-    workload: 'Mistral 7B',
-    hardware: '1x NVIDIA L4',
-    workloadHardware: 'Mistral 7B · 1x NVIDIA L4',
-    datacenterFacility: 'Yotta NM1 (Mumbai)',
-    orderDate: '01 Oct 2026',
-    orderDateIso: '2026-10-01T11:00:00Z',
-    duration: '8 hours',
-    durationMinutes: 480,
-    estimatedCost: '₹480',
-    estimatedCostNum: 480,
-    actualCost: '₹0',
-    actualCostNum: 0,
-    currency: 'INR',
-    status: 'cancelled',
-    deploymentId: null,
-    details: {
-      gpu_model: '1x NVIDIA L4',
-      workload: 'Mistral 7B',
-      datacenter: 'Yotta NM1 (Mumbai)',
-      specs: '24GB VRAM · 300 GB/s · PCIe Gen 4',
-      start_date: '01 Oct 2026, 11:00',
-      end_date: '01 Oct 2026, 11:05',
-      duration: '8 hours (Cancelled after 5m)',
-      estimated_cost: '₹480',
-      actual_cost: '₹0',
-      payment_method: 'Prepaid Wallet',
-      payment_status: 'Refunded',
-      transaction_id: 'TX-998',
-      invoice_number: 'INV-2026-08312',
-    },
-    createdAt: '2026-10-01T11:00:00Z',
-    updatedAt: '2026-10-01T11:05:00Z',
-  },
-  {
-    id: 'ord-8201-uuid',
-    orderNumber: 'ORD-8201',
-    workload: 'CodeQwen 7B',
-    hardware: '1x NVIDIA L40S',
-    workloadHardware: 'CodeQwen 7B · 1x NVIDIA L40S',
-    datacenterFacility: 'Sify Infinit (Chennai)',
-    orderDate: '25 Sep 2026',
-    orderDateIso: '2026-09-25T08:00:00Z',
-    duration: '72 hours',
-    durationMinutes: 4320,
-    estimatedCost: '₹7,200',
-    estimatedCostNum: 7200,
-    actualCost: '₹7,200',
-    actualCostNum: 7200,
-    currency: 'INR',
-    status: 'archived',
-    deploymentId: null,
-    details: {
-      gpu_model: '1x NVIDIA L40S',
-      workload: 'CodeQwen 7B',
-      datacenter: 'Sify Infinit (Chennai)',
-      specs: '48GB VRAM · 864 GB/s · Ada Lovelace',
-      start_date: '25 Sep 2026, 08:00',
-      end_date: '28 Sep 2026, 08:00',
-      duration: '72 hours',
-      estimated_cost: '₹7,200',
-      actual_cost: '₹7,200',
-      payment_method: 'Prepaid Wallet',
-      payment_status: 'Paid & Archived',
-      transaction_id: 'TX-942',
-      invoice_number: 'INV-2026-08201',
-    },
-    createdAt: '2026-09-25T08:00:00Z',
-    updatedAt: '2026-09-28T08:00:00Z',
-  },
-]
+/** Whether a deployment's prepaid reservation has run out (set by the deployment reconciler, or past reserved_until). */
+function deploymentReservationEnded(dep: Deployment | undefined, now: number): boolean {
+  if (!dep) return false
+  const meta = (dep.metadata && typeof dep.metadata === 'object' ? dep.metadata : {}) as Record<string, unknown>
+  if (meta.reservation_expired === true) return true
+  // reserved_until is a column once migration 038 is applied; until then it is only in metadata.
+  const until = Date.parse(String((dep as { reserved_until?: unknown }).reserved_until ?? meta.reserved_until ?? ''))
+  return Number.isFinite(until) && until <= now
+}
 
 function formatOrderDate(isoString: string | null | undefined): string {
   if (!isoString) return '—'
@@ -919,8 +750,9 @@ function formatOrderDate(isoString: string | null | undefined): string {
   }
 }
 
-export function selectOrders(workspace: CustomerWorkspace | null): OrderView[] {
+export function selectOrders(workspace: CustomerWorkspace | null, now: number = Date.now()): OrderView[] {
   if (!workspace || !workspace.orders) return []
+  const deployments = new Map((workspace.deployments ?? []).map((d) => [d.id, d]))
   return workspace.orders.map((o) => {
     let details: Record<string, any> = {}
     if (typeof o.details === 'string') {
@@ -972,6 +804,9 @@ export function selectOrders(workspace: CustomerWorkspace | null): OrderView[] {
       currency,
       status,
       deploymentId: o.deployment_id || null,
+      deploymentManaged: Boolean(o.deployment_id),
+      ended: status === 'completed' && !!o.deployment_id
+        && deploymentReservationEnded(deployments.get(o.deployment_id), now),
       details,
       createdAt: o.created_at,
       updatedAt: o.updated_at,
@@ -1018,43 +853,5 @@ export function getOrderCounts(orders: OrderView[]): {
   }
 }
 
-/* ── Checkout & Payments View Helpers ── */
-
-export interface CheckoutCoupon {
-  code: string
-  percent?: number
-  flat?: number
-}
-
-export const VALID_COUPONS: Record<string, CheckoutCoupon> = {
-  INFERXE10: { code: 'INFERXE10', percent: 10 },
-  FRIEND15: { code: 'FRIEND15', percent: 15 },
-  LAUNCH50: { code: 'LAUNCH50', flat: 500 },
-}
-
-export interface CheckoutBreakdown {
-  baseCost: number
-  discount: number
-  taxable: number
-  tax: number
-  total: number
-}
-
-export function calculateCheckoutCost(
-  hourlyPrice: number,
-  durationHours: number,
-  appliedCoupon?: CheckoutCoupon | null,
-): CheckoutBreakdown {
-  const baseCost = Math.max(0, hourlyPrice * durationHours)
-  let discount = 0
-  if (appliedCoupon?.percent) {
-    discount = Math.round((baseCost * appliedCoupon.percent) / 100)
-  } else if (appliedCoupon?.flat) {
-    discount = Math.min(baseCost, appliedCoupon.flat)
-  }
-  const taxable = Math.max(0, baseCost - discount)
-  const tax = Math.round(taxable * 0.18)
-  const total = taxable + tax
-  return { baseCost, discount, taxable, tax, total }
-}
+/* GPU checkout is the Deployments page: the deployment service quotes, holds and settles; there is no separate order checkout. */
 

@@ -36,9 +36,6 @@ import {
   revokeSuperadminCredential,
 } from '../api/keyGovernanceService.js'
 import {
-  backupDatabase,
-  restoreDatabase,
-  syncCustomersBatch,
   registerOrUpdateCustomer,
   recordHeartbeat,
   recordCustomerLogout,
@@ -51,7 +48,9 @@ import {
   listCustomers as listSupabaseCustomers,
   getCustomerDetails as getSupabaseCustomerDetails,
   exportCustomersToCsv as exportSupabaseCustomersToCsv,
+  listAllCustomers as listAllSupabaseCustomers,
 } from '../database/supabaseCustomerService.js'
+import { syncCognitoCustomers } from '../database/cognitoCustomerSync.js'
 
 export const ADMIN_SESSION_COOKIE_NAME = 'inferxe_admin_session'
 const MIN_SESSION_SECRET_LENGTH = 32
@@ -808,6 +807,10 @@ export function createAdminAuthMiddleware(config = {}) {
     }
     // Datacenter provider onboarding & management live in api/adminProvidersApi.js (via supabaseApi.js).
     if (parsedPath === '/api/admin/providers' || parsedPath.startsWith('/api/admin/providers/')) {
+      return next()
+    }
+    // GPU capacity overrides (migration 048) live in api/adminCapacityOverridesApi.js (via supabaseApi.js).
+    if (parsedPath === '/api/admin/capacity-overrides' || parsedPath.startsWith('/api/admin/capacity-overrides/')) {
       return next()
     }
 
@@ -1798,25 +1801,6 @@ export function createAdminAuthMiddleware(config = {}) {
       }
     }
 
-    // 5. POST /api/admin/customers/backup (Database backup on demand)
-    if (parsedPath === '/api/admin/customers/backup' && req.method === 'POST') {
-      const auth = await verifyAdminAccess('users:manage')
-      if (!auth.valid) {
-        return sendJson(req, res, auth.statusCode || 401, {
-          ok: false,
-          code: auth.code || undefined,
-          error: auth.error || 'Administrator access required.',
-        })
-      }
-
-      try {
-        const backup = backupDatabase()
-        return sendJson(req, res, 200, { ok: true, backup })
-      } catch (err) {
-        return sendJson(req, res, 500, { ok: false, error: 'Backup creation failed: ' + err.message })
-      }
-    }
-
     // 6. GET /api/admin/customers (List all customers with filters & pagination)
     if (parsedPath === '/api/admin/customers' && req.method === 'GET') {
       const auth = await verifyAdminAccess('users:view')
@@ -1835,9 +1819,10 @@ export function createAdminAuthMiddleware(config = {}) {
       const page = parseInt(queryParams.get('page') || '1', 10)
       const limit = parseInt(queryParams.get('limit') || '20', 10)
       const accountType = queryParams.get('accountType') || 'real'
+      const accountStatus = queryParams.get('accountStatus') || 'all'
 
       try {
-        const result = await listSupabaseCustomers({ search, status, sortBy, sortOrder, page, limit, accountType })
+        const result = await listSupabaseCustomers({ search, status, sortBy, sortOrder, page, limit, accountType, accountStatus })
         return sendJson(req, res, 200, { ok: true, ...result })
       } catch (err) {
         console.error('[admin-customers] Failed to list customers from Supabase:', err.message)
@@ -1845,30 +1830,7 @@ export function createAdminAuthMiddleware(config = {}) {
       }
     }
 
-    // 7. POST /api/admin/customers/restore (Database restore from backup)
-    if (parsedPath === '/api/admin/customers/restore' && req.method === 'POST') {
-      const auth = await verifyAdminAccess('users:manage')
-      if (!auth.valid) {
-        return sendJson(req, res, auth.statusCode || 401, {
-          ok: false,
-          code: auth.code || undefined,
-          error: auth.error || 'Administrator access required.',
-        })
-      }
-
-      try {
-        const body = await parseJsonBody(req)
-        if (!body.backupFile) {
-          return sendJson(req, res, 400, { ok: false, error: 'Backup filename is required.' })
-        }
-        const restored = restoreDatabase(body.backupFile)
-        return sendJson(req, res, 200, { ok: true, restored })
-      } catch (err) {
-        return sendJson(req, res, 500, { ok: false, error: 'Restore failed: ' + err.message })
-      }
-    }
-
-    // 8. GET /api/admin/customers/export (Export all customer records as CSV)
+    // 8. GET /api/admin/customers/export (CSV, or ?format=json snapshot of every customer record)
     if (parsedPath === '/api/admin/customers/export' && req.method === 'GET') {
       const auth = await verifyAdminAccess('users:view')
       if (!auth.valid) {
@@ -1881,10 +1843,19 @@ export function createAdminAuthMiddleware(config = {}) {
 
       try {
         const accountType = queryParams.get('accountType') || 'all'
-        const csvContent = await exportSupabaseCustomersToCsv({ accountType })
         const timestamp = new Date().toISOString().slice(0, 10)
         res.statusCode = 200
         setCorsHeaders(req, res)
+        res.setHeader('Cache-Control', 'no-store')
+        if (queryParams.get('format') === 'json') {
+          // Snapshot of every customer profile record from Supabase (replaces the old local SQLite "backup").
+          const customers = await listAllSupabaseCustomers({ accountType })
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.setHeader('Content-Disposition', `attachment; filename="inferxe_customers_snapshot_${timestamp}.json"`)
+          res.end(JSON.stringify({ generated_at: new Date().toISOString(), source: 'supabase.profiles', account_type: accountType, count: customers.length, customers }, null, 2))
+          return
+        }
+        const csvContent = await exportSupabaseCustomersToCsv({ accountType })
         res.setHeader('Content-Type', 'text/csv; charset=utf-8')
         res.setHeader('Content-Disposition', `attachment; filename="inferxe_customers_${timestamp}.csv"`)
         res.end(csvContent)
@@ -1895,7 +1866,7 @@ export function createAdminAuthMiddleware(config = {}) {
       }
     }
 
-    // 9. POST /api/admin/customers/sync (Batch synchronize Cognito customers)
+    // 9. POST /api/admin/customers/sync (Create profiles for Cognito users who have none; never modifies existing ones)
     if (parsedPath === '/api/admin/customers/sync' && req.method === 'POST') {
       const auth = await verifyAdminAccess('users:manage')
       if (!auth.valid) {
@@ -1907,12 +1878,12 @@ export function createAdminAuthMiddleware(config = {}) {
       }
 
       try {
-        const body = await parseJsonBody(req)
-        const customersList = Array.isArray(body.customers) ? body.customers : []
-        const result = syncCustomersBatch(customersList)
+        const result = await syncCognitoCustomers({ adminEmail: auth.admin?.email || null })
         return sendJson(req, res, 200, { ok: true, ...result })
       } catch (err) {
-        return sendJson(req, res, 500, { ok: false, error: 'Sync failed: ' + err.message })
+        const statusCode = Number.isInteger(err?.statusCode) ? err.statusCode : 500
+        console.error('[admin-customers] Cognito sync failed:', err?.code || err?.message)
+        return sendJson(req, res, statusCode, { ok: false, code: err?.code, error: statusCode === 500 ? 'Cognito sync failed.' : err.message })
       }
     }
 
