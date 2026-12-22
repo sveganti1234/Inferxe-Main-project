@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import {
   Activity,
@@ -6,9 +7,11 @@ import {
   Bot,
   CheckCircle2,
   Eye,
-  Info,
   Layers,
+  Pencil,
   PlugZap,
+  Plus,
+  Power,
   RefreshCw,
   Search,
   Settings2,
@@ -17,11 +20,22 @@ import {
 } from 'lucide-react'
 import type { LlmModelRow } from '../../lib/adminConsoleService'
 import {
+  createAdminLlmListing,
+  disableAdminLlmListing,
+  listAdminLlmListings,
+  updateAdminLlmListing,
+  type AdminLlmListing,
+  type CreateLlmListingInput,
+  type UpdateLlmListingInput,
+} from '../../lib/adminLlmListingsService'
+import {
   fetchLlmProviderHealth,
   type LlmProviderHealthSummary,
 } from '../../lib/llmHealthApi'
+import LlmListingFormDialog from './LlmListingFormDialog'
 import {
   formatCompactCount,
+  LlmTimeRangeSelector,
   type LlmProviderOperationalState,
   type MergedLlmProviderRow,
   useLlmProviderOverview,
@@ -62,15 +76,19 @@ function formatInrCost(amount: number | null): string {
 }
 
 function providerConnectionLabel(state: LlmProviderOperationalState): string {
-  if (state === 'active') return 'Connected'
-  if (state === 'failed') return 'Failed Health'
+  if (state === 'healthy') return 'Healthy'
+  if (state === 'configured') return 'Configured (Not Checked)'
+  if (state === 'failed') return 'Unhealthy'
   if (state === 'disabled') return 'Provider Disabled'
-  return 'Key Not Configured'
+  if (state === 'mock') return 'Mock Only'
+  return 'Not Configured'
 }
 
 function providerConnectionClass(state: LlmProviderOperationalState): string {
-  if (state === 'active') return 'mw-status--available'
+  if (state === 'healthy') return 'mw-status--available'
+  if (state === 'configured') return 'mw-status--pending'
   if (state === 'failed') return 'mw-status--rejected'
+  if (state === 'mock') return 'mw-status--pending'
   if (state === 'disabled') return 'mw-status--stopped'
   return 'mw-status--pending'
 }
@@ -78,6 +96,8 @@ function providerConnectionClass(state: LlmProviderOperationalState): string {
 export default function LlmListingsWorkspace() {
   const {
     model,
+    timeRange,
+    setTimeRange,
     loading,
     runningCheck,
     actionFeedback,
@@ -91,6 +111,159 @@ export default function LlmListingsWorkspace() {
   const [selectedListing, setSelectedListing] = useState<EnrichedLlmListing | null>(null)
   const [providerProbeDetail, setProviderProbeDetail] = useState<LlmProviderHealthSummary | null>(null)
   const [loadingProbeDetail, setLoadingProbeDetail] = useState(false)
+  const [catalogRows, setCatalogRows] = useState<AdminLlmListing[]>([])
+  const [tagsSupported, setTagsSupported] = useState(false)
+  const [catalogSyncNonce, setCatalogSyncNonce] = useState(0)
+  const [crudFeedback, setCrudFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null)
+  const [formDialog, setFormDialog] = useState<{ mode: 'create' | 'edit'; listing: AdminLlmListing | null } | null>(null)
+  const [savingCrud, setSavingCrud] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
+  const [disableTarget, setDisableTarget] = useState<EnrichedLlmListing | null>(null)
+  const [togglingId, setTogglingId] = useState<string | null>(null)
+
+  const loadCatalogRows = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await listAdminLlmListings(signal)
+      setCatalogRows(res.listings)
+      const missingTags = res.warnings.some((w) => w.toLowerCase().includes('tags'))
+      setTagsSupported(!missingTags && res.listings.some((r) => Array.isArray(r.tags)))
+    } catch {
+      // Leave existing catalogue fallback from /console/llm intact when endpoint is unreachable in read-only tests.
+    }
+  }, [])
+
+  useEffect(() => {
+    const ctrl = new AbortController()
+    void loadCatalogRows(ctrl.signal)
+    return () => ctrl.abort()
+  }, [catalogSyncNonce, loadCatalogRows])
+
+  // Lock background page scroll while Details or Disable Confirmation modals are open.
+  useEffect(() => {
+    if (!selectedListing && !disableTarget) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevOverflow
+    }
+  }, [selectedListing, disableTarget])
+
+  const catalogById = useMemo(() => {
+    const map = new Map<string, AdminLlmListing>()
+    for (const row of catalogRows) map.set(row.id, row)
+    return map
+  }, [catalogRows])
+
+  const existingCatalogIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const row of catalogRows) ids.add(row.id)
+    for (const m of model.models) {
+      if (m.in_catalog) ids.add(m.id)
+    }
+    return [...ids]
+  }, [catalogRows, model.models])
+
+  const toEditableListing = useCallback((item: EnrichedLlmListing): AdminLlmListing => {
+    const fromApi = catalogById.get(item.modelRow.id)
+    if (fromApi) return fromApi
+    const m = item.modelRow
+    return {
+      id: m.id,
+      provider: item.providerId,
+      model: m.model === m.id ? null : m.model,
+      input_usd_per_1m: m.input_usd_per_1m,
+      output_usd_per_1m: m.output_usd_per_1m,
+      commission_pct: m.commission_pct ?? null,
+      is_free: m.is_free === true,
+      enabled: m.enabled !== false,
+      source_url: m.source_url ?? null,
+      tags: tagsSupported && Array.isArray(m.tags) ? m.tags : null,
+      updated_at: m.updated_at ?? null,
+    }
+  }, [catalogById, tagsSupported])
+
+  const refreshAll = useCallback(() => {
+    refresh()
+    setCatalogSyncNonce((n) => n + 1)
+  }, [refresh])
+
+  const handleCreateListing = useCallback(async (input: CreateLlmListingInput) => {
+    setSavingCrud(true)
+    setFormError(null)
+    setCrudFeedback(null)
+    try {
+      const res = await createAdminLlmListing(input)
+      setFormDialog(null)
+      setCrudFeedback({
+        tone: 'success',
+        message: `Created LLM listing "${res.listing.id}".${res.warnings.length ? ` ${res.warnings.join(' ')}` : ''}`,
+      })
+      refreshAll()
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to create LLM listing.')
+    } finally {
+      setSavingCrud(false)
+    }
+  }, [refreshAll])
+
+  const handleUpdateListing = useCallback(async (input: UpdateLlmListingInput) => {
+    setSavingCrud(true)
+    setFormError(null)
+    setCrudFeedback(null)
+    try {
+      const res = await updateAdminLlmListing(input)
+      setFormDialog(null)
+      setSelectedListing(null)
+      setCrudFeedback({
+        tone: 'success',
+        message: `Updated LLM listing "${res.listing.id}".${res.warnings.length ? ` ${res.warnings.join(' ')}` : ''}`,
+      })
+      refreshAll()
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to update LLM listing.')
+    } finally {
+      setSavingCrud(false)
+    }
+  }, [refreshAll])
+
+  const handleEnableListing = useCallback(async (item: EnrichedLlmListing) => {
+    setTogglingId(item.modelRow.id)
+    setCrudFeedback(null)
+    try {
+      const res = await updateAdminLlmListing({ id: item.modelRow.id, enabled: true })
+      setSelectedListing(null)
+      setCrudFeedback({ tone: 'success', message: `Enabled LLM listing "${res.listing.id}".` })
+      refreshAll()
+    } catch (err) {
+      setCrudFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Unable to enable LLM listing.',
+      })
+    } finally {
+      setTogglingId(null)
+    }
+  }, [refreshAll])
+
+  const handleConfirmDisable = useCallback(async () => {
+    if (!disableTarget) return
+    setTogglingId(disableTarget.modelRow.id)
+    setCrudFeedback(null)
+    try {
+      const res = await disableAdminLlmListing(disableTarget.modelRow.id)
+      setDisableTarget(null)
+      setSelectedListing(null)
+      setCrudFeedback({ tone: 'success', message: `Disabled LLM listing "${res.listing.id}".` })
+      refreshAll()
+    } catch (err) {
+      setDisableTarget(null)
+      setCrudFeedback({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Unable to disable LLM listing.',
+      })
+    } finally {
+      setTogglingId(null)
+    }
+  }, [disableTarget, refreshAll])
 
   const noBackendSource = !model.hasTelemetry && !model.hasHealth
 
@@ -107,7 +280,7 @@ export default function LlmListingsWorkspace() {
       const providerId = (m.provider || '').trim().toLowerCase() || 'unknown'
       const providerRow = providerMap.get(providerId) ?? null
       const providerState: LlmProviderOperationalState = providerRow?.operationalState ?? 'unconfigured'
-      const providerConnected = providerState === 'active'
+      const providerConnected = providerState === 'healthy'
       const providerName = providerRow?.displayName || providerId
 
       const listingState: EnrichedLlmListing['listingState'] =
@@ -116,12 +289,18 @@ export default function LlmListingsWorkspace() {
       let availabilityLabel = 'Not Listed'
       let availabilityToneClass = 'mw-status--stopped'
       if (listingState === 'enabled') {
-        if (providerState === 'active') {
+        if (providerState === 'healthy') {
           availabilityLabel = 'Available'
           availabilityToneClass = 'mw-status--available'
+        } else if (providerState === 'configured') {
+          availabilityLabel = 'Configured (Not Checked)'
+          availabilityToneClass = 'mw-status--pending'
         } else if (providerState === 'failed') {
           availabilityLabel = 'Provider Unhealthy'
           availabilityToneClass = 'mw-status--rejected'
+        } else if (providerState === 'mock') {
+          availabilityLabel = 'Mock Only'
+          availabilityToneClass = 'mw-status--pending'
         } else if (providerState === 'disabled') {
           availabilityLabel = 'Provider Disabled'
           availabilityToneClass = 'mw-status--stopped'
@@ -229,21 +408,34 @@ export default function LlmListingsWorkspace() {
           </p>
         </div>
         <div className="mw-llm-toolbar-actions">
+          <LlmTimeRangeSelector value={timeRange} onChange={setTimeRange} disabled={loading} />
+          <button
+            type="button"
+            className="dash-btn-primary mw-primary"
+            disabled={savingCrud}
+            onClick={() => {
+              setFormError(null)
+              setFormDialog({ mode: 'create', listing: null })
+            }}
+            style={{ padding: '10px 16px', fontSize: '0.84rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}
+          >
+            <Plus size={15} />
+            <span>Add LLM Listing</span>
+          </button>
           <button
             type="button"
             className="mw-secondary"
             disabled={loading || runningCheck}
-            onClick={refresh}
+            onClick={refreshAll}
           >
             <RefreshCw size={15} className={loading ? 'spin' : ''} />
             <span>{loading ? 'Refreshing...' : 'Refresh Models'}</span>
           </button>
           <button
             type="button"
-            className="dash-btn-primary mw-primary"
+            className="mw-secondary"
             disabled={runningCheck}
             onClick={() => void triggerHealthCheck()}
-            style={{ padding: '10px 16px', fontSize: '0.84rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}
           >
             <Activity size={15} />
             <span>{runningCheck ? 'Checking Providers...' : 'Refresh Provider Health'}</span>
@@ -258,6 +450,16 @@ export default function LlmListingsWorkspace() {
         </div>
       </div>
 
+      {crudFeedback && (
+        <div
+          role={crudFeedback.tone === 'error' ? 'alert' : 'status'}
+          className={`dash-pwd-alert ${crudFeedback.tone === 'error' ? 'dash-pwd-alert--error' : 'dash-pwd-alert--success'}`}
+        >
+          {crudFeedback.tone === 'error' ? <AlertCircle size={16} /> : <CheckCircle2 size={16} />}
+          <span>{crudFeedback.message}</span>
+        </div>
+      )}
+
       {actionFeedback && (
         <div
           role={actionFeedback.tone === 'error' ? 'alert' : 'status'}
@@ -267,13 +469,6 @@ export default function LlmListingsWorkspace() {
           <span>{actionFeedback.message}</span>
         </div>
       )}
-
-      <div className="mw-info-box" role="status" aria-label="LLM catalogue write support status">
-        <Info size={16} />
-        <span>
-          <strong>Read-only backend catalogue:</strong> Creating new LLM listings, toggling <code>llm_model_endpoints.enabled</code>, or editing USD token pricing requires backend admin write endpoints (not yet implemented). Refreshing live catalogue state and inspecting provider health remain active.
-        </span>
-      </div>
 
       {/* ── Top 4 Summary KPI Cards ── */}
       <div className="mw-stat-grid">
@@ -309,15 +504,15 @@ export default function LlmListingsWorkspace() {
 
         <div className="mw-metric">
           <div className="mw-metric-top">
-            <span>Connected Providers</span>
+            <span>Healthy Providers</span>
             <span className="mw-icon-box"><PlugZap /></span>
           </div>
-          <strong>{loading ? '…' : model.activeCount !== null ? model.activeCount : '—'}</strong>
+          <strong>{loading ? '…' : model.healthyCount !== null ? model.healthyCount : '—'}</strong>
           <small>
             {loading
               ? 'Checking provider status...'
               : model.configuredCount !== null
-                ? `${model.configuredCount} configured · ${model.failedHealthCount} failed health`
+                ? `${model.configuredNotCheckedCount} configured (not checked) · ${model.failedHealthCount} unhealthy`
                 : 'Provider registry unavailable'}
           </small>
         </div>
@@ -349,7 +544,7 @@ export default function LlmListingsWorkspace() {
               </span>
             </div>
             <p style={{ margin: '4px 0 0', color: 'var(--ink-3)', fontSize: '0.78rem' }}>
-              Token-billed endpoints from <code>llm_model_endpoints</code> with live provider connectivity and 24h usage.
+              Token-billed endpoints from <code>llm_model_endpoints</code> with live provider connectivity and {timeRange} usage.
             </p>
           </div>
           <div className="mw-provider-header-actions">
@@ -538,6 +733,50 @@ export default function LlmListingsWorkspace() {
                             <Eye size={13} />
                             <span>View Details</span>
                           </button>
+                          {m.in_catalog && (
+                            <>
+                              <button
+                                type="button"
+                                aria-label={`Edit ${m.id}`}
+                                disabled={savingCrud || togglingId === m.id}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setFormError(null)
+                                  setFormDialog({ mode: 'edit', listing: toEditableListing(item) })
+                                }}
+                              >
+                                <Pencil size={13} />
+                                <span>Edit</span>
+                              </button>
+                              {item.listingState === 'enabled' ? (
+                                <button
+                                  type="button"
+                                  aria-label={`Disable ${m.id}`}
+                                  disabled={savingCrud || togglingId === m.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setDisableTarget(item)
+                                  }}
+                                >
+                                  <Power size={13} />
+                                  <span>{togglingId === m.id ? 'Disabling...' : 'Disable'}</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-label={`Enable ${m.id}`}
+                                  disabled={savingCrud || togglingId === m.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    void handleEnableListing(item)
+                                  }}
+                                >
+                                  <Power size={13} />
+                                  <span>{togglingId === m.id ? 'Enabling...' : 'Enable'}</span>
+                                </button>
+                              )}
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -550,12 +789,21 @@ export default function LlmListingsWorkspace() {
       </div>
 
       {/* ── LLM Model Details Modal ── */}
-      {selectedListing && (
+      {selectedListing && createPortal(
         <div
           className="mw-modal-backdrop mw-provider-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="LLM Model Details"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1200,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
           onClick={(e) => {
             if (e.target === e.currentTarget) setSelectedListing(null)
           }}
@@ -641,12 +889,52 @@ export default function LlmListingsWorkspace() {
                       <small className="mw-muted">Context Window</small>
                       <strong>Not exposed by catalogue API</strong>
                     </div>
+                    <div>
+                      <small className="mw-muted">Commission (%)</small>
+                      <strong>
+                        {typeof selectedListing.modelRow.commission_pct === 'number'
+                          ? `${selectedListing.modelRow.commission_pct}%`
+                          : 'Not set'}
+                      </strong>
+                    </div>
+                    <div>
+                      <small className="mw-muted">Source URL</small>
+                      <strong>
+                        {selectedListing.modelRow.source_url &&
+                        /^https?:\/\//i.test(selectedListing.modelRow.source_url) ? (
+                          <a
+                            href={selectedListing.modelRow.source_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mw-link-btn"
+                          >
+                            {selectedListing.modelRow.source_url}
+                          </a>
+                        ) : (
+                          'Not provided'
+                        )}
+                      </strong>
+                    </div>
+                    <div>
+                      <small className="mw-muted">Last Updated</small>
+                      <strong>
+                        {selectedListing.modelRow.updated_at
+                          ? new Date(selectedListing.modelRow.updated_at).toLocaleString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : '—'}
+                      </strong>
+                    </div>
                   </div>
                 </div>
 
                 <div className="mw-panel">
                   <div className="mw-panel-head">
-                    <h3>Provider Health &amp; 24h Usage</h3>
+                    <h3>Provider Health &amp; {timeRange} Usage</h3>
                     {providerProbeDetail && (
                       <span className={`mw-status ${providerConnectionClass(selectedListing.providerState)}`}>
                         Probe: {providerProbeDetail.status}
@@ -655,7 +943,7 @@ export default function LlmListingsWorkspace() {
                   </div>
                   <div className="mw-provider-modal-kv">
                     <div>
-                      <small className="mw-muted">24h Requests</small>
+                      <small className="mw-muted">{timeRange} Requests</small>
                       <strong>{selectedListing.modelRow.requests.toLocaleString('en-IN')}</strong>
                     </div>
                     <div>
@@ -671,7 +959,7 @@ export default function LlmListingsWorkspace() {
                       </strong>
                     </div>
                     <div>
-                      <small className="mw-muted">24h Tokens &amp; Billed Cost</small>
+                      <small className="mw-muted">{timeRange} Tokens &amp; Billed Cost</small>
                       <strong>
                         {formatCompactCount(selectedListing.modelRow.total_tokens)} ·{' '}
                         {formatInrCost(selectedListing.modelRow.total_cost)}
@@ -691,12 +979,6 @@ export default function LlmListingsWorkspace() {
                 </div>
               </div>
 
-              <div className="mw-info-box">
-                <AlertCircle size={16} />
-                <span>
-                  Enabling/disabling listings and editing USD pricing or tags are not yet exposed by the backend. Add admin API routes (<code>POST /api/admin/llm-listings</code>, <code>PATCH /api/admin/llm-listings/:id</code>) to enable persistent catalogue edits.
-                </span>
-              </div>
             </div>
 
             <div className="mw-modal-foot">
@@ -704,6 +986,45 @@ export default function LlmListingsWorkspace() {
                 <Settings2 size={14} />
                 <span>Inspect Provider Overview</span>
               </Link>
+              {selectedListing.modelRow.in_catalog && (
+                <>
+                  <button
+                    type="button"
+                    className="mw-secondary"
+                    disabled={savingCrud || togglingId === selectedListing.modelRow.id}
+                    onClick={() => {
+                      const editable = toEditableListing(selectedListing)
+                      setSelectedListing(null)
+                      setFormError(null)
+                      setFormDialog({ mode: 'edit', listing: editable })
+                    }}
+                  >
+                    <Pencil size={14} />
+                    <span>Edit Listing</span>
+                  </button>
+                  {selectedListing.listingState === 'enabled' ? (
+                    <button
+                      type="button"
+                      className="mw-secondary"
+                      disabled={savingCrud || togglingId === selectedListing.modelRow.id}
+                      onClick={() => setDisableTarget(selectedListing)}
+                    >
+                      <Power size={14} />
+                      <span>Disable</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="mw-secondary"
+                      disabled={savingCrud || togglingId === selectedListing.modelRow.id}
+                      onClick={() => void handleEnableListing(selectedListing)}
+                    >
+                      <Power size={14} />
+                      <span>Enable</span>
+                    </button>
+                  )}
+                </>
+              )}
               <button
                 type="button"
                 className="dash-btn-primary mw-primary"
@@ -721,7 +1042,100 @@ export default function LlmListingsWorkspace() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
+      )}
+
+      {/* ── Create / Edit LLM Listing Dialog ── */}
+      {formDialog && (
+        <LlmListingFormDialog
+          mode={formDialog.mode}
+          initialListing={formDialog.listing}
+          existingIds={existingCatalogIds}
+          tagsSupported={tagsSupported}
+          saving={savingCrud}
+          submitError={formError}
+          onClose={() => {
+            if (!savingCrud) {
+              setFormDialog(null)
+              setFormError(null)
+            }
+          }}
+          onCreate={handleCreateListing}
+          onUpdate={handleUpdateListing}
+        />
+      )}
+
+      {/* ── Confirm Disable Dialog (soft-disable only; never hard-deletes) ── */}
+      {disableTarget && createPortal(
+        <div
+          className="mw-modal-backdrop mw-provider-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Disable LLM Listing"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1250,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !togglingId) setDisableTarget(null)
+          }}
+        >
+          <div
+            className="mw-modal mw-provider-modal"
+            style={{
+              width: 'min(480px, 100%)',
+              maxWidth: 480,
+              maxHeight: 'calc(100vh - 32px)',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+            }}
+          >
+            <div className="mw-modal-head" style={{ flexShrink: 0 }}>
+              <h3>Disable LLM Listing</h3>
+              <button
+                type="button"
+                className="mw-icon-btn"
+                aria-label="Cancel disable"
+                disabled={Boolean(togglingId)}
+                onClick={() => setDisableTarget(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mw-modal-body" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+              <p style={{ margin: 0, lineHeight: 1.5 }}>
+                Disable <code className="dash-mono">{disableTarget.modelRow.id}</code> in the catalogue?
+                This sets <code>enabled = false</code> so the model is hidden from routing while preserving historical inference records and billing data. It can be re-enabled anytime.
+              </p>
+            </div>
+            <div className="mw-modal-foot" style={{ flexShrink: 0 }}>
+              <button
+                type="button"
+                className="mw-secondary"
+                disabled={Boolean(togglingId)}
+                onClick={() => setDisableTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="dash-btn-primary mw-primary"
+                disabled={Boolean(togglingId)}
+                onClick={() => void handleConfirmDisable()}
+              >
+                {togglingId ? 'Disabling...' : 'Confirm Disable'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   )

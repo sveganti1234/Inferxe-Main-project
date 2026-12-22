@@ -9,7 +9,9 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import ProviderOnboardingForm from '../components/dashboard/ProviderOnboardingForm'
-import ProviderOverviewSection from '../components/dashboard/ProviderOverviewSection'
+import ProviderOverviewSection, { summarizeGpuIntegrations } from '../components/dashboard/ProviderOverviewSection'
+import { buildLlmProviderOverviewModel } from '../components/dashboard/LlmProviderOverviewWorkspace'
+import type { GpuProviderStatus } from '../features/customer/data/serviceClients'
 import { jsonResponse } from './customer/fixtures'
 
 const mockFetch = vi.mocked(globalThis.fetch)
@@ -369,12 +371,14 @@ describe('ProviderOverviewSection', () => {
     expect(host.textContent).toContain('Onboard Datacenter')
     const statGrid = host.querySelector('.mw-stat-grid')
     expect(statGrid).toBeTruthy()
-    expect(statGrid?.textContent).toContain('Listed Nodes')
-    expect(statGrid?.textContent).toContain('10 total GPUs')
+    expect(statGrid?.textContent).toContain('GPU Listings')
+    expect(statGrid?.textContent).toContain('2 listings · 10 total GPUs')
     expect(statGrid?.textContent).toContain('Available GPUs')
     expect(statGrid?.textContent).toContain('Monthly Gross (Est.)')
     expect(statGrid?.textContent).toContain('Integration State')
-    expect(statGrid?.textContent).toContain('Demo Mode')
+    // This test does not mock /api/v1/gpu/providers, so the card must report it honestly.
+    expect(statGrid?.textContent).toContain('Status Unavailable')
+    expect(statGrid?.textContent).not.toContain('Demo Mode')
     expect(host.textContent).toContain('Datacenter Providers')
     expect(host.textContent).toContain('11 Total')
     expect(host.textContent).toContain('All (11)')
@@ -1842,7 +1846,11 @@ describe('ProviderOnboardingForm Auto-Save', () => {
           degraded_count: 0,
           unhealthy_count: 0,
           unknown_count: 0,
-          providers: [],
+          providers: [
+            { provider_id: 'nvidia', display_name: 'NVIDIA NIM', status: 'healthy', score: 99, latency_ms: 300, configured: true, enabled: true, check_results: [], errors: [], checked_at: '2026-12-18T10:00:00Z' },
+            { provider_id: 'groq', display_name: 'Groq Cloud', status: 'healthy', score: 95, latency_ms: 250, configured: true, enabled: true, check_results: [], errors: [], checked_at: '2026-12-18T10:00:00Z' },
+            { provider_id: 'openai_compatible', display_name: 'OpenAI Compatible', status: 'healthy', score: 92, latency_ms: 400, configured: true, enabled: true, check_results: [], errors: [], checked_at: '2026-12-18T10:00:00Z' },
+          ],
         })
       }
       return jsonResponse(404, { ok: false })
@@ -1894,7 +1902,7 @@ describe('ProviderOnboardingForm Auto-Save', () => {
     // Dedicated LLM Provider Management dashboard metrics, telemetry strip, providers & catalogue
     expect(llmDashboard.textContent).toContain('LLM Provider Workspace')
     expect(llmDashboard.textContent).toContain('Configured Providers')
-    expect(llmDashboard.textContent).toContain('1 disabled · 1 failed health')
+    expect(llmDashboard.textContent).toContain('0 configured (not checked) · 1 unhealthy')
     expect(llmDashboard.textContent).toContain('5 catalog · 5 observed')
     expect(llmDashboard.textContent).toContain('1,284')
     expect(llmDashboard.textContent).toContain('77.0K') // total tokens
@@ -1902,7 +1910,7 @@ describe('ProviderOnboardingForm Auto-Save', () => {
     expect(llmDashboard.textContent).toContain('84.5 tok/s')
     expect(llmDashboard.textContent).toContain('NVIDIA NIM')
     expect(llmDashboard.textContent).toContain('Groq Cloud')
-    expect(llmDashboard.textContent).toContain('Failed Health Check')
+    expect(llmDashboard.textContent).toContain('Unhealthy')
     expect(llmDashboard.textContent).toContain('OpenAI Compatible')
     expect(llmDashboard.textContent).toContain('Cerebras')
     expect(llmDashboard.textContent).toContain('Available Model Catalogue')
@@ -1934,7 +1942,7 @@ describe('ProviderOnboardingForm Auto-Save', () => {
     })
     await flushUi()
     expect(healthCheckPostCount).toBe(1)
-    expect(llmDashboard.textContent).toContain('Health check complete: 3 healthy')
+    expect(llmDashboard.textContent).toContain('Health check complete: 3 healthy, 0 degraded, 0 unhealthy (mock excluded).')
 
     // Switch back to GPU Providers tab -> restores full GPU dashboard without LLM dashboard
     await act(async () => {
@@ -1990,5 +1998,294 @@ describe('ProviderOnboardingForm Auto-Save', () => {
     })
     await flushUi()
     expect(host.querySelector('[role="tabpanel"][aria-label="GPU Providers Dashboard"]')?.textContent).toContain('4 total GPUs')
+  })
+})
+
+describe('Integration State card', () => {
+  const p = (over: Partial<GpuProviderStatus>): GpuProviderStatus => ({
+    provider_id: 'runpod',
+    display_name: 'RunPod',
+    status: 'enabled',
+    enabled: true,
+    configured: true,
+    is_mock: false,
+    ...over,
+  })
+  const mock = p({ provider_id: 'mock', display_name: 'Mock', is_mock: true })
+
+  it('derives Healthy, Configured, Degraded, Mock Only and Not Configured from provider statuses', () => {
+    expect(summarizeGpuIntegrations([p({ status: 'connected' }), mock])).toMatchObject({
+      label: 'Healthy',
+      detail: '1 of 1 provider healthy',
+      tone: 'ok',
+    })
+    expect(summarizeGpuIntegrations([p({}), mock])).toMatchObject({
+      label: 'Configured',
+      detail: '1 of 1 provider configured (health not probed)',
+      tone: 'warn',
+    })
+    expect(
+      summarizeGpuIntegrations([p({}), p({ provider_id: 'jarvislabs', display_name: 'JarvisLabs', status: 'missing_credentials', configured: false })]),
+    ).toMatchObject({ label: 'Degraded', detail: '1 of 2 providers configured · JarvisLabs: credentials missing', tone: 'warn' })
+    expect(summarizeGpuIntegrations([p({ status: 'missing_credentials', configured: false })])).toMatchObject({
+      label: 'Degraded',
+      tone: 'error',
+    })
+    expect(summarizeGpuIntegrations([mock, p({ enabled: false, status: 'disabled' })])).toMatchObject({ label: 'Mock Only' })
+    expect(summarizeGpuIntegrations([p({ enabled: false, status: 'disabled' })])).toMatchObject({ label: 'Not Configured' })
+    expect(summarizeGpuIntegrations([])).toMatchObject({ label: 'Not Configured' })
+  })
+
+  describe('rendering', () => {
+    let host: HTMLDivElement
+    let root: Root
+
+    beforeEach(() => {
+      localStorage.clear()
+      storeSuperAdminSession()
+      mockFetch.mockReset()
+      host = document.createElement('div')
+      document.body.appendChild(host)
+      root = createRoot(host)
+    })
+
+    afterEach(async () => {
+      await act(async () => root.unmount())
+      document.body.replaceChildren()
+    })
+
+    async function renderCard(gpuProvidersResponse: () => Promise<Response>) {
+      mockFetch.mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : (input as Request).url
+        if (url.includes('/api/v1/gpu/providers')) return gpuProvidersResponse()
+        return jsonResponse(200, {
+          ok: true,
+          providers: [],
+          total: 0,
+          counts: { total: 0, draft: 0, submitted: 0, under_review: 0, approved: 0, rejected: 0 },
+          pagination: { limit: 10, offset: 0, total: 0 },
+        })
+      })
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard/provider']}>
+            <ProviderOverviewSection
+              listings={[{ id: 'l1', name: 'NVIDIA H100', vram: '80 GB', region: 'Mumbai', quantity: 4, price: 220, status: 'Available' }]}
+              money={(v) => `₹${v ?? 0}`}
+              flash={vi.fn()}
+              isSuperAdmin={false}
+            />
+          </MemoryRouter>,
+        )
+      })
+    }
+
+    const cardText = (host: HTMLElement, title: string) =>
+      [...host.querySelectorAll('.mw-metric')].find((el) => el.textContent?.includes(title))?.textContent ?? ''
+
+    it('shows Configured status (not Live) when only config is verified, and labels listing cards clearly', async () => {
+      await renderCard(async () => jsonResponse(200, { success: true, count: 2, providers: [p({}), mock] }))
+      await flushUi()
+
+      const integration = cardText(host, 'Integration State')
+      expect(integration).toContain('Configured')
+      expect(integration).toContain('1 of 1 provider configured (health not probed)')
+      expect(integration).not.toContain('Demo Mode')
+      expect(integration).not.toContain('Adapter contract verified')
+      expect(cardText(host, 'GPU Listings')).toContain('1 listing · 4 total GPUs')
+      expect(cardText(host, 'Available GPUs')).toContain('Rentable in customer catalogue')
+      expect(cardText(host, 'Monthly Gross')).toContain('qty × hourly list price × 8 hrs/day × 30 days (not actual revenue)')
+      expect(host.textContent).toContain('Showing 1 of 1 listing')
+      expect(host.textContent).toContain('Unassigned / Platform-owned')
+      expect(host.textContent).not.toContain('demo data')
+      expect(host.textContent).not.toContain('Live for placement')
+    })
+
+    it('separates non-INR currencies from INR Monthly Gross and shows Showing 3 of N listings', async () => {
+      mockFetch.mockImplementation(async () => jsonResponse(200, { success: true, providers: [], total: 0, counts: {}, pagination: {} }))
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/dashboard/provider']}>
+            <ProviderOverviewSection
+              listings={[
+                { id: 'l1', name: 'NVIDIA H100', vram: '80 GB', region: 'Mumbai', quantity: 2, price: 200, currency: 'INR', status: 'Available', providerId: 'p1', providerName: 'CtrlS', customerVisible: true },
+                { id: 'l2', name: 'NVIDIA A100', vram: '80 GB', region: 'US-East', quantity: 1, price: 2, currency: 'USD', status: 'Available', providerId: null, customerVisible: true },
+                { id: 'l3', name: 'NVIDIA L4', vram: '24 GB', region: 'Hyderabad', quantity: 1, price: 60, currency: 'INR', status: 'Available', providerId: null, customerVisible: true },
+                { id: 'l4', name: 'NVIDIA L40S', vram: '48 GB', region: 'Hyderabad', quantity: 1, price: 100, currency: 'INR', status: 'Available', providerId: null, customerVisible: true },
+              ]}
+              listingsStatus="ready"
+              money={(v) => `₹${v ?? 0}`}
+              flash={vi.fn()}
+              isSuperAdmin={false}
+            />
+          </MemoryRouter>,
+        )
+      })
+      await flushUi(2)
+
+      // INR only: (2*200 + 1*60 + 1*100) * 8 * 30 = 560 * 240 = 134400
+      const gross = cardText(host, 'Monthly Gross')
+      expect(gross).toContain('₹134400')
+      expect(gross).toContain('Excluded non-INR: USD 480')
+      expect(host.textContent).toContain('Showing 3 of 4 listings')
+      expect(host.textContent).toContain('CtrlS')
+      expect(host.textContent).toContain('Unassigned / Platform-owned')
+    })
+
+    it('counts only customer-rentable GPUs as available and shows placeholders until listings load', async () => {
+      mockFetch.mockImplementation(async () => jsonResponse(200, { success: true, providers: [], total: 0, counts: {}, pagination: {} }))
+      const listing = (id: string, quantity: number, customerVisible: boolean) =>
+        ({ id, name: 'NVIDIA L4', vram: '24 GB', region: 'Mumbai', quantity, price: 60, status: 'Available', customerVisible })
+      const render = async (props: { listingsStatus: 'loading' | 'ready' | 'error' }) => {
+        await act(async () => {
+          root.render(
+            <MemoryRouter initialEntries={['/dashboard/provider']}>
+              <ProviderOverviewSection
+                listings={[listing('a', 4, true), listing('b', 6, false)]}
+                listingsStatus={props.listingsStatus}
+                money={(v) => `₹${v ?? 0}`}
+                flash={vi.fn()}
+                isSuperAdmin={false}
+              />
+            </MemoryRouter>,
+          )
+        })
+        await flushUi(2)
+      }
+
+      await render({ listingsStatus: 'ready' })
+      expect(cardText(host, 'GPU Listings')).toContain('2 listings · 10 total GPUs')
+      expect(cardText(host, 'Available GPUs')).toMatch(/Available GPUs4Rentable/)
+      expect(cardText(host, 'Monthly Gross')).toContain('₹57600') // 4 × 60 × 8 × 30, the hidden listing excluded
+
+      await render({ listingsStatus: 'loading' })
+      expect(cardText(host, 'GPU Listings')).toContain('Loading listings…')
+      expect(cardText(host, 'Monthly Gross')).toContain('—')
+
+      await render({ listingsStatus: 'error' })
+      expect(cardText(host, 'Available GPUs')).toContain('Listings unavailable')
+      expect(host.textContent).toContain('Listings unavailable')
+    })
+
+    it('shows Status Unavailable when the provider endpoint fails, and Checking while loading', async () => {
+      let resolve!: (r: Response) => void
+      await renderCard(() => new Promise<Response>((r) => (resolve = r)))
+      await flushUi(2)
+      expect(cardText(host, 'Integration State')).toContain('Checking…')
+
+      await act(async () => resolve(jsonResponse(503, { detail: 'Service unavailable' })))
+      await flushUi()
+      expect(cardText(host, 'Integration State')).toContain('Status Unavailable')
+    })
+  })
+})
+
+describe('LLM Provider Overview status accuracy & mock exclusion', () => {
+  const baseConsole = (providers: Array<Record<string, unknown>>) => ({
+    range: '24H' as const,
+    generated_at: '2026-12-21T09:00:00Z',
+    kpis: {
+      active_models: 0,
+      catalog_models: 0,
+      total_models: 0,
+      total_requests: 0,
+      raw_requests: 0,
+      success_requests: 0,
+      failed_requests: 0,
+      success_rate_pct: null,
+      failure_rate_pct: null,
+      total_input_tokens: 0,
+      total_output_tokens: 0,
+      total_tokens: 0,
+      avg_latency_ms: null,
+      p95_latency_ms: null,
+      avg_throughput_tok_s: null,
+      total_llm_cost: 0,
+    },
+    telemetry_points: [],
+    providers: providers as any,
+    models: [],
+    recent_requests: [],
+    health_probe: { status: 'online' as const, overall_status: 'healthy', error: null },
+    warnings: [],
+  })
+
+  it('excludes mock provider from real health totals and reports Mock Only when only mock is checked', () => {
+    const model = buildLlmProviderOverviewModel(
+      baseConsole([
+        { provider_id: 'nvidia', display_name: 'NVIDIA NIM', configured: true, requests: 0, success_count: 0, failed_count: 0, success_rate_pct: null, avg_latency_ms: null, p95_latency_ms: null, throughput_tok_s: null, input_tokens: 0, output_tokens: 0, total_cost: 0, health_status: null, health_score: null, health_latency_ms: null },
+      ]),
+      {
+        overall_status: 'healthy',
+        total_providers: 1,
+        healthy_count: 1,
+        degraded_count: 0,
+        unhealthy_count: 0,
+        unknown_count: 0,
+        providers: [
+          { provider_id: 'mock', display_name: 'Mock LLM Provider', status: 'healthy', score: 100, latency_ms: 1, configured: true, enabled: true, check_results: [], errors: [], checked_at: '2026-12-21T08:00:00Z' },
+        ],
+      },
+    )
+
+    expect(model.apiHealthLabel).toBe('Mock Only')
+    expect(model.mockOnlyHealth).toBe(true)
+    expect(model.totalTracked).toBe(1) // only nvidia; mock excluded
+    expect(model.configuredCount).toBe(1)
+    expect(model.healthyCount).toBe(0) // mock must NOT count as healthy
+    expect(model.configuredNotCheckedCount).toBe(1)
+    expect(model.mockCount).toBe(1)
+    expect(model.providers.find((p) => p.providerId === 'nvidia')?.operationalState).toBe('configured')
+    expect(model.providers.find((p) => p.providerId === 'mock')?.operationalState).toBe('mock')
+  })
+
+  it('shows Configured (Not Checked) for NVIDIA when API key exists without a recorded health check', () => {
+    const model = buildLlmProviderOverviewModel(
+      baseConsole([
+        { provider_id: 'nvidia', display_name: 'NVIDIA NIM', configured: true, requests: 0, success_count: 0, failed_count: 0, success_rate_pct: null, avg_latency_ms: null, p95_latency_ms: null, throughput_tok_s: null, input_tokens: 0, output_tokens: 0, total_cost: 0, health_status: null, health_score: null, health_latency_ms: null },
+        { provider_id: 'groq', display_name: 'Groq', configured: false, requests: 0, success_count: 0, failed_count: 0, success_rate_pct: null, avg_latency_ms: null, p95_latency_ms: null, throughput_tok_s: null, input_tokens: 0, output_tokens: 0, total_cost: 0, health_status: null, health_score: null, health_latency_ms: null },
+      ]),
+      { overall_status: 'unknown', total_providers: 0, healthy_count: 0, degraded_count: 0, unhealthy_count: 0, unknown_count: 0, providers: [] },
+    )
+
+    expect(model.apiHealthLabel).toBe('Configured (Not Checked)')
+    expect(model.configuredCount).toBe(1)
+    expect(model.healthyCount).toBe(0)
+    expect(model.configuredNotCheckedCount).toBe(1)
+    expect(model.unconfiguredCount).toBe(1)
+  })
+
+  it('reports Healthy and Unhealthy accurately for real providers and ignores mock', () => {
+    const healthyModel = buildLlmProviderOverviewModel(null, {
+      overall_status: 'healthy',
+      total_providers: 2,
+      healthy_count: 2,
+      degraded_count: 0,
+      unhealthy_count: 0,
+      unknown_count: 0,
+      providers: [
+        { provider_id: 'nvidia', display_name: 'NVIDIA NIM', status: 'healthy', score: 98, latency_ms: 210, configured: true, enabled: true, check_results: [], errors: [], checked_at: '2026-12-21T08:00:00Z' },
+        { provider_id: 'mock', display_name: 'Mock LLM Provider', status: 'healthy', score: 100, latency_ms: 1, configured: true, enabled: true, check_results: [], errors: [], checked_at: '2026-12-21T08:00:00Z' },
+      ],
+    })
+    expect(healthyModel.apiHealthLabel).toBe('Healthy')
+    expect(healthyModel.apiHealthSubtext).toBe('1/1 real provider healthy')
+    expect(healthyModel.healthyCount).toBe(1)
+
+    const unhealthyModel = buildLlmProviderOverviewModel(null, {
+      overall_status: 'degraded',
+      total_providers: 2,
+      healthy_count: 1,
+      degraded_count: 0,
+      unhealthy_count: 1,
+      unknown_count: 0,
+      providers: [
+        { provider_id: 'nvidia', display_name: 'NVIDIA NIM', status: 'unhealthy', score: 0, latency_ms: 1200, configured: true, enabled: true, check_results: [], errors: ['HTTP 401'], checked_at: '2026-12-21T08:00:00Z' },
+        { provider_id: 'mock', display_name: 'Mock LLM Provider', status: 'healthy', score: 100, latency_ms: 1, configured: true, enabled: true, check_results: [], errors: [], checked_at: '2026-12-21T08:00:00Z' },
+      ],
+    })
+    expect(unhealthyModel.apiHealthLabel).toBe('Unhealthy')
+    expect(unhealthyModel.healthyCount).toBe(0)
+    expect(unhealthyModel.failedHealthCount).toBe(1)
   })
 })

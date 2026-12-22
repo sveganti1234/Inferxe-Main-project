@@ -15,11 +15,12 @@ import {
   X,
 } from 'lucide-react'
 import {
-  fetchLlmAdminConsole,
   type LlmConsoleData,
   type LlmModelRow,
   type LlmProviderPerformanceRow,
 } from '../../lib/adminConsoleService'
+import { getSession } from '../../lib/authStore'
+import { sessionAuthHeaders } from '../../lib/sessionAuth'
 import {
   fetchLlmHealthSummary,
   fetchLlmProviderHealth,
@@ -28,13 +29,73 @@ import {
   type LlmSystemHealthSummaryResponse,
 } from '../../lib/llmHealthApi'
 
-export type LlmProviderOperationalState = 'active' | 'disabled' | 'failed' | 'unconfigured'
+export const LLM_TIME_RANGES = ['24H', '7D', '30D'] as const
+export type LlmTimeRange = (typeof LLM_TIME_RANGES)[number]
+const LLM_RANGE_STORAGE_KEY = 'inferxe_admin_llm_range_v1'
+
+export function readStoredLlmRange(): LlmTimeRange {
+  try {
+    const raw = (sessionStorage.getItem(LLM_RANGE_STORAGE_KEY) || '').toUpperCase()
+    if (raw === '7D' || raw === '30D' || raw === '24H') return raw
+  } catch {
+    /* ignore storage errors */
+  }
+  return '24H'
+}
+
+function writeStoredLlmRange(range: LlmTimeRange) {
+  try {
+    sessionStorage.setItem(LLM_RANGE_STORAGE_KEY, range)
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+export function LlmTimeRangeSelector({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: LlmTimeRange
+  onChange: (next: LlmTimeRange) => void
+  disabled?: boolean
+}) {
+  return (
+    <div className="dash-range-pills" role="group" aria-label="LLM time window">
+      {LLM_TIME_RANGES.map((r) => (
+        <button
+          key={r}
+          type="button"
+          className={`dash-metric-pill ${value === r ? 'is-active' : ''}`}
+          aria-pressed={value === r}
+          disabled={disabled}
+          onClick={() => onChange(r)}
+        >
+          {r}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export type LlmProviderOperationalState =
+  | 'healthy'
+  | 'configured'
+  | 'failed'
+  | 'disabled'
+  | 'unconfigured'
+  | 'mock'
 export type LlmProviderFilterKey = 'all' | LlmProviderOperationalState
 export type LlmModelFilterKey = 'all' | 'enabled' | 'disabled'
+
+function isMockProviderId(providerId: string): boolean {
+  return providerId.trim().toLowerCase() === 'mock'
+}
 
 export interface MergedLlmProviderRow {
   providerId: string
   displayName: string
+  isMock: boolean
   configured: boolean
   enabled: boolean | null
   inCatalog: boolean
@@ -59,12 +120,16 @@ export interface MergedLlmProviderRow {
 export interface LlmProviderOverviewModel {
   hasTelemetry: boolean
   hasHealth: boolean
+  /** Real (non-mock) provider totals only. */
   totalTracked: number | null
   configuredCount: number | null
-  activeCount: number | null
+  healthyCount: number | null
+  configuredNotCheckedCount: number
   disabledCount: number
   failedHealthCount: number
   unconfiguredCount: number
+  mockCount: number
+  mockOnlyHealth: boolean
   availableModels: number | null
   catalogModels: number | null
   totalModels: number | null
@@ -187,19 +252,25 @@ export function buildLlmProviderOverviewModel(
       enabled = true
     }
 
+    const isMock = isMockProviderId(providerId)
     const failedHealth = isFailedHealthStatus(healthStatus)
     let operationalState: LlmProviderOperationalState = 'unconfigured'
-    if (enabled === false && (configured || healthRow?.enabled === false)) {
+    if (isMock) {
+      operationalState = 'mock'
+    } else if (enabled === false && (configured || healthRow?.enabled === false)) {
       operationalState = 'disabled'
     } else if (failedHealth) {
       operationalState = 'failed'
+    } else if (configured && healthStatus === 'healthy') {
+      operationalState = 'healthy'
     } else if (configured) {
-      operationalState = 'active'
+      operationalState = 'configured'
     }
 
     providers.push({
       providerId,
       displayName: healthRow?.display_name || consoleRow?.display_name || providerId,
+      isMock,
       configured,
       enabled,
       inCatalog: Boolean(consoleRow?.in_catalog || (modelStats && modelStats.catalog > 0)),
@@ -223,10 +294,12 @@ export function buildLlmProviderOverviewModel(
   }
 
   const stateRank: Record<LlmProviderOperationalState, number> = {
-    active: 0,
+    healthy: 0,
     failed: 1,
-    disabled: 2,
-    unconfigured: 3,
+    configured: 2,
+    disabled: 3,
+    unconfigured: 4,
+    mock: 5,
   }
 
   providers.sort((a, b) => {
@@ -237,64 +310,75 @@ export function buildLlmProviderOverviewModel(
     return a.displayName.localeCompare(b.displayName)
   })
 
-  const anySourceLoaded = consoleData !== null || healthSummary !== null
-  const configuredCount = anySourceLoaded ? providers.filter((p) => p.configured).length : null
-  const activeCount = anySourceLoaded ? providers.filter((p) => p.operationalState === 'active').length : null
-  const disabledCount = providers.filter((p) => p.operationalState === 'disabled').length
-  const failedHealthCount = providers.filter((p) => p.operationalState === 'failed').length
-  const unconfiguredCount = providers.filter((p) => p.operationalState === 'unconfigured').length
-
-  const rawOverall = normalizeHealthStatus(
-    healthSummary?.overall_status ?? consoleData?.health_probe.overall_status,
+  // Strictly exclude mock providers from all real provider totals & health calculations.
+  const realProviders = providers.filter((p) => !p.isMock)
+  const mockProviders = providers.filter((p) => p.isMock)
+  const realHealthChecked = realProviders.filter(
+    (p) => p.healthStatus !== null && p.healthStatus !== 'unknown',
   )
+
+  const anySourceLoaded = consoleData !== null || healthSummary !== null
+  const configuredCount = anySourceLoaded ? realProviders.filter((p) => p.configured).length : null
+  const healthyCount = anySourceLoaded ? realProviders.filter((p) => p.operationalState === 'healthy').length : null
+  const configuredNotCheckedCount = realProviders.filter((p) => p.operationalState === 'configured').length
+  const disabledCount = realProviders.filter((p) => p.operationalState === 'disabled').length
+  const failedHealthCount = realProviders.filter((p) => p.operationalState === 'failed').length
+  const unconfiguredCount = realProviders.filter((p) => p.operationalState === 'unconfigured').length
+  const mockCount = mockProviders.length
+  const mockOnlyHealth = realHealthChecked.length === 0 && mockProviders.length > 0
 
   let apiHealthLabel = 'Unavailable'
   let apiHealthTone: LlmProviderOverviewModel['apiHealthTone'] = 'neutral'
   let apiHealthSubtext = 'Health probe offline'
 
   if (hasHealth) {
-    const totalProbed = healthSummary?.total_providers ?? 0
-    const healthyProbed = healthSummary?.healthy_count ?? 0
+    const realHealthyTotal = realHealthChecked.filter((p) => p.healthStatus === 'healthy').length
+    const realFailedTotal = realHealthChecked.filter((p) => isFailedHealthStatus(p.healthStatus)).length
+    const realCheckedTotal = realHealthyTotal + realFailedTotal
 
-    if (rawOverall === 'healthy') {
-      apiHealthLabel = 'Healthy'
-      apiHealthTone = 'healthy'
-      apiHealthSubtext =
-        totalProbed > 0 ? `${healthyProbed}/${totalProbed} providers healthy` : 'API probe online'
-    } else if (rawOverall === 'degraded') {
-      apiHealthLabel = 'Degraded'
+    if (mockOnlyHealth) {
+      apiHealthLabel = 'Mock Only'
       apiHealthTone = 'warning'
-      apiHealthSubtext =
-        totalProbed > 0
-          ? `${healthSummary?.degraded_count ?? 0} degraded · ${healthyProbed}/${totalProbed} healthy`
-          : 'Partial degradation detected'
-    } else if (rawOverall === 'unhealthy') {
+      apiHealthSubtext = 'Only mock provider checked · No real provider health recorded'
+    } else if (realFailedTotal > 0 && realHealthyTotal === 0) {
       apiHealthLabel = 'Unhealthy'
       apiHealthTone = 'danger'
-      apiHealthSubtext =
-        totalProbed > 0
-          ? `${healthSummary?.unhealthy_count ?? 0} failing health checks`
-          : 'Provider checks failing'
-    } else if (rawOverall === 'unknown') {
+      apiHealthSubtext = `${realFailedTotal} of ${realCheckedTotal} real provider${realCheckedTotal === 1 ? '' : 's'} unhealthy`
+    } else if (realFailedTotal > 0) {
+      apiHealthLabel = 'Degraded'
+      apiHealthTone = 'warning'
+      apiHealthSubtext = `${realHealthyTotal} healthy · ${realFailedTotal} unhealthy`
+    } else if (realHealthyTotal > 0 && configuredNotCheckedCount > 0) {
+      apiHealthLabel = 'Configured'
+      apiHealthTone = 'warning'
+      apiHealthSubtext = `${realHealthyTotal} healthy · ${configuredNotCheckedCount} not checked`
+    } else if (realHealthyTotal > 0) {
+      apiHealthLabel = 'Healthy'
+      apiHealthTone = 'healthy'
+      apiHealthSubtext = `${realHealthyTotal}/${realCheckedTotal} real provider${realCheckedTotal === 1 ? '' : 's'} healthy`
+    } else if (configuredNotCheckedCount > 0) {
+      apiHealthLabel = 'Configured (Not Checked)'
+      apiHealthTone = 'warning'
+      apiHealthSubtext = `${configuredNotCheckedCount} configured · Run health check`
+    } else {
       apiHealthLabel = 'Not Checked'
       apiHealthTone = 'neutral'
       apiHealthSubtext = 'Probe online · Run health check'
-    } else {
-      apiHealthLabel = 'Online'
-      apiHealthTone = 'healthy'
-      apiHealthSubtext = 'Gateway health API reachable'
     }
   }
 
   return {
     hasTelemetry,
     hasHealth,
-    totalTracked: anySourceLoaded ? providers.length : null,
+    totalTracked: anySourceLoaded ? realProviders.length : null,
     configuredCount,
-    activeCount,
+    healthyCount,
+    configuredNotCheckedCount,
     disabledCount,
     failedHealthCount,
     unconfiguredCount,
+    mockCount,
+    mockOnlyHealth,
     availableModels: consoleData ? consoleData.kpis.active_models : null,
     catalogModels: consoleData ? consoleData.kpis.catalog_models : null,
     totalModels: consoleData ? consoleData.kpis.total_models : null,
@@ -318,12 +402,18 @@ export function buildLlmProviderOverviewModel(
 }
 
 export function useLlmProviderOverview({ enabled = true }: { enabled?: boolean } = {}) {
+  const [timeRange, setTimeRangeState] = useState<LlmTimeRange>(() => readStoredLlmRange())
   const [consoleData, setConsoleData] = useState<LlmConsoleData | null>(null)
   const [healthSummary, setHealthSummary] = useState<LlmSystemHealthSummaryResponse | null>(null)
   const [loading, setLoading] = useState<boolean>(enabled)
   const [runningCheck, setRunningCheck] = useState<boolean>(false)
   const [actionFeedback, setActionFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
+
+  const setTimeRange = useCallback((next: LlmTimeRange) => {
+    writeStoredLlmRange(next)
+    setTimeRangeState(next)
+  }, [])
 
   const refresh = useCallback(() => {
     setActionFeedback(null)
@@ -341,9 +431,16 @@ export function useLlmProviderOverview({ enabled = true }: { enabled?: boolean }
         persist_history: true,
       })
       setHealthSummary(result)
+      const realProviders = result.providers.filter((p) => !isMockProviderId(p.provider_id))
+      const realHealthy = realProviders.filter((p) => String(p.status || '').toLowerCase() === 'healthy').length
+      const realDegraded = realProviders.filter((p) => String(p.status || '').toLowerCase() === 'degraded').length
+      const realUnhealthy = realProviders.filter((p) => String(p.status || '').toLowerCase() === 'unhealthy').length
       setActionFeedback({
         tone: 'success',
-        message: `Health check complete: ${result.healthy_count} healthy, ${result.degraded_count} degraded, ${result.unhealthy_count} unhealthy.`,
+        message:
+          realProviders.length === 0 && result.providers.length > 0
+            ? 'Health check complete: only mock provider checked; no real provider health recorded.'
+            : `Health check complete: ${realHealthy} healthy, ${realDegraded} degraded, ${realUnhealthy} unhealthy (mock excluded).`,
       })
     } catch (err) {
       setActionFeedback({
@@ -361,8 +458,27 @@ export function useLlmProviderOverview({ enabled = true }: { enabled?: boolean }
     let active = true
     setLoading(true)
 
+    // Single console DB request + single health summary request (avoids duplicate GET /api/v1/llm/health/).
+    const token = getSession()?.token?.trim() || ''
+    const consoleFetch = fetch(`/api/admin/data/console/llm?range=${encodeURIComponent(timeRange)}`, {
+      signal: controller.signal,
+      credentials: 'include',
+      headers: {
+        Accept: 'application/json',
+        ...sessionAuthHeaders(token),
+      },
+    }).then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const json = (await res.json()) as LlmConsoleData & { ok?: boolean }
+      if (!json || json.ok === false) throw new Error('Invalid LLM console response')
+      return {
+        ...json,
+        health_probe: json.health_probe ?? { status: 'unavailable', overall_status: null, error: null },
+      } as LlmConsoleData
+    })
+
     Promise.allSettled([
-      fetchLlmAdminConsole('24H', controller.signal),
+      consoleFetch,
       fetchLlmHealthSummary(),
     ])
       .then(([consoleRes, healthRes]) => {
@@ -398,7 +514,7 @@ export function useLlmProviderOverview({ enabled = true }: { enabled?: boolean }
       active = false
       controller.abort()
     }
-  }, [enabled, reloadNonce])
+  }, [enabled, reloadNonce, timeRange])
 
   const model = useMemo(
     () => buildLlmProviderOverviewModel(consoleData, healthSummary),
@@ -407,6 +523,8 @@ export function useLlmProviderOverview({ enabled = true }: { enabled?: boolean }
 
   return {
     model,
+    timeRange,
+    setTimeRange,
     loading,
     runningCheck,
     actionFeedback,
@@ -434,21 +552,26 @@ function healthStatusClass(status: string | null): string {
 }
 
 function operationalStateClass(state: LlmProviderOperationalState): string {
-  if (state === 'active') return 'mw-status--active'
+  if (state === 'healthy') return 'mw-status--available'
+  if (state === 'configured') return 'mw-status--pending'
   if (state === 'failed') return 'mw-status--rejected'
   if (state === 'disabled') return 'mw-status--stopped'
   return 'mw-status--pending'
 }
 
 function operationalStateLabel(state: LlmProviderOperationalState): string {
-  if (state === 'active') return 'Active'
-  if (state === 'failed') return 'Failed Health Check'
+  if (state === 'healthy') return 'Healthy'
+  if (state === 'configured') return 'Configured (Not Checked)'
+  if (state === 'failed') return 'Unhealthy'
   if (state === 'disabled') return 'Disabled'
+  if (state === 'mock') return 'Mock Only'
   return 'Not Configured'
 }
 
 export function LlmProvidersDashboard({
   model,
+  timeRange,
+  onTimeRangeChange,
   loading,
   runningCheck,
   actionFeedback,
@@ -456,6 +579,8 @@ export function LlmProvidersDashboard({
   onRunHealthCheck,
 }: {
   model: LlmProviderOverviewModel
+  timeRange: LlmTimeRange
+  onTimeRangeChange: (next: LlmTimeRange) => void
   loading: boolean
   runningCheck: boolean
   actionFeedback: { tone: 'success' | 'error'; message: string } | null
@@ -533,6 +658,7 @@ export function LlmProvidersDashboard({
           </p>
         </div>
         <div className="mw-llm-toolbar-actions">
+          <LlmTimeRangeSelector value={timeRange} onChange={onTimeRangeChange} disabled={loading} />
           <button
             type="button"
             className="mw-secondary"
@@ -591,15 +717,15 @@ export function LlmProvidersDashboard({
 
         <div className="mw-metric">
           <div className="mw-metric-top">
-            <span>Active / Disabled</span>
+            <span>Healthy Providers</span>
             <span className="mw-icon-box"><CheckCircle2 /></span>
           </div>
-          <strong>{loading ? '…' : model.activeCount !== null ? model.activeCount : '—'}</strong>
+          <strong>{loading ? '…' : model.healthyCount !== null ? model.healthyCount : '—'}</strong>
           <small>
             {loading
               ? 'Evaluating operational state...'
               : model.hasTelemetry || model.hasHealth
-                ? `${model.disabledCount} disabled · ${model.failedHealthCount} failed health`
+                ? `${model.configuredNotCheckedCount} configured (not checked) · ${model.failedHealthCount} unhealthy`
                 : 'Status unavailable'}
           </small>
         </div>
@@ -635,7 +761,7 @@ export function LlmProvidersDashboard({
       <div className="mw-panel" aria-label="LLM Inference Usage and Latency">
         <div className="mw-panel-head">
           <div>
-            <h3>Inference Requests, Token Usage &amp; Latency (24h)</h3>
+            <h3>Inference Requests, Token Usage &amp; Latency ({timeRange})</h3>
             <small className="mw-muted">
               Real-time gateway metrics from Supabase (`inference_requests`) and health probe latency
             </small>
@@ -647,7 +773,7 @@ export function LlmProvidersDashboard({
 
         {loading ? (
           <div className="mw-provider-workspace-foot">
-            <span>Loading 24h inference telemetry...</span>
+            <span>Loading {timeRange} inference telemetry...</span>
           </div>
         ) : !model.hasTelemetry ? (
           <div className="mw-provider-workspace-foot">
@@ -658,7 +784,7 @@ export function LlmProvidersDashboard({
         ) : (
           <div className="mw-llm-telemetry-strip">
             <div className="mw-llm-telemetry-cell">
-              <span className="mw-muted">24h Requests</span>
+              <span className="mw-muted">{timeRange} Requests</span>
               <strong>{model.totalRequests !== null ? model.totalRequests.toLocaleString('en-IN') : '—'}</strong>
               <small className="mw-muted">
                 {model.successRequests ?? 0} succeeded · {model.failedRequests ?? 0} failed
@@ -666,7 +792,7 @@ export function LlmProvidersDashboard({
               </small>
             </div>
             <div className="mw-llm-telemetry-cell">
-              <span className="mw-muted">Token Volume (24h)</span>
+              <span className="mw-muted">Token Volume ({timeRange})</span>
               <strong>{formatCompactCount(model.totalTokens)}</strong>
               <small className="mw-muted">
                 {formatCompactCount(model.inputTokens)} input · {formatCompactCount(model.outputTokens)} output
@@ -699,8 +825,13 @@ export function LlmProvidersDashboard({
             <div className="mw-provider-title-row">
               <h3 style={{ margin: 0 }}>Registered LLM Providers</h3>
               <span className="mw-provider-total-pill" aria-label="Total LLM provider count">
-                {model.providers.length} Tracked
+                {model.totalTracked ?? 0} Real Tracked
               </span>
+              {model.mockCount > 0 && (
+                <span className="mw-status mw-status--pending">
+                  {model.mockCount} Mock Only (excluded from totals)
+                </span>
+              )}
             </div>
             <p style={{ margin: '4px 0 0', color: 'var(--ink-3)', fontSize: '0.78rem' }}>
               Click any provider row to inspect upstream health diagnostics, errors, request telemetry, and registered models.
@@ -723,10 +854,12 @@ export function LlmProvidersDashboard({
           {(
             [
               { key: 'all', label: `All (${model.providers.length})` },
-              { key: 'active', label: `Active (${model.activeCount ?? 0})` },
+              { key: 'healthy', label: `Healthy (${model.healthyCount ?? 0})` },
+              { key: 'configured', label: `Configured (Not Checked) (${model.configuredNotCheckedCount})` },
+              { key: 'failed', label: `Unhealthy (${model.failedHealthCount})` },
               { key: 'disabled', label: `Disabled (${model.disabledCount})` },
-              { key: 'failed', label: `Failed Health (${model.failedHealthCount})` },
               { key: 'unconfigured', label: `Not Configured (${model.unconfiguredCount})` },
+              ...(model.mockCount > 0 ? [{ key: 'mock' as const, label: `Mock Only (${model.mockCount})` }] : []),
             ] as Array<{ key: LlmProviderFilterKey; label: string }>
           ).map((f) => (
             <button
@@ -788,7 +921,7 @@ export function LlmProvidersDashboard({
               <span>Configuration &amp; State</span>
               <span>Models</span>
               <span>Health &amp; Latency</span>
-              <span>24h Requests / Tokens</span>
+              <span>{timeRange} Requests / Tokens</span>
               <span style={{ textAlign: 'right' }}>Action</span>
             </div>
             {filteredProviders.map((p) => (
@@ -816,12 +949,18 @@ export function LlmProvidersDashboard({
                 </div>
 
                 <div className="mw-llm-state-cell">
-                  <span className={`mw-status ${p.configured ? 'mw-status--available' : 'mw-status--pending'}`}>
-                    {p.configured ? 'Configured' : 'Not Configured'}
-                  </span>
-                  <span className={`mw-status ${operationalStateClass(p.operationalState)}`}>
-                    {operationalStateLabel(p.operationalState)}
-                  </span>
+                  {p.isMock ? (
+                    <span className="mw-status mw-status--pending">Mock Only</span>
+                  ) : (
+                    <>
+                      <span className={`mw-status ${p.configured ? 'mw-status--available' : 'mw-status--pending'}`}>
+                        {p.configured ? 'Configured' : 'Not Configured'}
+                      </span>
+                      <span className={`mw-status ${operationalStateClass(p.operationalState)}`}>
+                        {operationalStateLabel(p.operationalState)}
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 <div className="mw-provider-cell">
@@ -837,10 +976,10 @@ export function LlmProvidersDashboard({
                 </div>
 
                 <div className="mw-llm-state-cell" title={p.errors.join(' · ') || undefined}>
-                  <span className={`mw-status ${healthStatusClass(p.healthStatus)}`}>
-                    {formatHealthStatusLabel(p.healthStatus)}
+                  <span className={`mw-status ${p.isMock ? 'mw-status--pending' : healthStatusClass(p.healthStatus)}`}>
+                    {p.isMock ? 'Mock Only' : formatHealthStatusLabel(p.healthStatus)}
                   </span>
-                  {p.latencyMs !== null && (
+                  {p.latencyMs !== null && !p.isMock && (
                     <small className="mw-muted">{Math.round(p.latencyMs)} ms</small>
                   )}
                 </div>
@@ -946,7 +1085,7 @@ export function LlmProvidersDashboard({
                   <th>Provider</th>
                   <th>Availability</th>
                   <th>Source</th>
-                  <th>24h Requests</th>
+                  <th>{timeRange} Requests</th>
                   <th>Success %</th>
                   <th>Avg Latency</th>
                   <th style={{ textAlign: 'right' }}>Tokens</th>
@@ -1074,11 +1213,11 @@ export function LlmProvidersDashboard({
 
                 <div className="mw-panel">
                   <div className="mw-panel-head">
-                    <h3>24h Inference Telemetry</h3>
+                    <h3>{timeRange} Inference Telemetry</h3>
                   </div>
                   <div className="mw-provider-modal-kv">
                     <div>
-                      <small className="mw-muted">24h Requests &amp; Success</small>
+                      <small className="mw-muted">{timeRange} Requests &amp; Success</small>
                       <strong>
                         {selectedProvider.requests !== null
                           ? `${selectedProvider.requests.toLocaleString('en-IN')}${

@@ -795,6 +795,11 @@ export function createMockSupabaseMiddleware() {
         })
         return sendRows(res, [target], isSingleObject)
       }
+      if (req.method === 'DELETE') {
+        const matches = filterByEq(store.gpu_listings, searchParams)
+        store.gpu_listings = store.gpu_listings.filter((row) => !matches.includes(row))
+        return sendRows(res, matches, isSingleObject)
+      }
     }
 
     // WALLETS

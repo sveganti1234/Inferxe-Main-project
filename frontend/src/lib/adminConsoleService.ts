@@ -159,6 +159,9 @@ export interface LlmModelRow {
   is_free: boolean | null
   input_usd_per_1m: number | null
   output_usd_per_1m: number | null
+  commission_pct?: number | null
+  source_url?: string | null
+  updated_at?: string | null
   tags: string[]
   requests: number
   success_rate_pct: number | null
@@ -511,9 +514,30 @@ export async function fetchLlmAdminConsole(range: TimeRange, signal?: AbortSigna
 
   if (healthResult.status === 'fulfilled') {
     const probeVal = healthResult.value
+    const realProbed = probeVal.providers.filter(
+      (p) => String(p.provider_id || '').trim().toLowerCase() !== 'mock',
+    )
+    const hasMockOnly = realProbed.length === 0 && probeVal.providers.length > 0
+    let overallStatus = probeVal.overall_status
+    if (hasMockOnly) {
+      overallStatus = 'mock_only'
+    } else if (realProbed.length > 0) {
+      const hasUnhealthy = realProbed.some((p) => String(p.status || '').toLowerCase() === 'unhealthy')
+      const hasDegraded = realProbed.some((p) => String(p.status || '').toLowerCase() === 'degraded')
+      const hasHealthy = realProbed.some((p) => String(p.status || '').toLowerCase() === 'healthy')
+      overallStatus = hasUnhealthy
+        ? hasHealthy
+          ? 'degraded'
+          : 'unhealthy'
+        : hasDegraded
+          ? 'degraded'
+          : hasHealthy
+            ? 'healthy'
+            : 'unknown'
+    }
     healthProbe = {
       status: probeVal.status,
-      overall_status: probeVal.overall_status,
+      overall_status: overallStatus,
       error: probeVal.error,
     }
     for (const p of probeVal.providers) {

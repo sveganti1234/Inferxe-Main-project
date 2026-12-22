@@ -4,7 +4,6 @@
  */
 import { useId, useMemo, useState } from 'react'
 import { Check, Copy, Gift, Share2, Tag, Youtube } from 'lucide-react'
-import { VALID_COUPONS } from '../data/marketplace'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { Button, ButtonLink, Card, StatusPill } from './primitives'
 
@@ -22,10 +21,14 @@ const COUPON_TABLE = [
   { code: 'FRIEND15', benefit: '15% off', type: 'Referral (friend of a user)' },
 ] as const
 
+function isKnownCouponCode(code: string): boolean {
+  return COUPON_TABLE.some((entry) => entry.code === code)
+}
+
 function readStoredCoupon(): string | null {
   try {
     const raw = window.sessionStorage.getItem(CHECKOUT_COUPON_STORAGE_KEY)?.trim().toUpperCase() || ''
-    return raw && VALID_COUPONS[raw] ? raw : null
+    return raw && isKnownCouponCode(raw) ? raw : null
   } catch {
     return null
   }
@@ -91,7 +94,7 @@ export function RewardsSection({ id = 'rewards-discounts', showHeading = true }:
   }
 
   const handleSelectCoupon = (code: string) => {
-    if (!VALID_COUPONS[code]) return
+    if (!isKnownCouponCode(code)) return
     const next = selectedCoupon === code ? null : code
     setSelectedCoupon(next)
     try {
