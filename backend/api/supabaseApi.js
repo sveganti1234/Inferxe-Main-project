@@ -10,6 +10,7 @@ import { getSupabaseAdminClient, isLocalMockSupabaseEnabled } from '../lib/supab
 import { isProductionGuardActive } from '../lib/productionGuard.js'
 import { isTestRun } from '../lib/testSafety.js'
 import { handleAdminConsoleApi } from './adminConsoleApi.js'
+import { handleAdminEarningsApi } from './adminEarningsApi.js'
 import { handleAdminCustomerApi } from './adminCustomersApi.js'
 import { toAccountStatus } from '../lib/accountStatus.js'
 import { handleAdminLlmListingsApi } from './adminLlmListingsApi.js'
@@ -2281,9 +2282,17 @@ async function handleAdminApi(req, res, path, deps = {}) {
   // GPU capacity overrides (048) follow the provider routes' rule: read admin/superadmin, change superadmin only.
   const isCapacityRoute = path === '/api/admin/capacity-overrides' || path.startsWith('/api/admin/capacity-overrides/')
   const isConsoleRoute = path.startsWith('/api/admin/data/console/')
+  const isEarningsRoute = path === '/api/admin/data/earnings' || path.startsWith('/api/admin/data/earnings/')
   let admin
   try {
-    if (isProviderRoute || isCapacityRoute) {
+    if (isEarningsRoute) {
+      // Anyone who may see invoices may see earnings; only a superadmin creates or pays a settlement.
+      const isRead = (req.method || 'GET').toUpperCase() === 'GET'
+      admin = deps.admin || (await verifyAdminRequest(req, isRead ? 'billing:invoices:view' : undefined, {
+        allowedRoles: isRead ? ['admin', 'superadmin'] : ['superadmin'],
+        supabaseClient: deps.supabase,
+      }))
+    } else if (isProviderRoute || isCapacityRoute) {
       const isRead = (req.method || 'GET').toUpperCase() === 'GET'
       admin = deps.admin || (await verifyAdminRequest(
         req,
@@ -2316,6 +2325,7 @@ async function handleAdminApi(req, res, path, deps = {}) {
       if ((req.method || 'GET').toUpperCase() !== 'GET') invalidateGpuCatalog(supabase)
       return result
     }
+    if (isEarningsRoute) return await handleAdminEarningsApi(req, res, path, { supabase, admin })
     if (isCapacityRoute) {
       return await handleAdminCapacityOverridesApi(req, res, path, { supabase, admin })
     }

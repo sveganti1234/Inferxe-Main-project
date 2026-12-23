@@ -83,7 +83,7 @@ function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-async function adminRequest(path: string, init: RequestInit = {}): Promise<JsonObject> {
+export async function adminRequest(path: string, init: RequestInit = {}): Promise<JsonObject> {
   const session = getSession()
   if (!session) throw new Error('Administrator sign-in is required.')
 
