@@ -173,6 +173,7 @@ export function AudienceChapters() {
 
   return (
     <section
+      id="solutions-overview"
       ref={sectionRef}
       className="section eco"
       aria-labelledby="eco-title"
@@ -187,8 +188,8 @@ export function AudienceChapters() {
               <span>One platform.</span> <span>Four possibilities.</span>
             </h2>
             <p className="eco__lead">
-              From building AI products to managing enterprise infrastructure, discover how Inferxe makes GPU compute accessible to every kind
-              of workload.
+              From discovering AI models and accessing LLM inference to comparing GPU infrastructure and scaling compute, Inferxe brings everything
+              together for every kind of AI workload.
             </p>
           </header>
 

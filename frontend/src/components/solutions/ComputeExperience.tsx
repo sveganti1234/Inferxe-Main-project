@@ -13,8 +13,8 @@ interface SignatureDestination {
 
 const DESTINATIONS: readonly SignatureDestination[] = [
   { id: 'inference', indexLabel: '01', title: 'LLM Inference', nodeX: 187, nodeY: 54 },
-  { id: 'training', indexLabel: '02', title: 'Model Training', nodeX: 560, nodeY: 82 },
-  { id: 'deployment', indexLabel: '03', title: 'GPU Deployment', nodeX: 933, nodeY: 50 },
+  { id: 'training', indexLabel: '02', title: 'AI Model Workloads', nodeX: 560, nodeY: 82 },
+  { id: 'deployment', indexLabel: '03', title: 'GPU Infrastructure', nodeX: 933, nodeY: 50 },
 ] as const
 
 // One continuous flowing emerald signal trail passing smoothly through all three nodes
@@ -82,7 +82,7 @@ export function ComputeExperience() {
           transition={{ duration: prefersReducedMotion ? 0 : 0.65, ease: [0.22, 1, 0.36, 1] }}
         >
           <h2 id={headingId} className="csig__title">
-            <span className="csig__title-line">Compute without compromise.</span>
+            <span className="csig__title-line">Power every AI workload.</span>
             <span className="csig__title-line csig__title-line--accent">Make your next move.</span>
           </h2>
         </motion.header>
@@ -237,7 +237,7 @@ export function ComputeExperience() {
           transition={{ duration: prefersReducedMotion ? 0 : 0.55, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
         >
           <p className="csig__lead">
-            From workload requirements to GPU deployment, bring your compute decisions together through one intelligent platform.
+            From discovering AI models and accessing inference to finding the right GPU infrastructure, bring your AI workloads together through one intelligent platform.
           </p>
 
           <div className="csig__actions">
