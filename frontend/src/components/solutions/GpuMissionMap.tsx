@@ -25,18 +25,18 @@ const JOURNEY_STAGES: readonly JourneyStage[] = [
     id: 'choose',
     num: '01',
     label: 'CHOOSE',
-    subtitle: 'Find the right compute.',
+    subtitle: 'Find the right models and compute.',
     nodeX: 160,
     capabilities: [
       {
         code: '01',
-        useCaseIdx: 0, // GPU selection assistance
+        useCaseIdx: 0, // Model discovery
         status: null,
-        detail: 'VRAM + KV-cache sizing',
+        detail: 'Model capabilities & comparison',
       },
       {
         code: '02',
-        useCaseIdx: 3, // Cost estimation
+        useCaseIdx: 3, // GPU selection & cost estimation
         status: null,
         detail: 'Pre-commit estimate',
       },
@@ -46,7 +46,7 @@ const JOURNEY_STAGES: readonly JourneyStage[] = [
     id: 'launch',
     num: '02',
     label: 'LAUNCH',
-    subtitle: 'Bring your workload to life.',
+    subtitle: 'Bring your AI workloads to life.',
     nodeX: 480,
     capabilities: [
       {
@@ -67,7 +67,7 @@ const JOURNEY_STAGES: readonly JourneyStage[] = [
     id: 'operate',
     num: '03',
     label: 'OPERATE',
-    subtitle: 'Stay in control.',
+    subtitle: 'Manage and scale with confidence.',
     nodeX: 800,
     capabilities: [
       {
@@ -226,13 +226,13 @@ export function GpuMissionMap() {
             viewport={{ once: true, amount: 0.3 }}
             transition={{ duration: prefersReducedMotion ? 0 : 0.55, ease: [0.22, 1, 0.36, 1] }}
           >
-            <span className="gj__eyebrow">The Inferxe ecosystem</span>
+            <span className="gj__eyebrow">The Inferxe workflow</span>
             <div className="gj__header-body">
               <h2 id={headingId} className="gj__title">
-                Everything your GPU workflow needs.
+                Everything your AI workflow needs.
               </h2>
               <p className="gj__lead">
-                From selecting the right hardware to deploying models and managing infrastructure, explore everything Inferxe brings together.
+                From discovering AI models and selecting the right compute to deploying inference workloads and managing infrastructure, bring your entire AI workflow together with Inferxe.
               </p>
             </div>
           </motion.header>

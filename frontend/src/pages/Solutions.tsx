@@ -31,14 +31,14 @@ export default function Solutions() {
             </motion.span>
             <SplitHeading lines={['Intelligence meets', 'infrastructure.']} accentLast className="h1 page-hero__title solutions-hero__title" delay={0.1} />
             <motion.p className="lead solutions-hero__lead" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, delay: 0.45 }}>
-              One intelligent platform to discover, compare and deploy GPU infrastructure built around your AI workloads. Find the right compute, evaluate costs and move forward with confidence.
+              One unified platform to discover, compare and access powerful AI models and GPU infrastructure. Simplify LLM inference, explore compute resources, and find the right solutions to build, run and scale your AI workloads.
             </motion.p>
             <motion.div className="row row--wrap page-hero__actions" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, delay: 0.6 }}>
               <LinkButton to="/contact" size="lg" arrow>
                 Request access
               </LinkButton>
-              <LinkButton to="/how-it-works" variant="glass" size="lg">
-                See the workflow
+              <LinkButton href="#solutions-overview" variant="glass" size="lg">
+                Explore solutions
               </LinkButton>
             </motion.div>
           </div>
