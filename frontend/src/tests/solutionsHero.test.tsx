@@ -70,7 +70,7 @@ describe('Solutions Hero — Emerald Energy Sphere', () => {
     const compactTitle = (hero?.querySelector('.page-hero__title')?.textContent ?? '').replace(/\s+/g, '')
     expect(compactTitle).toBe('Intelligencemeetsinfrastructure.')
     expect(hero?.querySelector('.lead')?.textContent).toBe(
-      'One intelligent platform to discover, compare and deploy GPU infrastructure built around your AI workloads. Find the right compute, evaluate costs and move forward with confidence.',
+      'One unified platform to discover, compare and access powerful AI models and GPU infrastructure. Simplify LLM inference, explore compute resources, and find the right solutions to build, run and scale your AI workloads.',
     )
 
     const links = Array.from(hero?.querySelectorAll('.page-hero__actions a') ?? []).map((a) => ({
@@ -79,7 +79,7 @@ describe('Solutions Hero — Emerald Energy Sphere', () => {
     }))
     expect(links).toEqual([
       { text: 'Request access', href: '/contact' },
-      { text: 'See the workflow', href: '/how-it-works' },
+      { text: 'Explore solutions', href: '#solutions-overview' },
     ])
 
     // Old photograph, five-node GPU diagram, tooltips and fake metrics stay absent
@@ -106,7 +106,7 @@ describe('Solutions Hero — Emerald Energy Sphere', () => {
 
     // Downstream Solutions sections remain intact
     expect(host.textContent).toContain('One platform. Four possibilities.')
-    expect(host.textContent).toContain('Everything your GPU workflow needs.')
+    expect(host.textContent).toContain('Everything your AI workflow needs.')
   })
 
   it('draws a static 3D energy sphere under prefers-reduced-motion without scheduling continuous animation frames', async () => {
@@ -155,13 +155,16 @@ describe('Solutions — Inferxe ecosystem chapters', () => {
 
     const section = host.querySelector('.eco')!
     expect(section.querySelector('.eco__eyebrow')?.textContent).toBe('The Inferxe ecosystem')
+    expect(section.querySelector('.eco__lead')?.textContent).toBe(
+      'From discovering AI models and accessing LLM inference to comparing GPU infrastructure and scaling compute, Inferxe brings everything together for every kind of AI workload.',
+    )
     const chapters = Array.from(section.querySelectorAll('.chapter'))
     expect(chapters.map((c) => c.querySelector('.chapter__title')?.textContent)).toEqual(['Developers', 'Enterprises', 'Applications', 'Researchers'])
     expect(chapters.map((c) => c.querySelector('.chapter__headline')?.textContent)).toEqual([
       'Build without infrastructure complexity.',
-      'Scale with control and confidence.',
-      'Turn GPU compute into an API.',
-      'Make every benchmark meaningful.',
+      'Scale AI with control and confidence.',
+      'Power applications with unified AI access.',
+      'Make every AI experiment meaningful.',
     ])
     expect(chapters.map((c) => c.querySelector('.chapter__num')?.textContent)).toEqual(['01', '02', '03', '04'])
     expect(section.querySelector('img')).toBeNull()
@@ -172,7 +175,7 @@ describe('Solutions — Inferxe ecosystem chapters', () => {
 
     // Future capabilities keep their status labels
     const statuses = Array.from(section.querySelectorAll('.chapter__status')).map((s) => s.textContent)
-    expect(statuses).toEqual(['planned', 'planned', 'enterprise phase', 'planned', 'planned', 'in progress'])
+    expect(statuses).toEqual(['planned', 'enterprise phase', 'planned', 'in progress', 'in progress'])
 
     const ctas = chapters.map((c) => {
       const a = c.querySelector('a.chapter__cta')!
@@ -366,10 +369,10 @@ describe('Solutions — The GPU Journey', () => {
     expect(section.querySelector('.gmm-core')).toBeNull()
     expect(section.querySelectorAll('.gmm-card').length).toBe(0)
 
-    expect(section.querySelector('.gj__eyebrow')?.textContent).toBe('The Inferxe ecosystem')
-    expect(section.querySelector('.gj__title')?.textContent).toBe('Everything your GPU workflow needs.')
+    expect(section.querySelector('.gj__eyebrow')?.textContent).toBe('The Inferxe workflow')
+    expect(section.querySelector('.gj__title')?.textContent).toBe('Everything your AI workflow needs.')
     expect(section.querySelector('.gj__lead')?.textContent).toBe(
-      'From selecting the right hardware to deploying models and managing infrastructure, explore everything Inferxe brings together.',
+      'From discovering AI models and selecting the right compute to deploying inference workloads and managing infrastructure, bring your entire AI workflow together with Inferxe.',
     )
 
     expect(section.querySelector('.gj-rail')).not.toBeNull()
@@ -381,9 +384,9 @@ describe('Solutions — The GPU Journey', () => {
         sub: s.querySelector('.gj-stage__sub')?.textContent,
       })),
     ).toEqual([
-      { num: '01', label: 'CHOOSE', sub: 'Find the right compute.' },
-      { num: '02', label: 'LAUNCH', sub: 'Bring your workload to life.' },
-      { num: '03', label: 'OPERATE', sub: 'Stay in control.' },
+      { num: '01', label: 'CHOOSE', sub: 'Find the right models and compute.' },
+      { num: '02', label: 'LAUNCH', sub: 'Bring your AI workloads to life.' },
+      { num: '03', label: 'OPERATE', sub: 'Manage and scale with confidence.' },
     ])
 
     expect(stages[0].getAttribute('aria-selected')).toBe('true')
@@ -395,15 +398,15 @@ describe('Solutions — The GPU Journey', () => {
     expect(cards.length).toBe(2)
     expect(cards.map((c) => c.querySelector('.gj-card__num')?.textContent)).toEqual(['01', '02'])
     expect(cards.map((c) => c.querySelector('.gj-card__title')?.textContent)).toEqual([
-      'GPU selection assistance',
-      'Cost estimation',
+      'Model discovery',
+      'GPU selection & cost estimation',
     ])
     expect(cards.map((c) => c.querySelector('.gj-card__desc')?.textContent)).toEqual([
-      'Specify model and workload needs; receive a suitable GPU recommendation with the reasoning.',
-      'See estimated infrastructure cost for the selected GPU and expected usage — before you commit.',
+      'Explore available AI models, compare capabilities and identify the right LLM for your workload.',
+      'Compare GPU options, evaluate pricing and select compute resources based on performance and budget.',
     ])
     expect(cards.map((c) => c.querySelector('.gj-card__detail')?.textContent)).toEqual([
-      'VRAM + KV-cache sizing',
+      'Model capabilities & comparison',
       'Pre-commit estimate',
     ])
     for (const card of cards) {
@@ -432,8 +435,8 @@ describe('Solutions — The GPU Journey', () => {
       'LLM inference',
     ])
     expect(launchCards.map((c) => c.querySelector('.gj-card__desc')?.textContent)).toEqual([
-      'Skip manual GPU setup, Docker configuration and vLLM installation entirely.',
-      'Use the deployed open model through the console or the API.',
+      'Deploy AI workloads on GPU infrastructure with simplified setup and configuration.',
+      'Access deployed AI models through the console or unified inference APIs.',
     ])
     expect(launchCards.map((c) => c.querySelector('.gj-card__status')?.textContent)).toEqual([
       'Planned',
@@ -458,8 +461,8 @@ describe('Solutions — The GPU Journey', () => {
       'Provider comparison',
     ])
     expect(operateCards.map((c) => c.querySelector('.gj-card__desc')?.textContent)).toEqual([
-      'Monitor a workload and stop or terminate it the moment you are finished.',
-      'The same workflow will compare multiple infrastructure providers as adapters arrive.',
+      'Monitor workload status and manage running deployments throughout their lifecycle.',
+      'Compare LLM and GPU providers based on availability, pricing and performance.',
     ])
     expect(operateCards.map((c) => c.querySelector('.gj-card__status')?.textContent ?? null)).toEqual([
       null,
@@ -622,11 +625,11 @@ describe('Solutions — The Compute Signature', () => {
     expect(sig.querySelector('img')).toBeNull()
 
     expect(Array.from(sig.querySelectorAll('.csig__title-line')).map((el) => el.textContent)).toEqual([
-      'Compute without compromise.',
+      'Power every AI workload.',
       'Make your next move.',
     ])
     expect(sig.querySelector('.csig__lead')?.textContent).toBe(
-      'From workload requirements to GPU deployment, bring your compute decisions together through one intelligent platform.',
+      'From discovering AI models and accessing inference to finding the right GPU infrastructure, bring your AI workloads together through one intelligent platform.',
     )
 
     expect(sig.querySelector('.csig-ribbon__svg')).not.toBeNull()
@@ -640,8 +643,8 @@ describe('Solutions — The Compute Signature', () => {
       })),
     ).toEqual([
       { idx: '01', title: 'LLM Inference' },
-      { idx: '02', title: 'Model Training' },
-      { idx: '03', title: 'GPU Deployment' },
+      { idx: '02', title: 'AI Model Workloads' },
+      { idx: '03', title: 'GPU Infrastructure' },
     ])
 
     const actions = Array.from(sig.querySelectorAll<HTMLAnchorElement>('.csig__actions a')).map((a) => ({

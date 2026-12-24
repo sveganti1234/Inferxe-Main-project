@@ -314,7 +314,7 @@ export default function Platform() {
       <PfAmbient />
       <PfHero
         pill="LLM inference marketplace"
-        lines={['The right GPU', 'for your model.', 'No guesswork.']}
+        lines={['The right GPU', 'or the right LLM.', 'No guesswork.']}
         lead="Two ways to run AI on one account and one wallet. Rent a GPU: tell Inferxe your model and what matters most, and it checks which GPUs can hold it and ranks them by cost or speed. Or skip the GPU: call hosted LLMs through one API in the LLM Portal and pay per token."
         actions={
           <>

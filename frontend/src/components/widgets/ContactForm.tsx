@@ -5,7 +5,13 @@ import { submitContact, type ContactPayload } from '../../lib/api'
 import { SITE } from '../../data/site'
 import { Button } from '../ui/Button'
 
-const INTERESTS = ['Request access', 'API access & integration', 'Enterprise / private deployment', 'Provider partnership (supply)', 'Benchmarking & research', 'Something else']
+const INTERESTS = [
+  'GPU Marketplace',
+  'LLM Inference',
+  'Both GPU and LLM Services',
+  'GPU Provider Partnership',
+  'General Enquiry',
+]
 const ROLES = ['Developer / engineer', 'Founder / executive', 'Product / program', 'Infrastructure / DevOps', 'Researcher', 'Other']
 
 type Errors = Partial<Record<keyof ContactPayload | 'consent', string>>

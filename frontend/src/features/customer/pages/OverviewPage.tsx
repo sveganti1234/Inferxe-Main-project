@@ -13,7 +13,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { ArrowRight, CircleDollarSign, Cpu, HardDrive, Plus, RefreshCw, Server, SquareTerminal, Wallet, X, Zap } from 'lucide-react'
 import { usePageMeta } from '../../../lib/hooks'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
-import { announceNotificationsChanged, fetchWalletBalance, markNotificationRead } from '../data/serviceClients'
+import { announceNotificationsChanged, fetchGpuDeployments, fetchWalletBalance, markNotificationRead } from '../data/serviceClients'
 import { useAsyncResource, useRefreshWhenVisible } from '../data/useAsyncResource'
 import { selectBurn, selectDeployments } from '../data/marketplace'
 import {
@@ -44,7 +44,9 @@ export default function OverviewPage() {
   const { hash } = useLocation()
   const { state, workspace, refresh } = useCustomerWorkspace()
   const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
+  const gpuDeployments = useAsyncResource(fetchGpuDeployments, { cacheKey: 'gpu-deployments' })
   useRefreshWhenVisible(wallet.refresh)
+  useRefreshWhenVisible(gpuDeployments.refresh)
   const [dismissedId, setDismissedId] = useState<string | null>(null)
 
   useEffect(() => {
@@ -73,7 +75,23 @@ export default function OverviewPage() {
 
   // Cached balance stays visible while refreshing; after a failed refresh it is not shown as current.
   const walletData = wallet.state.status !== 'error' ? wallet.state.data : null
-  const deployments = workspace ? selectDeployments(workspace) : []
+  const liveGpuDeps = gpuDeployments.state.data ?? []
+  const deployments = liveGpuDeps.length > 0
+    ? liveGpuDeps.map((d) => ({
+        id: d.id,
+        name: d.name,
+        model: d.model_name || d.name,
+        gpu: d.gpu_model || 'GPU',
+        region: d.region || '-',
+        recordedStatus: d.status,
+        ratePerHour: d.hourly_rate ?? null,
+        hourlyRate: d.hourly_rate ?? 0,
+        currency: 'INR',
+        createdAt: d.created_at || '',
+      }))
+    : workspace
+      ? selectDeployments(workspace)
+      : []
   const running = deployments.filter((d) => (d.recordedStatus ?? '').toLowerCase() === 'running')
   const ledger = workspace ? selectLedger(workspace) : []
   // Currency must be known (wallet or a recorded transaction); otherwise spend is unknown, not ₹0.

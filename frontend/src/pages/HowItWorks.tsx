@@ -20,8 +20,8 @@ export default function HowItWorks() {
       <PfAmbient />
       <PfHero
         pill="How it works"
-        lines={['From your model', 'to the right GPU,', 'in five steps.']}
-        lead="You describe the model and what matters to you. Inferxe works out the memory it needs, drops every GPU that cannot hold it or breaks your rules, and ranks what is left. The first three steps work today. Provisioning through provider adapters comes next."
+        lines={['From your model', 'to a GPU or an LLM,', 'step by step.']}
+        lead="You describe the model and what matters to you. Inferxe works out the memory it needs, drops every GPU that cannot hold it or breaks your rules, and ranks what is left. Calling an LLM instead? Each request is checked, charged per token and logged. The first three GPU steps work today. Provisioning through provider adapters comes next."
         actions={
           <>
             <LinkButton href="#simulator" size="lg" arrow>
