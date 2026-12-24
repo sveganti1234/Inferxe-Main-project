@@ -2,8 +2,10 @@ import { useEffect, useRef, type ReactNode } from 'react'
 
 export type CompanySectionId =
   | 'overview'
+  | 'our-products'
   | 'about-inferxe'
   | 'how-it-works'
+  | 'why-inferxe'
   | 'customer-stories'
   | 'support'
   | 'product-updates'
@@ -11,11 +13,23 @@ export type CompanySectionId =
 
 export const COMPANY_SECTIONS: { id: CompanySectionId; label: string }[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'our-products', label: 'Our Products' },
   { id: 'about-inferxe', label: 'About Inferxe' },
   { id: 'how-it-works', label: 'How It Works' },
+  { id: 'why-inferxe', label: 'Why Inferxe' },
   { id: 'customer-stories', label: 'Customer Stories' },
   { id: 'support', label: 'Support' },
   { id: 'product-updates', label: 'Product Updates' },
+  { id: 'contact', label: 'Contact' },
+]
+
+export const COMPANY_NAV_ITEMS: { id: CompanySectionId; label: string; matchIds?: CompanySectionId[] }[] = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'our-products', label: 'Products' },
+  { id: 'how-it-works', label: 'How It Works' },
+  { id: 'why-inferxe', label: 'Why Inferxe' },
+  { id: 'customer-stories', label: 'Resources', matchIds: ['customer-stories', 'support', 'product-updates'] },
+  { id: 'about-inferxe', label: 'About' },
   { id: 'contact', label: 'Contact' },
 ]
 
@@ -51,8 +65,8 @@ export function CompanySidebar({
     <aside className="company-sidebar" aria-label="Company navigation">
       <p className="company-sidebar__title">COMPANY</p>
       <nav ref={navRef} className="company-sidebar__nav" aria-label="Company sections">
-        {COMPANY_SECTIONS.map((item) => {
-          const isActive = item.id === activeId
+        {COMPANY_NAV_ITEMS.map((item) => {
+          const isActive = item.matchIds ? item.matchIds.includes(activeId) : item.id === activeId
           return (
             <a
               key={item.id}

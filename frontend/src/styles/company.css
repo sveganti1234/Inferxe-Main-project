@@ -437,7 +437,10 @@
 
 .company-sidebar {
   position: sticky;
-  top: calc(var(--nav-h) + 28px);
+  top: calc(var(--nav-h) + 20px);
+  max-height: calc(100vh - var(--nav-h) - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   align-self: start;
   padding: 0;
   background: transparent;
@@ -446,7 +449,7 @@
   box-shadow: none;
 }
 .company-sidebar__title {
-  margin: 0 0 18px 22px;
+  margin: 0 0 12px 22px;
   font-family: var(--font-mono);
   font-size: 0.7rem;
   font-weight: 600;
@@ -458,7 +461,7 @@
   position: relative;
   display: grid;
   justify-items: start;
-  gap: 16px;
+  gap: 8px;
   padding: 0 0 0 22px;
   background: transparent;
   border: 0;

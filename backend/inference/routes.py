@@ -689,12 +689,11 @@ def inference_provider_stats(api_key: SupabaseAPIKeyRecord = Depends(verify_infe
 @router.get("/gpu/admin/analytics", summary="Admin GPU & LLM deployment analytics")
 def gpu_admin_analytics(period: str = "24h") -> Dict[str, Any]:
     from sqlalchemy import text
-    from inference.database import get_engine
 
     hours = 720 if period == "30d" else 168 if period == "7d" else 24
     since_dt = datetime.now(timezone.utc) - timedelta(hours=hours)
     rows: List[Dict[str, Any]] = []
-    engine = get_engine()
+    engine = getattr(get_deployment_repository(), "_engine", None)
     if engine is not None:
         with engine.connect() as conn:
             res = conn.execute(
