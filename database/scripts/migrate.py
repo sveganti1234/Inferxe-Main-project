@@ -223,6 +223,13 @@ PENDING = {
         "and to_regclass('public.idx_llm_model_health_provider_model_time') is not null "
         "and to_regclass('public.idx_llm_model_health_status') is not null",
         [], "Anjana (model-level LLM health history; backend by Sathvik)"),
+    "050_support_tickets.sql": (
+        # One transaction: the last index and the trigger exist only if the whole file committed.
+        "select to_regclass('public.support_tickets') is not null "
+        "and to_regclass('public.support_ticket_messages') is not null "
+        "and to_regclass('public.idx_support_ticket_messages_ticket_created') is not null "
+        "and exists (select 1 from pg_trigger where tgname = 'trg_support_tickets_updated_at' and not tgisinternal)",
+        [], "NOT yet approved (LLM portal support tickets)"),
 }
 # Every dependency must itself be registered, or `apply` could never see it applied.
 _UNREGISTERED = sorted({d for _m, deps, _w in PENDING.values() for d in deps} - set(PENDING))
@@ -292,6 +299,8 @@ NEEDED_BY = {
     "048_gpu_capacity_overrides.sql": "admin GPU capacity overrides (available/paused/maintenance per live offer, spot included) with an append-only history; nothing reads them until the offer-selection change ships",
     "049_llm_model_health_check_history.sql": "per-model LLM health-check history (nothing writes it until Sathvik's "
                                               "backend persistence ships)",
+    "050_support_tickets.sql": "LLM portal Support page: customer support tickets and replies (nothing writes them "
+                               "until the support API ships)",
 }
 
 

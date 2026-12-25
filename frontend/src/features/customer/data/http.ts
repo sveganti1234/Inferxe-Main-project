@@ -25,12 +25,14 @@ export type CustomerApiErrorKind =
 export class CustomerApiError extends Error {
   readonly kind: CustomerApiErrorKind
   readonly status: number | null
+  readonly code?: string
 
-  constructor(kind: CustomerApiErrorKind, message: string, status: number | null = null) {
+  constructor(kind: CustomerApiErrorKind, message: string, status: number | null = null, code?: string) {
     super(message)
     this.name = 'CustomerApiError'
     this.kind = kind
     this.status = status
+    this.code = code
   }
 
   /** True when retrying the same request later may succeed. */
@@ -61,6 +63,12 @@ const DEFAULT_MESSAGES: Record<CustomerApiErrorKind, string> = {
 
 export function defaultMessage(kind: CustomerApiErrorKind): string {
   return DEFAULT_MESSAGES[kind]
+}
+
+function serverCode(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object') return undefined
+  const code = (body as Record<string, unknown>).code
+  return typeof code === 'string' && code.trim() ? code.trim() : undefined
 }
 
 /** Extract a short, server-provided message without echoing anything token-like. */
@@ -170,7 +178,7 @@ export async function customerRequest<T>(path: string, options: CustomerRequestO
 
   if (!response.ok) {
     const kind = kindForStatus(response.status)
-    throw new CustomerApiError(kind, serverMessage(body) ?? defaultMessage(kind), response.status)
+    throw new CustomerApiError(kind, serverMessage(body) ?? defaultMessage(kind), response.status, serverCode(body))
   }
   if (body === null) {
     throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'), response.status)

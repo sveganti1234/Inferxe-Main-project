@@ -4,7 +4,6 @@
  * service (/api/llm), not the GPU inference API.
  */
 import { Navigate, Route, Routes, useOutletContext } from 'react-router-dom'
-import { LifeBuoy } from 'lucide-react'
 import '../customer/styles/customer.css'
 import './styles/llm.css'
 import './styles/chat.css'
@@ -20,7 +19,7 @@ import WishlistPage from './pages/WishlistPage'
 import OrdersHistoryPage from './pages/OrdersHistoryPage'
 import OverviewPage from './pages/OverviewPage'
 import SettingsPage from './pages/SettingsPage'
-import PlannedPage from './pages/PlannedPage'
+import SupportPage from './pages/SupportPage'
 import { LLM_PATHS, LLM_PORTAL_PATH } from './paths'
 
 /** Route path relative to /llm. */
@@ -55,10 +54,7 @@ export default function LlmPortalApp() {
         <Route path={sub(LLM_PATHS.billing)} element={<BillingPage />} />
         <Route path={sub(LLM_PATHS.settings)} element={<SettingsPage />} />
         <Route path={sub(LLM_PATHS.notifications)} element={<LlmNotificationsRoute />} />
-        <Route
-          path={sub(LLM_PATHS.support)}
-          element={<PlannedPage title="Support" icon={LifeBuoy} sub="Get help with the LLM portal." empty="Support requests are not open yet." />}
-        />
+        <Route path={sub(LLM_PATHS.support)} element={<SupportPage />} />
         <Route path="*" element={<Navigate to={LLM_PORTAL_PATH} replace />} />
       </Route>
     </Routes>

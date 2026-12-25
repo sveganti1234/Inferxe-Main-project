@@ -813,6 +813,10 @@ export function createAdminAuthMiddleware(config = {}) {
     if (parsedPath === '/api/admin/capacity-overrides' || parsedPath.startsWith('/api/admin/capacity-overrides/')) {
       return next()
     }
+    // Support tickets (migration 050) live in api/adminSupportApi.js (admin-verified via supabaseApi.js).
+    if (parsedPath === '/api/admin/support-tickets' || parsedPath.startsWith('/api/admin/support-tickets/')) {
+      return next()
+    }
 
     const isAdminRoute = parsedPath.startsWith('/api/admin')
     const isSuperAdminRoute = parsedPath.startsWith('/api/superadmin')

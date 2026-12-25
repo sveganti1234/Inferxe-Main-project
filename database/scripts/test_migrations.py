@@ -101,7 +101,8 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             # 046: monthly_spend_limit enforced on wallet holds.
             "046_enforce_monthly_spend_limit.sql",
             "048_gpu_capacity_overrides.sql",  # 047 is reserved (settlement) and not in this chain
-            "049_llm_model_health_check_history.sql"]
+            "049_llm_model_health_check_history.sql",
+            "050_support_tickets.sql"]  # LLM portal support tickets, 2026-12-23; needs 000 only
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -306,11 +307,12 @@ def recovery(srv, r):
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("61 public tables (32 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+    r.ok("63 public tables (32 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
          " llm_model_endpoints, deployment_events, wallet_subpaisa_balances, wallet_subpaisa_entries"
          " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables + 3 serverless tables"
-         " + 2 coupon tables from 038_gpu + 2 capacity-override tables from 048 + llm_model_health_check_history from 049)",
-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 61)
+         " + 2 coupon tables from 038_gpu + 2 capacity-override tables from 048 + llm_model_health_check_history from 049"
+         " + 2 support tables from 050)",
+         one(cur, "select count(*) from pg_tables where schemaname='public'"), 63)
     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "
@@ -614,9 +616,9 @@ def migrate_tool(srv, r):
 
     rc, out = run("status")
     # 035 reads applied on a server without pg_cron (this local cluster): there is nothing to schedule here.
-    r.ok("status: all 43 pending migrations (both chains, 005, 019-027, 029-034, 036-037, 038_gpu, 039-046, 048, 049) reported NOT applied; 035 reads "
+    r.ok("status: all 44 pending migrations (both chains, 005, 019-027, 029-034, 036-037, 038_gpu, 039-046, 048, 049, 050) reported NOT applied; 035 reads "
          "applied without pg_cron and 038 is present from the baseline", (rc, out.count("NOT applied"), "applied      035" in out,
-         "applied      038" in out), (0, 43, True, True))
+         "applied      038" in out), (0, 44, True, True))
     rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
     r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
          (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
@@ -649,7 +651,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "023_inference_billing_detail_and_wallet_integrity.sql", "--confirm", "023_inference_billing_detail_and_wallet_integrity.sql")
     r.ok("apply 023 refused while 022 is missing", (rc != 0, "needs 022_fk_indexes_and_numeric_nan_guards.sql" in out), (True, True))
     rc, out = run("status")
-    r.ok("status after: 10 applied including baseline 038, 36 pending", (out.count("NOT applied"), out.count("  applied ")), (36, 10))
+    r.ok("status after: 10 applied including baseline 038, 37 pending", (out.count("NOT applied"), out.count("  applied ")), (37, 10))
     r.ok("status shows 019's low-traffic warning", "apply at low traffic" in out, True)
     r.ok("status never writes: no new objects from a status run",
          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
@@ -681,7 +683,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "022_fk_indexes_and_numeric_nan_guards.sql", "--confirm", "022_fk_indexes_and_numeric_nan_guards.sql")
     r.ok("apply 022 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 022: 12 applied, 34 pending", (out.count("NOT applied"), out.count("  applied ")), (34, 12))
+    r.ok("status after 022: 12 applied, 35 pending", (out.count("NOT applied"), out.count("  applied ")), (35, 12))
     name = "023_inference_billing_detail_and_wallet_integrity.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 023: applied and verified", (rc, "applied and verified" in out), (0, True))
@@ -717,8 +719,8 @@ def migrate_tool(srv, r):
          ("ok", "23514", "23514", "23514", "23514"))
     cur.execute("rollback")
     rc, out = run("status")
-    r.ok("status after 023: 13 applied, 33 pending; 022 still reads applied (023 names do not match its marker)",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (33, 13, True))
+    r.ok("status after 023: 13 applied, 34 pending; 022 still reads applied (023 names do not match its marker)",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (34, 13, True))
     name = "025_wallet_reservations.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 025 refused while 024 is missing", (rc != 0, "needs 024_wallet_balance_floor_and_append_only_ledger.sql" in out), (True, True))
@@ -740,16 +742,16 @@ def migrate_tool(srv, r):
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 036 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 036: 24 applied, 22 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (22, 24, True, True))
+    r.ok("status after 036: 24 applied, 23 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (23, 24, True, True))
     name = "037_llm_reservation_source_and_subpaisa_carry.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037: applied and verified", (rc, "applied and verified" in out), (0, True))
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 037: 25 applied, 21 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (21, 25, True, True))
+    r.ok("status after 037: 25 applied, 22 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (22, 25, True, True))
     env.pop("MIGRATION_DATABASE_URL")
     rc, out = run("status")
     r.ok("without MIGRATION_DATABASE_URL the tool stops (it never reads .env)", (rc != 0, "MIGRATION_DATABASE_URL" in out), (True, True))
@@ -2206,6 +2208,190 @@ def model_health_049(srv, r):
     conn.close()
 
 
+def support_tickets_050(srv, r):
+    """050: customer support tickets and their message threads (LLM portal Support page)."""
+    name = "050_support_tickets.sql"
+    tk, ms = "public.support_tickets", "public.support_ticket_messages"
+    db = DB_PREFIX + "st050"
+    conn = srv.fresh_db(db)
+    cur = conn.cursor()
+    print("### 1n. Migration 050: support tickets and messages")
+    for m in APPLIED:  # 050 needs 000 only
+        if m == "SEED":
+            cur.execute(SEED_ADMIN)
+            continue
+        rc, err = srv.psql_file(db, MIGRATIONS / m)
+        assert rc == 0, (m, err)
+    cur.execute("INSERT INTO public.profiles (user_id, email, full_name) VALUES "
+                "('st-user-a', 'a@example.test', 'A'), ('st-user-b', 'b@example.test', 'B')")
+    profiles_before = one(cur, "select md5(string_agg(p::text, ',' order by user_id)) from public.profiles p")
+    marker = (f"select to_regclass('{tk}') is not null and to_regclass('{ms}') is not null "
+              "and to_regclass('public.idx_support_ticket_messages_ticket_created') is not null")
+    r.ok("050 tables absent before 050", one(cur, marker), False)
+    for attempt in (1, 2):
+        rc, err = srv.psql_file(db, MIGRATIONS / name)
+        r.ok(f"050 applies (run {attempt})", (rc, "ERROR" in err), (0, False))
+    r.ok("050 tables present", one(cur, marker), True)
+
+    cols = ("select string_agg(column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-'), ', ' "
+            "order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = '{}'")
+    r.ok("050: support_tickets has exactly the 8 specified columns, types, nullability and defaults",
+         one(cur, cols.format("support_tickets")),
+         "id uuid NO gen_random_uuid(), user_id text NO -, portal text NO 'llm'::text, subject text NO -, category text NO -, "
+         "status text NO 'open'::text, created_at timestamp with time zone NO now(), updated_at timestamp with time zone NO now()")
+    r.ok("050: support_ticket_messages has exactly the 6 specified columns, types, nullability and defaults",
+         one(cur, cols.format("support_ticket_messages")),
+         "id uuid NO gen_random_uuid(), ticket_id uuid NO -, author_type text NO -, author_id text NO -, body text NO -, "
+         "created_at timestamp with time zone NO now()")
+    cons = ("select string_agg(contype::text || ':' || conname || ':' || convalidated, ' | ' order by conname) "
+            "from pg_constraint where conrelid = '{}'::regclass and contype <> 'n'")  # PostgreSQL 18 lists NOT NULL too
+    r.ok("050: support_tickets constraints (primary key, profiles foreign key, four named checks), all validated",
+         one(cur, cons.format(tk)),
+         "c:support_tickets_category_check:true | p:support_tickets_pkey:true | c:support_tickets_portal_check:true | "
+         "c:support_tickets_status_check:true | c:support_tickets_subject_check:true | f:support_tickets_user_id_fkey:true")
+    r.ok("050: support_ticket_messages constraints (primary key, ticket foreign key, three named checks), all validated",
+         one(cur, cons.format(ms)),
+         "c:support_ticket_messages_author_id_check:true | c:support_ticket_messages_author_type_check:true | "
+         "c:support_ticket_messages_body_check:true | p:support_ticket_messages_pkey:true | "
+         "f:support_ticket_messages_ticket_id_fkey:true")
+    r.ok("050: foreign keys are tickets.user_id -> profiles(user_id) and messages.ticket_id -> support_tickets(id), both ON DELETE CASCADE",
+         one(cur, "select string_agg(conrelid::regclass::text || '.' || a.attname || '->' || confrelid::regclass::text || '.' "
+                  "|| fa.attname || ':' || confdeltype::text, ' | ' order by conname) from pg_constraint c "
+                  "join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1] "
+                  "join pg_attribute fa on fa.attrelid = c.confrelid and fa.attnum = c.confkey[1] "
+                  "where c.contype = 'f' and c.conrelid in ('public.support_tickets'::regclass, 'public.support_ticket_messages'::regclass)"),
+         "support_ticket_messages.ticket_id->support_tickets.id:c | support_tickets.user_id->profiles.user_id:c")
+    r.ok("050: the three specified indexes plus both primary keys",
+         one(cur, "select string_agg(indexdef, ' | ' order by indexname) from pg_indexes "
+                  "where schemaname = 'public' and tablename in ('support_tickets', 'support_ticket_messages')"),
+         "CREATE INDEX idx_support_ticket_messages_ticket_created ON public.support_ticket_messages USING btree (ticket_id, created_at) | "
+         "CREATE INDEX idx_support_tickets_status_updated ON public.support_tickets USING btree (status, updated_at DESC) | "
+         "CREATE INDEX idx_support_tickets_user_created ON public.support_tickets USING btree (user_id, created_at DESC) | "
+         "CREATE UNIQUE INDEX support_ticket_messages_pkey ON public.support_ticket_messages USING btree (id) | "
+         "CREATE UNIQUE INDEX support_tickets_pkey ON public.support_tickets USING btree (id)")
+    r.ok("050: one user trigger, trg_support_tickets_updated_at, BEFORE UPDATE FOR EACH ROW calling public.set_updated_at()",
+         one(cur, "select string_agg(tgname || ':' || (tgfoid = 'public.set_updated_at()'::regprocedure) || ':' "
+                  "|| (tgtype & 1 = 1) || ':' || (tgtype & 2 = 2) || ':' || (tgtype & 16 = 16), ',') "
+                  "from pg_trigger where not tgisinternal and tgrelid in ('public.support_tickets'::regclass, "
+                  "'public.support_ticket_messages'::regclass)"),
+         "trg_support_tickets_updated_at:true:true:true:true")
+    r.ok("050: RLS enabled (not forced), no policies, on both tables",
+         one(cur, "select string_agg(relname || ':' || relrowsecurity || ':' || relforcerowsecurity || ':' "
+                  "|| (select count(*) from pg_policy where polrelid = c.oid), ',' order by relname) from pg_class c "
+                  "where oid in ('public.support_tickets'::regclass, 'public.support_ticket_messages'::regclass)"),
+         "support_ticket_messages:true:false:0,support_tickets:true:false:0")
+    privs = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+    r.ok("050 grants: PUBLIC/anon/authenticated nothing; service_role tickets S/I/U/D, messages S/I (despite ALL default privileges)",
+         ({f"{role}@{t.split('.')[1]}": [p for p in privs if one(cur, f"select has_table_privilege('{role}', '{t}', '{p}')")]
+           for role in ("anon", "authenticated", "service_role") for t in (tk, ms)},
+          one(cur, "select count(*) from information_schema.role_table_grants where table_schema = 'public' "
+                   "and table_name in ('support_tickets', 'support_ticket_messages') and grantee = 'PUBLIC'")),
+         ({"anon@support_tickets": [], "anon@support_ticket_messages": [],
+           "authenticated@support_tickets": [], "authenticated@support_ticket_messages": [],
+           "service_role@support_tickets": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+           "service_role@support_ticket_messages": ["SELECT", "INSERT"]}, 0))
+
+    tins = f"INSERT INTO {tk} (user_id, subject, category{{extra_cols}}) VALUES ({{user}}, {{subject}}, {{category}}{{extra}})"
+
+    def ticket(user="'st-user-a'", subject="'Billing question'", category="'billing'", **extra):
+        return tins.format(user=user, subject=subject, category=category,
+                           extra_cols="".join(f", {k}" for k in extra), extra="".join(f", {v}" for v in extra.values()))
+
+    r.ok("050: category accepts the six specified values, refuses anything else and NULL (23514/23502)",
+         [as_pgcode(cur, "service_role", ticket(category=f"'{c}'"))
+          for c in ("billing", "api_keys", "models", "playground", "account", "other", "refund", "Billing", "")]
+         + [as_pgcode(cur, "service_role", ticket(category="NULL"))],
+         ["allowed"] * 6 + ["23514"] * 3 + ["23502"])
+    r.ok("050: status accepts open/in_progress/resolved/closed, refuses anything else (23514)",
+         [as_pgcode(cur, "service_role", ticket(status=f"'{s}'")) for s in ("open", "in_progress", "resolved", "closed", "pending", "OPEN")],
+         ["allowed"] * 4 + ["23514"] * 2)
+    r.ok("050: portal accepts llm only",
+         [as_pgcode(cur, "service_role", ticket(portal=f"'{p}'")) for p in ("llm", "gpu", "")], ["allowed", "23514", "23514"])
+    r.ok("050: subject 3-200 characters (2 and 201 refused, NULL 23502)",
+         [as_pgcode(cur, "service_role", ticket(subject=f"repeat('x', {n})")) for n in (2, 3, 200, 201)]
+         + [as_pgcode(cur, "service_role", ticket(subject="NULL"))],
+         ["23514", "allowed", "allowed", "23514", "23502"])
+    r.ok("050: user_id must be an existing profile (23503) and is required (23502)",
+         [as_pgcode(cur, "service_role", ticket(user=u)) for u in ("'no-such-user'", "NULL")], ["23503", "23502"])
+
+    cur.execute(ticket() + " RETURNING id, created_at, status, portal, created_at = now(), updated_at = now()")
+    row = cur.fetchone()
+    tid, created = row[0], row[1]
+    r.ok("050: ticket defaults: uuid id, status open, portal llm, created_at and updated_at now()", row[2:], ("open", "llm", True, True))
+    mins = f"INSERT INTO {ms} (ticket_id, author_type, author_id, body) VALUES ({{tid}}, {{atype}}, {{aid}}, {{body}})"
+
+    def message(tid=f"'{tid}'", atype="'customer'", aid="'st-user-a'", body="'Hello'"):
+        return mins.format(tid=tid, atype=atype, aid=aid, body=body)
+
+    r.ok("050: author_type customer/admin only; author_id 1-128 characters",
+         [as_pgcode(cur, "service_role", message(atype=f"'{a}'")) for a in ("customer", "admin", "system", "")]
+         + [as_pgcode(cur, "service_role", message(aid=a)) for a in ("''", "repeat('a', 128)", "repeat('a', 129)", "NULL")],
+         ["allowed", "allowed", "23514", "23514", "23514", "allowed", "23514", "23502"])
+    r.ok("050: body 1-5000 characters (empty and 5001 refused, NULL 23502)",
+         [as_pgcode(cur, "service_role", message(body=b)) for b in ("''", "'x'", "repeat('x', 5000)", "repeat('x', 5001)", "NULL")],
+         ["23514", "allowed", "allowed", "23514", "23502"])
+    r.ok("050: ticket_id must be an existing ticket (23503)",
+         as_pgcode(cur, "service_role", message(tid="gen_random_uuid()")), "23503")
+    r.ok("050: service_role cannot UPDATE/DELETE/TRUNCATE messages or TRUNCATE tickets; anon/authenticated cannot read or write (42501)",
+         [as_pgcode(cur, "service_role", s) for s in (f"UPDATE {ms} SET body = 'x'", f"DELETE FROM {ms}", f"TRUNCATE {ms}", f"TRUNCATE {tk}")]
+         + [as_pgcode(cur, role, s) for role in ("anon", "authenticated")
+            for s in (f"SELECT 1 FROM {tk}", f"SELECT 1 FROM {ms}", ticket(), message())],
+         ["42501"] * 12)
+
+    # Behaviour in rolled-back transactions: the trigger, both cascades.
+    cur.execute("BEGIN")
+    cur.execute("SET LOCAL ROLE service_role")
+    cur.execute(message())
+    cur.execute(message(atype="'admin'", aid="'admin-1'", body="'Reply'"))
+    r.ok("050: service_role writes a customer and an admin message on one ticket",
+         one(cur, f"select string_agg(author_type, ',' order by author_type) from {ms} where ticket_id = '{tid}'"), "admin,customer")
+    cur.execute(f"UPDATE {tk} SET updated_at = now() - interval '1 day' WHERE id = '{tid}'")
+    r.ok("050: trigger stamps updated_at on UPDATE (an explicit older value is overwritten with now())",
+         one(cur, f"select updated_at = now() from {tk} where id = '{tid}'"), True)
+    cur.execute(f"UPDATE {tk} SET status = 'in_progress' WHERE id = '{tid}' RETURNING status, updated_at = now(), created_at")
+    r.ok("050: status update by service_role works and keeps created_at", cur.fetchone(), ("in_progress", True, created))
+    cur.execute(f"DELETE FROM {tk} WHERE id = '{tid}'")
+    r.ok("050: service_role deleting a ticket removes its messages (cascade, no DELETE grant on messages needed)",
+         (one(cur, f"select count(*) from {tk}"), one(cur, f"select count(*) from {ms}")), (0, 0))
+    cur.execute("ROLLBACK")
+    cur.execute("BEGIN")
+    cur.execute(message())
+    cur.execute("DELETE FROM public.profiles WHERE user_id = 'st-user-a'")
+    r.ok("050: deleting a profile removes its tickets and their messages (cascade); other profiles untouched",
+         (one(cur, f"select count(*) from {tk}"), one(cur, f"select count(*) from {ms}"), one(cur, "select count(*) from public.profiles")),
+         (0, 0, 1))
+    cur.execute("ROLLBACK")
+    r.ok("050: the rolled-back work left one ticket and no messages",
+         (one(cur, f"select count(*) from {tk}"), one(cur, f"select count(*) from {ms}")), (1, 0))
+    r.ok("050 leaves profiles unchanged", one(cur, "select md5(string_agg(p::text, ',' order by user_id)) from public.profiles p"),
+         profiles_before)
+
+    rc, err = srv.psql_file(db, MIGRATIONS / name)
+    r.ok("050 re-run is a no-op with data present", (rc, "ERROR" in err, one(cur, f"select count(*) from {tk}")), (0, False, 1))
+    cur.execute(rollback_sql(name, "-- Rollback"))
+    r.ok("050 rollback: both tables gone, profiles unchanged",
+         (one(cur, f"select to_regclass('{tk}') is null and to_regclass('{ms}') is null"),
+          one(cur, "select md5(string_agg(p::text, ',' order by user_id)) from public.profiles p")), (True, profiles_before))
+    cur.execute(f"CREATE TABLE {tk} (id uuid PRIMARY KEY, subject text NOT NULL)")
+    try:
+        cur.execute((MIGRATIONS / name).read_text(encoding="utf-8"))
+        err = ""
+    except psycopg2.Error as e:
+        err = str(e)
+        cur.execute("ROLLBACK")
+    rc, _ = srv.psql_file(db, MIGRATIONS / name)
+    r.ok("050 refuses (and changes nothing) when a different support_tickets table exists",
+         (rc != 0, "different column list" in err, one(cur, "select count(*) from information_schema.columns "
+                                                          "where table_schema = 'public' and table_name = 'support_tickets'"),
+          one(cur, f"select to_regclass('{ms}') is null"),
+          one(cur, "select count(*) from pg_indexes where indexname like 'idx_support_ticket%'")),
+         (True, True, 2, True, 0))
+    cur.execute(f"DROP TABLE {tk}")
+    rc, err = srv.psql_file(db, MIGRATIONS / name)
+    r.ok("050 re-applies after its rollback", (rc, "ERROR" in err, one(cur, marker)), (0, False, True))
+    conn.close()
+
+
 def gpu_014_production_shaped(srv, r):
     print("### 2. Migration 014 on a production-shaped gpu_health_history (ORM-created, as in production)")
     from sqlalchemy import create_engine, text
@@ -2442,6 +2628,7 @@ def main():
         catalogue_042_043(srv, results)
         capacity_048(srv, results)
         model_health_049(srv, results)
+        support_tickets_050(srv, results)
         gpu_014_production_shaped(srv, results)
         gpu_014_from_010(srv, results)
         baseline_noop(srv, results, workdir)
@@ -2449,7 +2636,7 @@ def main():
         pending_on_production_schema(srv, results, args.production_schema_dump)
     finally:
         if not args.keep:
-            for name in ("recovery", "016", "017", "tool", "billing", "res037", "limit042", "cat043", "cap048", "mh049", "014", "014b", "noop", "prodcopy"):
+            for name in ("recovery", "016", "017", "tool", "billing", "res037", "limit042", "cat043", "cap048", "mh049", "st050", "014", "014b", "noop", "prodcopy"):
                 try:
                     srv.drop_db(DB_PREFIX + name)
                 except psycopg2.Error:
