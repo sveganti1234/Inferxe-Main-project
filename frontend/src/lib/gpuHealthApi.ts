@@ -1113,3 +1113,102 @@ function getFallbackAuditHistory(gpuId?: string, statusFilter?: string): AuditHi
     error: null,
   }
 }
+
+export type GpuCapacityStatus = 'available' | 'paused' | 'maintenance'
+
+export interface GpuCapacityOverrideItem {
+  id?: string
+  provider_id: string
+  gpu_id: string
+  region: string
+  status: GpuCapacityStatus
+  version?: number
+  reason?: string | null
+  updated_by?: string
+  updated_at?: string
+}
+
+export interface GpuCapacityHistoryItem {
+  id?: string
+  provider_id: string
+  gpu_id: string
+  region: string
+  previous_status: string
+  new_status: string
+  reason?: string | null
+  changed_by?: string
+  changed_at?: string
+}
+
+export async function fetchGpuCapacityOverrides(): Promise<GpuCapacityOverrideItem[]> {
+  const res = await fetch(`${HEALTH_API_PREFIX}/capacity`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: getAuthHeaders(),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    throw new Error(apiErrorDetail(data, `Failed to fetch GPU capacity overrides (HTTP ${res.status})`))
+  }
+  const json = (await res.json()) as { items?: GpuCapacityOverrideItem[] }
+  return Array.isArray(json.items) ? json.items : []
+}
+
+export async function fetchGpuCapacityHistory(params?: {
+  provider_id?: string
+  gpu_id?: string
+  region?: string
+  limit?: number
+  offset?: number
+}): Promise<GpuCapacityHistoryItem[]> {
+  const qs = new URLSearchParams()
+  if (params?.provider_id) qs.set('provider_id', params.provider_id)
+  if (params?.gpu_id) qs.set('gpu_id', params.gpu_id)
+  if (params?.region) qs.set('region', params.region)
+  if (params?.limit != null) qs.set('limit', String(params.limit))
+  if (params?.offset != null) qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const res = await fetch(`${HEALTH_API_PREFIX}/capacity/history${suffix}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: getAuthHeaders(),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => null)
+    throw new Error(apiErrorDetail(data, `Failed to fetch GPU capacity history (HTTP ${res.status})`))
+  }
+  const json = (await res.json()) as { items?: GpuCapacityHistoryItem[] }
+  return Array.isArray(json.items) ? json.items : []
+}
+
+export async function updateGpuCapacityStatus(input: {
+  provider_id: string
+  gpu_id: string
+  region: string
+  status: GpuCapacityStatus
+  expected_version?: number
+  reason?: string
+}): Promise<GpuCapacityOverrideItem> {
+  const res = await fetch(`${HEALTH_API_PREFIX}/capacity`, {
+    method: 'PUT',
+    credentials: 'include',
+    headers: {
+      ...getAuthHeaders(),
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(input),
+  })
+  const data = await res.json().catch(() => null)
+  if (res.status === 409) {
+    throw new Error(
+      apiErrorDetail(
+        data,
+        'Capacity status was updated by another administrator (version conflict). Refreshing latest state.',
+      ),
+    )
+  }
+  if (!res.ok) {
+    throw new Error(apiErrorDetail(data, `Failed to update GPU capacity status (HTTP ${res.status})`))
+  }
+  return (data?.override || data) as GpuCapacityOverrideItem
+}

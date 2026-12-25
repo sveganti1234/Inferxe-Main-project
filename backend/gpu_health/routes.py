@@ -130,6 +130,73 @@ async def get_fleet_health_history(
     )
 
 
+from .capacity_service import (
+    CapacityConflictError,
+    CapacityValidationError,
+    list_capacity_history,
+    list_capacity_overrides,
+    upsert_capacity_override,
+)
+
+
+class CapacityOverrideUpdateRequest(BaseModel):
+    provider_id: str
+    gpu_id: str
+    region: str
+    status: str
+    reason: Optional[str] = None
+    expected_version: Optional[int] = None
+    updated_by: Optional[str] = None
+
+
+@router.get("/capacity")
+def get_gpu_capacity_overrides():
+    """List current admin GPU capacity overrides."""
+    items = list_capacity_overrides()
+    return {"success": True, "count": len(items), "items": items}
+
+
+@router.get("/capacity/history")
+def get_gpu_capacity_override_history(
+    provider_id: Optional[str] = Query(default=None),
+    gpu_id: Optional[str] = Query(default=None),
+    region: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
+    """List append-only admin GPU capacity override history."""
+    items = list_capacity_history(
+        provider_id=provider_id,
+        gpu_id=gpu_id,
+        region=region,
+        limit=limit,
+        offset=offset,
+    )
+    return {"success": True, "count": len(items), "limit": limit, "offset": offset, "items": items}
+
+
+@router.put("/capacity")
+def update_gpu_capacity_override(req: CapacityOverrideUpdateRequest):
+    """Create or update an admin GPU capacity override (history written by DB trigger)."""
+    try:
+        row = upsert_capacity_override(
+            provider_id=req.provider_id,
+            gpu_id=req.gpu_id,
+            region=req.region,
+            status=req.status,
+            updated_by=req.updated_by or "admin",
+            reason=req.reason,
+            expected_version=req.expected_version,
+        )
+        return {"success": True, "override": row}
+    except CapacityValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except CapacityConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
 @router.get("/{gpu_id}", response_model=HealthReport)
 async def get_gpu_health(gpu_id: str):
     """

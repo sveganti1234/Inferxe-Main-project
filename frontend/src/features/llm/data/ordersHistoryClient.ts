@@ -1,5 +1,9 @@
 import { CustomerApiError, customerRequest, defaultMessage } from '../../customer/data/http'
-import { fetchPaymentOrders, type PaymentOrderSummary } from '../../customer/data/serviceClients'
+import {
+  fetchPaymentOrderStatus,
+  fetchPaymentOrders,
+  type PaymentOrderSummary,
+} from '../../customer/data/serviceClients'
 
 export interface WalletTransactionRecord {
   id: string
@@ -11,6 +15,9 @@ export interface WalletTransactionRecord {
   description: string
   balanceAfter: number | null
   createdAt: string
+  source?: string | null
+  transactionReference?: string | null
+  usageCategory?: string | null
 }
 
 export interface WalletTransactionPage {
@@ -24,9 +31,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function optionalString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null
+}
+
 function parseWalletTransaction(value: unknown): WalletTransactionRecord {
   if (!isRecord(value)) throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
-  const { id, type, direction, amount, currency, status, description, balance_after, created_at } = value
+  const {
+    id,
+    type,
+    direction,
+    amount,
+    currency,
+    status,
+    description,
+    balance_after,
+    created_at,
+    source,
+    transaction_reference,
+    usage_category,
+  } = value
   if (
     typeof id !== 'string' ||
     typeof type !== 'string' ||
@@ -51,6 +75,9 @@ function parseWalletTransaction(value: unknown): WalletTransactionRecord {
     description,
     balanceAfter: balance_after,
     createdAt: created_at,
+    source: optionalString(source),
+    transactionReference: optionalString(transaction_reference),
+    usageCategory: optionalString(usage_category),
   }
 }
 
@@ -80,4 +107,4 @@ export async function fetchWalletTransactionPage(
   }
 }
 
-export { fetchPaymentOrders, type PaymentOrderSummary }
+export { fetchPaymentOrderStatus, fetchPaymentOrders, type PaymentOrderSummary }

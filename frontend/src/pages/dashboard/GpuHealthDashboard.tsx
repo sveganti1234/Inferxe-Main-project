@@ -19,10 +19,14 @@ import {
 } from 'lucide-react'
 import { DashboardLayout } from '../../components/dashboard/DashboardLayout'
 import { usePageMeta } from '../../lib/hooks'
+import { fetchAdminGpuListings } from '../../lib/adminNotificationService'
 import {
   fetchFleetHealth,
   fetchGpuHealthReport,
   triggerGpuHealthCheck,
+  fetchGpuCapacityOverrides,
+  updateGpuCapacityStatus,
+  type GpuCapacityStatus,
   checkGpuReadiness,
   fetchHealthAuditHistory,
   type FleetHealthSummary,
@@ -48,6 +52,9 @@ export default function GpuHealthDashboard() {
   // Active tab: 'fleet' | 'history' | 'readiness' | 'capacity'
   const [activeTab, setActiveTab] = useState<'fleet' | 'history' | 'readiness' | 'capacity'>('fleet')
   const [capacityOverrides, setCapacityOverrides] = useState<Record<string, 'Available' | 'Paused' | 'Maintenance'>>({})
+  const [capacityVersions, setCapacityVersions] = useState<Record<string, number>>({})
+  const [listingStatuses, setListingStatuses] = useState<Record<string, 'available' | 'paused' | 'maintenance'>>({})
+  const [capacityUpdatingId, setCapacityUpdatingId] = useState<string | null>(null)
   const [capacityNotice, setCapacityNotice] = useState<string | null>(null)
 
   // Search & Filters for Fleet
@@ -85,8 +92,35 @@ export default function GpuHealthDashboard() {
     else setLoading(true)
     setError(null)
     try {
-      const data = await fetchFleetHealth()
+      const [data, overrides, adminListingsRes] = await Promise.all([
+        fetchFleetHealth(),
+        fetchGpuCapacityOverrides().catch(() => []),
+        fetchAdminGpuListings().catch(() => ({ listings: [] })),
+      ])
       setFleetSummary(data)
+      if (adminListingsRes && 'listings' in adminListingsRes && Array.isArray(adminListingsRes.listings)) {
+        const nextListingMap: Record<string, 'available' | 'paused' | 'maintenance'> = {}
+        for (const l of adminListingsRes.listings) {
+          const st = String(l.status || '').toLowerCase()
+          if (st === 'available' || st === 'paused' || st === 'maintenance') {
+            nextListingMap[l.id] = st
+          }
+        }
+        setListingStatuses(nextListingMap)
+      }
+      if (Array.isArray(overrides) && overrides.length > 0) {
+        const nextMap: Record<string, 'Available' | 'Paused' | 'Maintenance'> = {}
+        const nextVers: Record<string, number> = {}
+        for (const o of overrides) {
+          const st = String(o.status || '').toLowerCase()
+          if (st === 'paused') nextMap[o.gpu_id] = 'Paused'
+          else if (st === 'maintenance') nextMap[o.gpu_id] = 'Maintenance'
+          else if (st === 'available') nextMap[o.gpu_id] = 'Available'
+          if (typeof o.version === 'number') nextVers[o.gpu_id] = o.version
+        }
+        setCapacityOverrides((prev) => ({ ...prev, ...nextMap }))
+        setCapacityVersions((prev) => ({ ...prev, ...nextVers }))
+      }
       if (data?.gpus && data.gpus.length > 0) {
         const stillExists = data.gpus.some((g) => g.gpu_id === readinessGpuId)
         if (!readinessGpuId || !stillExists) {
@@ -185,7 +219,7 @@ export default function GpuHealthDashboard() {
     }
   }
 
-  // Filtered GPUs for Fleet Table
+  // Filtered GPUs for Fleet Table (matches backend fleetSummary.summary counts)
   const filteredGpus = useMemo(() => {
     const list = fleetSummary?.gpus || []
     return list.filter((gpu) => {
@@ -193,7 +227,11 @@ export default function GpuHealthDashboard() {
         gpu.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         gpu.gpu_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
         gpu.vendor.toLowerCase().includes(searchQuery.toLowerCase())
-      const matchesStatus = statusFilter === 'all' || gpu.health_status === statusFilter
+      const matchesStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'critical'
+          ? gpu.health_status === 'critical' || gpu.health_status === 'unavailable' || gpu.health_status === 'unknown'
+          : gpu.health_status === statusFilter)
       return matchesSearch && matchesStatus
     })
   }, [fleetSummary, searchQuery, statusFilter])
@@ -1401,9 +1439,17 @@ export default function GpuHealthDashboard() {
         {/* ════════════════ DIAGNOSTIC REPORT MODAL (7 CHECKS BREAKDOWN) ════════════════ */}
         {/* TAB 4: Capacity & Health */}
         {activeTab === 'capacity' && (() => {
-          const gpus = fleetSummary?.gpus || []
+          const rawGpus = fleetSummary?.gpus || []
+          const hasSynced = rawGpus.some((g) => g.gpu_id.startsWith('mock-listing-'))
+          const gpus = hasSynced ? rawGpus.filter((g) => !g.gpu_id.startsWith('sample-gpu-')) : rawGpus
           const getNodeStatus = (g: typeof gpus[number]): 'Available' | 'Paused' | 'Maintenance' => {
+            const listingId =
+              g.gpu_id.match(/^mock-listing-([0-9a-f-]{36})-\d+$/i)?.[1] || (g as any).listing_id
+            const parentStatus = listingId ? listingStatuses[listingId] : undefined
+            if (parentStatus === 'paused') return 'Paused'
+            if (parentStatus === 'maintenance') return 'Maintenance'
             if (capacityOverrides[g.gpu_id]) return capacityOverrides[g.gpu_id]
+            if (g.gpu_id.startsWith('mock-listing-')) return 'Available'
             if (g.health_status === 'critical' || g.health_status === 'unavailable') return 'Maintenance'
             if (g.availability_status !== 'available') return 'Paused'
             return 'Available'
@@ -1517,10 +1563,55 @@ export default function GpuHealthDashboard() {
                               <button
                                 key={nextStatus}
                                 type="button"
-                                onClick={() => {
-                                  setCapacityOverrides((prev) => ({ ...prev, [g.gpu_id]: nextStatus }))
-                                  setCapacityNotice(`GPU "${g.name}" set to ${nextStatus}.`)
+                                onClick={async () => {
+                                  const apiStatus = nextStatus.toLowerCase() as GpuCapacityStatus
+                                  setCapacityUpdatingId(g.gpu_id)
+                                  try {
+                                    const realProviderId = (g as any).provider_id
+                                    const scopeProviderId = realProviderId
+                                      ? String(realProviderId).toLowerCase()
+                                      : g.gpu_id.startsWith('mock-listing-')
+                                        ? 'platform'
+                                        : String(g.vendor || 'mock').toLowerCase()
+                                    const updated = await updateGpuCapacityStatus({
+                                      provider_id: scopeProviderId,
+                                      gpu_id: g.gpu_id,
+                                      region: String((g as any).region || 'default'),
+                                      status: apiStatus,
+                                      expected_version: capacityVersions[g.gpu_id],
+                                    })
+                                    if (typeof updated.version === 'number') {
+                                      setCapacityVersions((prev) => ({ ...prev, [g.gpu_id]: updated.version as number }))
+                                    }
+                                    setCapacityOverrides((prev) => ({ ...prev, [g.gpu_id]: nextStatus }))
+                                    setCapacityNotice(`GPU "${g.name}" (${g.gpu_id}) set to ${nextStatus}.`)
+                                  } catch (err) {
+                                    setCapacityNotice(
+                                      err instanceof Error ? err.message : `Failed to set GPU "${g.name}" to ${nextStatus}.`,
+                                    )
+                                    fetchGpuCapacityOverrides()
+                                      .then((rows) => {
+                                        const nextMap: Record<string, 'Available' | 'Paused' | 'Maintenance'> = {}
+                                        const nextVers: Record<string, number> = {}
+                                        for (const row of rows) {
+                                          const label =
+                                            row.status === 'paused'
+                                              ? 'Paused'
+                                              : row.status === 'maintenance'
+                                              ? 'Maintenance'
+                                              : 'Available'
+                                          nextMap[row.gpu_id] = label
+                                          if (typeof row.version === 'number') nextVers[row.gpu_id] = row.version
+                                        }
+                                        setCapacityOverrides((prev) => ({ ...prev, ...nextMap }))
+                                        setCapacityVersions((prev) => ({ ...prev, ...nextVers }))
+                                      })
+                                      .catch(() => {})
+                                  } finally {
+                                    setCapacityUpdatingId(null)
+                                  }
                                 }}
+                                disabled={capacityUpdatingId === g.gpu_id}
                                 style={{
                                   padding: '6px 12px',
                                   borderRadius: '7px',
