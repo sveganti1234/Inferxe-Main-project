@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
-import { Link, NavLink, Outlet } from 'react-router-dom'
-import { ArrowLeft, LogOut, PanelLeft } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { ArrowLeft, LogOut, PanelLeft, X } from 'lucide-react'
 import { Logo } from '../../../components/Logo'
 import { decodeJwt, getSession, performSignOut } from '../../../lib/authStore'
+import { useMediaQuery } from '../../../lib/hooks'
 import { ConsoleSignalsContext, useConsoleSignals } from '../../customer/shell/useConsoleSignals'
 import { useConsoleTheme } from '../../customer/shell/useConsoleTheme'
 import { CustomerToastViewport } from '../../customer/ui/CustomerToast'
@@ -12,12 +13,64 @@ import { LLM_PORTAL_PATH } from '../paths'
 import { LlmWishlistProvider } from '../data/LlmWishlistContext'
 import { LlmTopbar } from './LlmTopbar'
 
+const LLM_SIDEBAR_KEY = 'inferxe_llm_sidebar_collapsed'
+
+function readCollapsed(): boolean {
+  try {
+    return localStorage.getItem(LLM_SIDEBAR_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
 /** The LLM portal frame: sidebar, topbar (search / theme / account) and page outlet. */
 export function LlmShell() {
+  const { pathname } = useLocation()
+  const isMobile = useMediaQuery('(max-width: 860px)')
   const [session, setSession] = useState(() => getSession())
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(readCollapsed)
+  const [mobileOpen, setMobileOpen] = useState(false)
   const { theme, toggleTheme } = useConsoleTheme()
   const signals = useConsoleSignals('llm')
+
+  const showCollapsed = collapsed && !isMobile
+
+  const toggleCollapsed = useCallback(() => {
+    setCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(LLM_SIDEBAR_KEY, next ? '1' : '0')
+      } catch {
+        // storage unavailable: preference lasts for this session only
+      }
+      return next
+    })
+  }, [])
+
+  const handleToggleNav = useCallback(() => {
+    if (isMobile) {
+      setMobileOpen((prev) => !prev)
+    } else {
+      toggleCollapsed()
+    }
+  }, [isMobile, toggleCollapsed])
+
+  useEffect(() => {
+    setMobileOpen(false)
+  }, [pathname])
+
+  useEffect(() => {
+    if (!isMobile && mobileOpen) setMobileOpen(false)
+  }, [isMobile, mobileOpen])
+
+  useEffect(() => {
+    if (!mobileOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [mobileOpen])
 
   useEffect(() => {
     const refresh = () => setSession(getSession())
@@ -36,26 +89,44 @@ export function LlmShell() {
 
   return (
     <ConsoleSignalsContext.Provider value={signals}>
-    <div className={`llm-app${collapsed ? ' is-collapsed' : ''}`} data-llm-theme={theme}>
+    <div className={`llm-app${showCollapsed ? ' is-collapsed' : ''}${mobileOpen ? ' is-mobile-open' : ''}`} data-llm-theme={theme}>
       <div className="llm-frame">
-        <aside className="llm-side" aria-label="LLM portal">
+        <aside
+          className={`llm-side${mobileOpen ? ' is-open' : ''}`}
+          aria-label="LLM portal"
+          aria-hidden={isMobile && !mobileOpen ? true : undefined}
+        >
           <div className="llm-side__top">
-            <Link to={LLM_PORTAL_PATH} className="llm-brand" aria-label="Inferxe LLM portal">
+            <Link
+              to={LLM_PORTAL_PATH}
+              className="llm-brand"
+              aria-label="Inferxe LLM portal"
+              onClick={() => setMobileOpen(false)}
+            >
               <Logo />
               <span className="llm-brand__tag">LLM Portal</span>
             </Link>
             <button
               type="button"
               className="llm-side__toggle"
-              onClick={() => setCollapsed((c) => !c)}
-              aria-pressed={collapsed}
-              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              onClick={toggleCollapsed}
+              aria-pressed={showCollapsed}
+              aria-label={showCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={showCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             >
               <PanelLeft aria-hidden />
             </button>
+            <button
+              type="button"
+              className="llm-side__close"
+              onClick={() => setMobileOpen(false)}
+              aria-label="Close navigation"
+            >
+              <X size={18} aria-hidden />
+            </button>
           </div>
 
-          {!collapsed && <SidebarWalletCard />}
+          {!showCollapsed && <SidebarWalletCard onNavigate={() => setMobileOpen(false)} />}
 
           <nav className="llm-nav" aria-label="LLM portal pages">
             {LLM_NAV.map((group, i) => (
@@ -65,7 +136,9 @@ export function LlmShell() {
                     key={to}
                     to={to}
                     end={end}
-                    title={collapsed ? label : undefined}
+                    title={showCollapsed ? label : undefined}
+                    aria-label={showCollapsed ? label : undefined}
+                    onClick={() => setMobileOpen(false)}
                     className={({ isActive }) => `llm-nav__item${isActive ? ' is-active' : ''}`}
                   >
                     <Icon aria-hidden />
@@ -86,14 +159,17 @@ export function LlmShell() {
                 {email && <small>{email}</small>}
               </span>
             </div>
-            <Link to="/" className="llm-side__link">
-              <ArrowLeft aria-hidden /> Back to Inferxe
+            <Link to="/" className="llm-side__link" onClick={() => setMobileOpen(false)}>
+              <ArrowLeft aria-hidden /> <span className="llm-side__link-label">Back to Inferxe</span>
             </Link>
             <button type="button" className="llm-side__link" onClick={() => void performSignOut('/')}>
-              <LogOut aria-hidden /> Sign out
+              <LogOut aria-hidden /> <span className="llm-side__link-label">Sign out</span>
             </button>
           </div>
         </aside>
+        {isMobile && mobileOpen ? (
+          <div className="llm-scrim" onClick={() => setMobileOpen(false)} aria-hidden="true" />
+        ) : null}
 
         <LlmWishlistProvider key={sessionUserId ?? 'anonymous'} userId={sessionUserId}>
           <div className="llm-stage">
@@ -104,8 +180,8 @@ export function LlmShell() {
               unreadCount={signals.unreadCount}
               theme={theme}
               onToggleTheme={toggleTheme}
-              onToggleNav={() => setCollapsed((c) => !c)}
-              navCollapsed={collapsed}
+              onToggleNav={handleToggleNav}
+              navCollapsed={isMobile ? !mobileOpen : showCollapsed}
               onSignOut={() => void performSignOut('/')}
             />
             <div className="llm-scroll">

@@ -29,8 +29,9 @@ function fakeDb(seed) {
   return {
     tables,
     from(table) {
-      const st = { op: 'select', filters: [], payload: null, single: false, maybe: false, head: false }
+      const st = { op: 'select', filters: [], payload: null, single: false, maybe: false, head: false, excluded: [] }
       const match = (row) => st.filters.every(([col, val]) => (row[col] ?? null) === val)
+        && st.excluded.every(([col, val]) => (row[col] ?? null) !== val)
       const run = () => {
         if (table === 'customer_gpu_catalog') {
           return { data: null, error: { code: 'PGRST205', message: 'view missing in fakeDb' } }
@@ -57,6 +58,7 @@ function fakeDb(seed) {
         delete() { st.op = 'delete'; return q },
         eq(c, v) { st.filters.push([c, v]); return q },
         is(c, v) { st.filters.push([c, v]); return q },
+        neq(c, v) { st.excluded.push([c, v]); return q },
         in() { return q }, gte() { return q }, order() { return q }, limit() { return q },
         single() { st.single = true; return q },
         maybeSingle() { st.maybe = true; return q },

@@ -7,6 +7,7 @@ import LlmPortal from '../pages/LlmPortal'
 import Platform from '../pages/Platform'
 import HowItWorks from '../pages/HowItWorks'
 import Gpus from '../pages/Gpus'
+import Home from '../pages/Home'
 
 let root: Root | null = null
 let host: HTMLDivElement
@@ -44,6 +45,7 @@ describe('LLM Portal page', () => {
     ['Platform', Platform, 'Call an LLM'],
     ['How it works', HowItWorks, 'Charge only what was used'],
     ['GPU catalogue', Gpus, 'Call an LLM'],
+    ['Home', Home, 'Call an LLM'],
   ])('the %s page explains the LLM side too', async (_name, Page, marker) => {
     await act(async () => {
       root = createRoot(host)

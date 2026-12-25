@@ -7,7 +7,7 @@ Clearly tagged with 'Mock' vendor/source to prevent confusing simulation with re
 """
 
 import asyncio
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Optional
 from datetime import datetime, timezone
 
 try:
@@ -456,3 +456,119 @@ class MockGpuCollector(BaseGpuCollector):
         if delay > 0:
             await asyncio.sleep(delay)
         return not self._compute_failures.get(gpu_id, False)
+
+    @staticmethod
+    def _parse_vram_mb(vram_raw: Any) -> int:
+        import re
+        if isinstance(vram_raw, (int, float)) and vram_raw > 0:
+            return int(vram_raw) * 1024 if vram_raw < 1024 else int(vram_raw)
+        text = str(vram_raw or "").strip()
+        m = re.search(r"(\d+(?:\.\d+)?)", text)
+        if m:
+            val = float(m.group(1))
+            return int(val * 1024) if val < 1024 else int(val)
+        return 24 * 1024
+
+    def sync_from_listings(
+        self,
+        listings: List[Dict[str, Any]],
+        *,
+        max_nodes_per_listing: int = 16,
+        active_deployments_by_listing: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, int]:
+        """Idempotently sync mock-listing-{id}-{idx} devices from active gpu_listings rows."""
+        desired_ids: set[str] = set()
+        added = 0
+        removed = 0
+        prune_allowed = active_deployments_by_listing is not None
+        dep_counts = active_deployments_by_listing or {}
+
+        for row in listings:
+            if not isinstance(row, dict):
+                continue
+            status = str(row.get("status") or "").strip().lower()
+            raw_id = str(row.get("id") or "").strip()
+            qty = int(row.get("quantity") or 0)
+            active_deps = max(0, dep_counts.get(raw_id, 0))
+            if not raw_id or (status == "unavailable" and active_deps == 0) or (qty <= 0 and active_deps == 0):
+                continue
+
+            node_count = max(min(qty, max(1, max_nodes_per_listing)), active_deps)
+            model_name = str(row.get("gpu_model") or row.get("name") or "GPU").strip()
+            vram_mb = self._parse_vram_mb(row.get("vram"))
+            arch = str(row.get("architecture") or "Simulated").strip()
+
+            for idx in range(node_count):
+                gpu_id = f"mock-listing-{raw_id}-{idx}"
+                desired_ids.add(gpu_id)
+                if gpu_id not in self._devices:
+                    total_bytes = vram_mb * 1024 * 1024
+                    # Deterministic, realistic telemetry variation across simulated nodes
+                    seed_val = (sum(ord(c) for c in raw_id) + idx * 17) % 100
+                    if seed_val % 5 == 0:
+                        # Warm / busy node -> realistic Warning-range telemetry
+                        temp_c = 81.0 + (seed_val % 4)
+                        gpu_util = 86.0 + (seed_val % 8)
+                        mem_util = 82.0 + (seed_val % 6)
+                        power_w = 295.0
+                    else:
+                        temp_c = 42.0 + (seed_val % 24)
+                        gpu_util = 8.0 + (seed_val % 45)
+                        mem_util = 10.0 + (seed_val % 35)
+                        power_w = 80.0 + (seed_val % 110)
+                    used_bytes = int(total_bytes * (mem_util / 100.0))
+                    free_bytes = total_bytes - used_bytes
+                    self.add_mock_device(
+                        device_info=GpuDeviceInfo(
+                            gpu_id=gpu_id,
+                            device_index=idx,
+                            vendor="Mock",
+                            model=f"{model_name} (Mock)",
+                            total_vram_bytes=total_bytes,
+                            driver_version="550.54.15",
+                            runtime_version="CUDA 12.4",
+                            provider_id=row.get("provider_id"),
+                            listing_id=raw_id,
+                            capabilities=[
+                                MetricCapability.ACCESSIBILITY,
+                                MetricCapability.DRIVER,
+                                MetricCapability.MEMORY_INFO,
+                                MetricCapability.MEMORY_ALLOCATION,
+                                MetricCapability.COMPUTE,
+                                MetricCapability.THERMAL,
+                                MetricCapability.UTILIZATION,
+                                MetricCapability.POWER,
+                                MetricCapability.ECC_ERRORS,
+                            ],
+                        ),
+                        metrics=GpuMetrics(
+                            gpu_id=gpu_id,
+                            vram_used_bytes=used_bytes,
+                            vram_free_bytes=free_bytes,
+                            temperature_celsius=temp_c,
+                            power_draw_watts=power_w,
+                            power_limit_watts=350.0,
+                            gpu_utilization_pct=gpu_util,
+                            memory_utilization_pct=mem_util,
+                            ecc_uncorrectable_errors=0,
+                            ecc_correctable_errors=0,
+                        ),
+                    )
+                    added += 1
+
+        # Protect simulated instances for unavailable listings that still have active deployments
+        for lid, active_deps in dep_counts.items():
+            for idx in range(max(0, active_deps)):
+                desired_ids.add(f"mock-listing-{lid}-{idx}")
+
+        if prune_allowed:
+            for existing_id in list(self._devices.keys()):
+                if existing_id.startswith("mock-listing-") and existing_id not in desired_ids:
+                    self._devices.pop(existing_id, None)
+                    self._metrics.pop(existing_id, None)
+                    self._allocation_failures.pop(existing_id, None)
+                    self._compute_failures.pop(existing_id, None)
+                    self._delays.pop(existing_id, None)
+                    removed += 1
+
+        return {"added": added, "removed": removed, "active": len(desired_ids)}

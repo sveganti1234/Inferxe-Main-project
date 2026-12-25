@@ -21,6 +21,8 @@ import { ProviderMarquee } from '../components/visuals/ProviderMarquee'
 import { INDIA_PROVIDERS, PROBLEMS } from '../data/content'
 import { GPUS } from '../data/gpus'
 import { usePageMeta } from '../lib/hooks'
+import { GpuOrLlm } from '../components/platform/LlmParts'
+import '../styles/platform.css'
 
 function Hero() {
   const leadRef = useRef<HTMLDivElement>(null)
@@ -61,9 +63,9 @@ function Hero() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
         >
-          <Link to="/platform" className="hero__pill">
+          <Link to="/llm-portal" className="hero__pill">
             <span className="hero__pill-tag">New</span>
-            <span className="hero__pill-text">Unified routing across India &amp; global GPU clouds</span>
+            <span className="hero__pill-text">LLM Portal: many models, one API key, pay per token</span>
             <ArrowRight size={14} strokeWidth={2.75} aria-hidden />
           </Link>
         </motion.div>
@@ -76,7 +78,7 @@ function Hero() {
         >
           <span className="hero__line">One API.</span>
           <span className="hero__line">
-            Many GPU <em className="hero__italic">providers.</em>
+            Many <em className="hero__italic">providers.</em>
           </span>
         </motion.h1>
 
@@ -89,7 +91,7 @@ function Hero() {
           transition={{ duration: 0.75, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
         >
           <VariableProximity
-            label="Request compute by what your workload needs. Inferxe is a unified control plane between your applications and GPU providers — placing every workload by compatibility, cost and measured performance."
+            label="Rent a GPU by what your workload needs, or call hosted LLMs and pay per token. Inferxe is one control plane between your applications and GPU and LLM providers — placing every request by compatibility, cost and measured performance."
             fromFontVariationSettings="'GRAD' 0, 'wght' 440, 'opsz' 15"
             toFontVariationSettings="'GRAD' 150, 'wght' 440, 'opsz' 32"
             highlights={['compatibility', 'cost', 'measured performance']}
@@ -126,6 +128,27 @@ function Hero() {
   )
 }
 
+
+function GpuOrLlmSection() {
+  return (
+    <section className="section" id="gpu-or-llm">
+      <div className="container">
+        <SectionHead
+          eyebrow="Two ways to run AI"
+          title={
+            <>
+              Rent a GPU, or <span className="grad-text">just call a model.</span>
+            </>
+          }
+          lead="One account and one wallet for both. Take a whole GPU for your own model, or send prompts to hosted LLMs and pay only for the tokens you use."
+        />
+        <Reveal>
+          <GpuOrLlm />
+        </Reveal>
+      </div>
+    </section>
+  )
+}
 
 function Problem() {
   return (
@@ -382,11 +405,12 @@ function PricingTeaser() {
 }
 
 export default function Home() {
-  usePageMeta('Home', 'Inferxe is a unified control plane between your applications and GPU providers. Describe your workload; we place it by compatibility, cost and measured performance.')
+  usePageMeta('Home', 'Inferxe is one control plane between your applications and GPU and LLM providers. Rent a GPU placed by compatibility, cost and measured performance, or call hosted LLMs through one API and pay per token.')
   return (
     <>
       <ScrollProgress />
       <Hero />
+      <GpuOrLlmSection />
       <UseCaseSwitcher />
       <Problem />
       <Architecture />

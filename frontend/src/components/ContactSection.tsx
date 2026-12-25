@@ -49,7 +49,7 @@ export function ContactSection({ supportHref = '/company#support' }: { supportHr
               <h3 className="h3">Run GPU capacity?</h3>
             </div>
             <p className="muted mt-2">
-              Operate GPU infrastructure and want to connect through a provider adapter? Select “Provider partnership (supply)” in the form.
+              Inferxe handles both GPU infrastructure and LLM inference enquiries. Operate GPU infrastructure and want to connect through a provider adapter? Select “GPU Provider Partnership” in the form.
             </p>
           </Glass>
         </StaggerItem>

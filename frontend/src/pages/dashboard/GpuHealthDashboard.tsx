@@ -184,7 +184,7 @@ export default function GpuHealthDashboard() {
     }
   }
 
-  // Filtered GPUs for Fleet Table
+  // Filtered GPUs for Fleet Table (matches backend fleetSummary.summary counts)
   const filteredGpus = useMemo(() => {
     const list = fleetSummary?.gpus || []
     return list.filter((gpu) => {
@@ -192,7 +192,11 @@ export default function GpuHealthDashboard() {
         gpu.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         gpu.gpu_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
         gpu.vendor.toLowerCase().includes(searchQuery.toLowerCase())
-      const matchesStatus = statusFilter === 'all' || gpu.health_status === statusFilter
+      const matchesStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'critical'
+          ? gpu.health_status === 'critical' || gpu.health_status === 'unavailable' || gpu.health_status === 'unknown'
+          : gpu.health_status === statusFilter)
       return matchesSearch && matchesStatus
     })
   }, [fleetSummary, searchQuery, statusFilter])

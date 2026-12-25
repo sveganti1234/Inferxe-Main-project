@@ -103,6 +103,26 @@ change.
 So the rows were written by a build that isn't in this repository, or by a client that called the database or PostgREST
 directly with the service-role key.
 
+**Source found (2026-12-25, when origin/development was merged).** Upstream commit `78156e1` ("Sync GPU health capacity
+overrides and mock listing changes with development") adds a second writer: `PUT /api/v1/gpu/health/capacity`
+(`backend/gpu_health/routes.py`, `backend/gpu_health/capacity_service.py`).
+- The route passes `updated_by=req.updated_by or "admin"`, and `upsert_capacity_override` falls back to `"admin"` again.
+- The route *is* admin-only (`backend/inference/main.py` mounts the router with `Depends(require_admin_session)`), but the
+  verified administrator's id is never passed on, so every write is recorded as `'admin'`.
+- Callers in the merged frontend: `updateGpuCapacityStatus` (`frontend/src/lib/gpuHealthApi.ts`), called by
+  `MarketplaceWorkspace.tsx` on every listing edit and status change of a provider-backed listing, without an
+  administrator id.
+- This matches the `'admin'` rows and the `mock-listing-*` / `platform|` keys on Development.
+
+**It must be corrected by its owner before it is used for administrator capacity changes:**
+- take the administrator id from the verified session (`require_admin_session`), never from the request body or a
+  constant;
+- send `expected_version` for optimistic concurrency.
+
+The merge kept this endpoint and its Marketplace callers unchanged. The admin dashboard's Capacity tab keeps
+`GpuCapacityPanel`, which uses the Node admin API (`/api/admin/capacity-overrides`) and records the signed-in
+administrator. The upstream inline Capacity tab was not taken (decision by Anjana, 2026-12-25).
+
 **The database is correct as it is:**
 - `updated_by` is required, 1–128 non-blank characters;
 - the audit trigger (SECURITY DEFINER) copies `updated_by` and `reason` into the history, which no role can update,
@@ -204,7 +224,7 @@ It can't be finalised until two decisions are made (section 6 of that file):
 | Registered migrations on Development | **All 48 read applied** (read-only, 2026-12-25) | Database (closed) |
 | GPU capacity overrides | **Kept unchanged** (section 3). Future cleanup: explicit approval, admin capacity API, real admin id. | Admins, with approval |
 | `mock-listing-*` overrides | Keep or restore | Owner of the build that wrote them |
-| `'admin'` attribution | **Open:** backend correction (section 4) | Backend / deployment |
+| `'admin'` attribution | **Open:** fix `PUT /api/v1/gpu/health/capacity` (from `78156e1`) and its Marketplace callers (section 4) | Owner of `backend/gpu_health/capacity_service.py` / backend |
 | Coupon reservation integration | **Open:** adopt the contract (section 5) | GPU prepaid backend |
 | `deployments.listing_id` population | **Open** | Backend (deployment service) |
 | Earnings amount definition | **Open:** decision | Business / settlement |

@@ -37,6 +37,7 @@ import {
   type EligibleGpuProvider,
   type GpuListingItem,
 } from '../../lib/adminNotificationService'
+import { updateGpuCapacityStatus } from '../../lib/gpuHealthApi'
 import { NotebooksSection, ReviewsSection, RewardsSection, UsageDetail } from './ExtraSections'
 import { SovereignNodesMap } from '../../components/dashboard/SovereignNodesMap'
 import { InteractivePriceHistoryChart, type PriceHistoryRange, type GpuModel } from '../../components/dashboard/InteractivePriceHistoryChart'
@@ -734,6 +735,7 @@ type ToastNotice = {
   const [listingGpuSelect, setListingGpuSelect] = useState('NVIDIA L4')
   const [listingProviderId, setListingProviderId] = useState('')
   const [editingListing, setEditingListing] = useState<Listing | null>(null)
+  const [viewingListing, setViewingListing] = useState<Listing | null>(null)
   const [isSavingListing, setIsSavingListing] = useState(false)
   const editIdempotencyKeyRef = useRef<string>('')
   const createIdempotencyKeyRef = useRef<string>('')
@@ -1383,6 +1385,24 @@ type ToastNotice = {
       const saved = toListing(res.listing)
       setListings((prev) => prev.map((l) => (l.id === saved.id ? saved : l)))
 
+      if (saved.providerId) {
+        const gpuSlug = (saved.gpu || saved.name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+        try {
+          await updateGpuCapacityStatus({
+            provider_id: saved.providerId.toLowerCase(),
+            gpu_id: gpuSlug,
+            region: saved.region || 'default',
+            status: LISTING_STATUS_TO_DB[saved.status],
+          })
+        } catch (capErr) {
+          flash(
+            'Capacity override sync failed',
+            capErr instanceof Error ? capErr.message : 'Failed to sync capacity override status.',
+          )
+          return false
+        }
+      }
+
       // Best-effort customer price-change notifications with the saved listing's real name and previous price.
       if (res.previous && res.previous.price !== saved.price) {
         const idemKey = editIdempotencyKeyRef.current || `gpu_price_${saved.id}_${saved.price}_${Date.now()}`
@@ -1425,6 +1445,24 @@ type ToastNotice = {
       }
       const saved = toListing(res.listing)
       setListings((prev) => prev.map((l) => (l.id === saved.id ? saved : l)))
+
+      if (saved.providerId) {
+        const gpuSlug = (saved.gpu || saved.name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+        try {
+          await updateGpuCapacityStatus({
+            provider_id: saved.providerId.toLowerCase(),
+            gpu_id: gpuSlug,
+            region: saved.region || 'default',
+            status: LISTING_STATUS_TO_DB[saved.status],
+          })
+        } catch (capErr) {
+          flash(
+            'Capacity override sync failed',
+            capErr instanceof Error ? capErr.message : 'Failed to sync capacity override status.',
+          )
+          return false
+        }
+      }
       flash(`GPU "${saved.name}" set to ${saved.status}.`)
       return true
     } finally {
@@ -2909,18 +2947,10 @@ type ToastNotice = {
                               </button>
                             )}
                             <button
-                              disabled={busy}
-                              onClick={() => void changeListingStatus(l, l.status === 'Available' ? 'Paused' : 'Available')}
+                              type="button"
+                              onClick={() => setViewingListing(l)}
                             >
-                              {l.status === 'Available' ? 'Pause' : 'Publish'}
-                            </button>
-                            <button
-                              disabled={busy}
-                              aria-label={l.status === 'Maintenance' ? `End maintenance for ${l.name}` : `Put ${l.name} into maintenance`}
-                              title={l.status === 'Maintenance' ? 'End maintenance' : 'Maintenance'}
-                              onClick={() => void changeListingStatus(l, l.status === 'Maintenance' ? 'Available' : 'Maintenance')}
-                            >
-                              <Wrench size={13} />
+                              View Details
                             </button>
                             <button disabled={busy} onClick={() => {
                               setShowAddListing(false)
@@ -5005,6 +5035,35 @@ type ToastNotice = {
               <button className="mw-primary" onClick={() => setViewInvoiceItem(null)}>
                 Close
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* View GPU Listing Details Modal */}
+      {viewingListing && (
+        <div className="mw-modal-backdrop" onClick={() => setViewingListing(null)}>
+          <div className="mw-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
+            <div className="mw-modal-head">
+              <h3>{viewingListing.name}</h3>
+              <button onClick={() => setViewingListing(null)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="mw-modal-body" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '13px' }}>
+              <div><strong>Model:</strong> {viewingListing.gpu}</div>
+              <div><strong>Provider:</strong> {viewingListing.providerName || 'Platform (Inferxe)'}</div>
+              <div><strong>Region:</strong> {viewingListing.region || '—'}</div>
+              <div><strong>Status:</strong> <StatusBadge>{viewingListing.status}</StatusBadge></div>
+              <div><strong>VRAM:</strong> {viewingListing.vram || '—'}</div>
+              <div><strong>Quantity:</strong> {viewingListing.quantity}</div>
+              <div><strong>Hourly Rate:</strong> {money(viewingListing.price)}</div>
+              <div style={{ gridColumn: '1 / -1', opacity: 0.75, fontSize: '12px' }}>
+                <strong>Listing ID:</strong> {viewingListing.id}
+              </div>
+            </div>
+            <div className="mw-modal-foot">
+              <button className="mw-primary" onClick={() => setViewingListing(null)}>Close</button>
             </div>
           </div>
         </div>

@@ -7,6 +7,8 @@ import { useMemo } from 'react'
 import { Server, Timer } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { selectBurn, selectDeployments } from '../data/marketplace'
+import { fetchGpuDeployments, fetchWalletBalance } from '../data/serviceClients'
+import { useAsyncResource, useRefreshWhenVisible } from '../data/useAsyncResource'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import {
   formatCurrency,
@@ -23,20 +25,48 @@ import { EmptyState, LoadingBlock } from './states'
  */
 export function UsageAnalyticsSection({ id }: { id?: string }) {
   const { state, workspace } = useCustomerWorkspace()
+  const gpuDeployments = useAsyncResource(fetchGpuDeployments, { cacheKey: 'gpu-deployments' })
+  const wallet = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
+  useRefreshWhenVisible(gpuDeployments.refresh)
+  useRefreshWhenVisible(wallet.refresh)
 
-  const deployments = useMemo(() => (workspace ? selectDeployments(workspace) : []), [workspace])
+  const deployments = useMemo(() => {
+    const live = gpuDeployments.state.data ?? []
+    if (live.length > 0) {
+      return live.map((d) => ({
+        id: d.id,
+        name: d.name,
+        model: d.model_name || d.name,
+        gpu: d.gpu_model || 'GPU',
+        region: d.region || '-',
+        recordedStatus: d.status,
+        ratePerHour: d.hourly_rate ?? null,
+        hourlyRate: d.hourly_rate ?? 0,
+        currency: 'INR',
+        createdAt: d.created_at || '',
+      }))
+    }
+    return workspace ? selectDeployments(workspace) : []
+  }, [gpuDeployments.state.data, workspace])
   const running = useMemo(
     () => deployments.filter((d) => (d.recordedStatus ?? '').toLowerCase() === 'running'),
     [deployments],
   )
   const ledger = useMemo(() => (workspace ? selectLedger(workspace) : []), [workspace])
   const walletBalance = useMemo(() => {
+    const liveWallet = wallet.state.status !== 'error' ? wallet.state.data : null
+    if (liveWallet) {
+      const available = toFiniteNumber(liveWallet.availableBalance ?? liveWallet.balance)
+      if (available !== null) {
+        return { balance: available, currency: (liveWallet.currency || 'INR').toUpperCase() }
+      }
+    }
     const account = workspace?.wallet_accounts?.[0]
     const balance = toFiniteNumber(account?.balance)
     const currency = (account?.currency ?? '').trim().toUpperCase() || null
     if (balance === null || !currency) return null
     return { balance, currency }
-  }, [workspace])
+  }, [wallet.state.status, wallet.state.data, workspace])
   const currency =
     walletBalance?.currency ?? ledger.find((e) => e.currency)?.currency ?? null
   const burn = currency ? selectBurn(deployments, currency) : { perHour: null, unpriced: running.length }

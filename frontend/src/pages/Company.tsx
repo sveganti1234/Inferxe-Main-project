@@ -5,6 +5,7 @@ import {
   Briefcase,
   Cpu,
   Gauge,
+  Globe2,
   Layers,
   ListChecks,
   Mail,
@@ -70,18 +71,23 @@ const WHAT_INFERXE_DOES: { step: string; icon: LucideIcon; title: string; body: 
 const DIFFERENTIATORS: { icon: LucideIcon; title: string; body: string }[] = [
   {
     icon: Plug,
-    title: 'Unified provider access',
-    body: 'Connect applications to GPU capacity behind a standardized provider adapter contract.',
+    title: 'Unified Platform',
+    body: 'GPU infrastructure and LLM inference in one ecosystem.',
+  },
+  {
+    icon: Globe2,
+    title: 'Multi-Provider Access',
+    body: 'Connect with different infrastructure and AI model providers.',
   },
   {
     icon: Gauge,
-    title: 'Workload-based GPU selection',
-    body: 'Filter by VRAM and compatibility constraints first, then compare cost and performance.',
+    title: 'Flexible Workloads',
+    body: 'Choose resources and models based on application requirements.',
   },
   {
     icon: ServerCog,
-    title: 'Cost and performance visibility',
-    body: 'Manage deployment lifecycle states, usage tracking and estimated costs in one place.',
+    title: 'Cost and Usage Visibility',
+    body: 'Monitor GPU spending, inference usage and performance.',
   },
 ]
 
@@ -89,17 +95,17 @@ const ABOUT_PILLARS: { icon: LucideIcon; title: string; body: string }[] = [
   {
     icon: Plug,
     title: 'Unified Access',
-    body: 'Connect with multiple GPU providers through a common platform.',
+    body: 'Connect to GPU resources and LLM providers through a common platform.',
   },
   {
     icon: Gauge,
     title: 'Intelligent Selection',
-    body: 'Evaluate GPU options based on workload requirements and compatibility.',
+    body: 'Evaluate GPU resources and AI models based on workload requirements, compatibility, cost and performance.',
   },
   {
     icon: ServerCog,
-    title: 'Simplified Deployment',
-    body: 'Manage GPU provisioning and inference through a unified workflow.',
+    title: 'Simplified Management',
+    body: 'Manage deployments, inference requests, API keys and usage through unified workflows.',
   },
 ]
 
@@ -130,6 +136,33 @@ const COMPANY_WORKFLOW_STEPS: { step: string; icon: LucideIcon; title: string; b
   },
 ]
 
+const LLM_WORKFLOW_STEPS: { step: string; icon: LucideIcon; title: string; body: string }[] = [
+  {
+    step: 'Step 1',
+    icon: Cpu,
+    title: 'Choose a Model',
+    body: 'Explore available LLM providers and models.',
+  },
+  {
+    step: 'Step 2',
+    icon: Plug,
+    title: 'Configure Access',
+    body: 'Generate and manage API keys.',
+  },
+  {
+    step: 'Step 3',
+    icon: ListChecks,
+    title: 'Send Requests',
+    body: 'Integrate using the unified inference API.',
+  },
+  {
+    step: 'Step 4',
+    icon: Activity,
+    title: 'Track Usage',
+    body: 'Monitor requests, token consumption and performance.',
+  },
+]
+
 const SUPPORT_CHANNELS: {
   icon: LucideIcon
   title: string
@@ -145,7 +178,7 @@ const SUPPORT_CHANNELS: {
   {
     icon: BookOpen,
     title: 'Technical Support',
-    body: 'For assistance with platform usage, GPU deployment and technical issues.',
+    body: 'Help with GPU deployments, LLM integration, API keys and inference issues.',
     links: [
       { label: 'Documentation', to: '/docs' },
       { label: 'FAQ', to: '/docs/faq' },
@@ -193,11 +226,12 @@ function resolveActiveSection(): CompanySectionId {
     return 'contact'
   }
 
+  const threshold = Math.max(ACTIVATION_OFFSET_PX, Math.round(winHeight * 0.35))
   let current: CompanySectionId = 'overview'
   for (const section of COMPANY_SECTIONS) {
     const el = document.getElementById(section.id)
     if (!el) continue
-    if (el.getBoundingClientRect().top <= ACTIVATION_OFFSET_PX) {
+    if (el.getBoundingClientRect().top <= threshold) {
       current = section.id
     }
   }
@@ -327,8 +361,8 @@ function ContinuousCompanyPage() {
         className="company-hero"
         crumb="Company"
         eyebrow="Company"
-        title={['The decision layer', 'for GPU compute.']}
-        lead="Inferxe connects applications with GPU providers, helping teams identify suitable GPU resources based on workload requirements, cost and performance."
+        title={['One platform for GPU compute', 'and LLM inference.']}
+        lead="Inferxe connects applications with GPU infrastructure and multiple AI model providers, helping teams deploy compute resources and access AI models through one unified platform."
         image="/images/company-gpu-hero.jpg"
         focus="62% center"
         actions={
@@ -369,37 +403,76 @@ function ContinuousCompanyPage() {
                 </StaggerItem>
               ))}
             </Stagger>
+          </div>
+        </section>
 
-            <div className="company-subsection">
-              <SectionHead
-                eyebrow="Differentiators"
-                title="What makes Inferxe different"
-                lead="Focused on clear placement decisions rather than owning hardware or locking you into one provider."
-              />
-              <Stagger className="grid grid-3">
-                {DIFFERENTIATORS.map((d) => (
-                  <StaggerItem key={d.title}>
-                    <Glass lift radius="m" className="pad company-card">
-                      <span className="icon-tile icon-tile--sm">
-                        <d.icon aria-hidden />
-                      </span>
-                      <h3 className="h3">{d.title}</h3>
-                      <p>{d.body}</p>
-                    </Glass>
-                  </StaggerItem>
-                ))}
-              </Stagger>
+        {/* 2. Our Products */}
+        <section id="our-products" className="company-section section section--tight">
+          <div className="container">
+            <SectionHead
+              eyebrow="Our Products"
+              title="Two core products on one unified platform."
+              lead="Deploy dedicated or serverless GPU infrastructure and access multiple LLM providers through a single ecosystem."
+            />
+            <div className="grid grid-2">
+              <Reveal>
+                <Glass lift radius="m" className="pad company-card">
+                  <span className="icon-tile icon-tile--sm">
+                    <Cpu aria-hidden />
+                  </span>
+                  <h3 className="h3">GPU Marketplace</h3>
+                  <p>
+                    Discover, compare and deploy GPU resources across providers based on workload requirements, availability, pricing and performance.
+                  </p>
+                  <ul className="muted" style={{ marginTop: 12, paddingLeft: 18, display: 'grid', gap: 6 }}>
+                    <li>GPU discovery and comparison</li>
+                    <li>Workload-based GPU selection</li>
+                    <li>Dedicated and Serverless GPU deployment</li>
+                    <li>Deployment lifecycle monitoring</li>
+                    <li>Usage and billing management</li>
+                  </ul>
+                  <div className="company-card__foot">
+                    <Link to="/gpus" className="company-link">
+                      Explore GPU Marketplace <ArrowRight aria-hidden />
+                    </Link>
+                  </div>
+                </Glass>
+              </Reveal>
+              <Reveal delay={0.08}>
+                <Glass lift radius="m" className="pad company-card">
+                  <span className="icon-tile icon-tile--sm">
+                    <Plug aria-hidden />
+                  </span>
+                  <h3 className="h3">LLM Inference</h3>
+                  <p>
+                    Access multiple large language model providers through a unified API, compare models and manage inference usage from one platform.
+                  </p>
+                  <ul className="muted" style={{ marginTop: 12, paddingLeft: 18, display: 'grid', gap: 6 }}>
+                    <li>Unified API access to multiple LLM providers</li>
+                    <li>Model selection and comparison</li>
+                    <li>API key management</li>
+                    <li>Inference request management</li>
+                    <li>Token usage and analytics</li>
+                    <li>Request history and monitoring</li>
+                  </ul>
+                  <div className="company-card__foot">
+                    <Link to="/llm" className="company-link">
+                      Explore LLM Inference <ArrowRight aria-hidden />
+                    </Link>
+                  </div>
+                </Glass>
+              </Reveal>
             </div>
           </div>
         </section>
 
-        {/* 2. About Inferxe */}
+        {/* 3. About Inferxe */}
         <section id="about-inferxe" className="company-section section section--tight">
           <div className="container">
             <SectionHead
               eyebrow="About Inferxe"
-              title="Making GPU infrastructure simpler and smarter."
-              lead="Inferxe is a unified GPU orchestration platform that connects applications with multiple GPU providers. It helps users identify suitable GPU resources based on workload compatibility, availability, cost and performance."
+              title="Making AI infrastructure simpler and more accessible."
+              lead="Inferxe is a unified platform that connects applications with GPU infrastructure and multiple AI model providers. It simplifies GPU resource discovery and deployment while providing a common interface to access, compare and manage LLM inference services."
             />
             <Stagger className="grid grid-3">
               {ABOUT_PILLARS.map((item) => (
@@ -448,14 +521,15 @@ function ContinuousCompanyPage() {
           </div>
         </section>
 
-        {/* 3. How It Works */}
+        {/* 4. How It Works */}
         <section id="how-it-works" className="company-section section section--tight">
           <div className="container">
             <SectionHead
               eyebrow="How It Works"
-              title="From workload requirements to GPU deployment."
-              lead="A straightforward four-step process to match your workload with compatible GPU capacity and track usage."
+              title="Clear workflows for GPU compute and LLM inference."
+              lead="Follow a straightforward four-step workflow for either GPU infrastructure or LLM inference."
             />
+            <h3 className="h3" style={{ marginBottom: 12 }}>GPU Marketplace Workflow</h3>
             <Stagger className="grid grid-4">
               {COMPANY_WORKFLOW_STEPS.map((s) => (
                 <StaggerItem key={s.step}>
@@ -472,6 +546,26 @@ function ContinuousCompanyPage() {
                 </StaggerItem>
               ))}
             </Stagger>
+
+            <div className="company-subsection">
+              <h3 className="h3" style={{ marginBottom: 12 }}>LLM Inference Workflow</h3>
+              <Stagger className="grid grid-4">
+                {LLM_WORKFLOW_STEPS.map((s) => (
+                  <StaggerItem key={s.step}>
+                    <Glass lift radius="m" className="pad company-card">
+                      <div className="row row--between">
+                        <span className="icon-tile icon-tile--sm">
+                          <s.icon aria-hidden />
+                        </span>
+                        <span className="readout-label">{s.step}</span>
+                      </div>
+                      <h3 className="h3">{s.title}</h3>
+                      <p>{s.body}</p>
+                    </Glass>
+                  </StaggerItem>
+                ))}
+              </Stagger>
+            </div>
 
             <div className="grid grid-2 company-subsection">
               <Reveal>
@@ -509,7 +603,31 @@ function ContinuousCompanyPage() {
           </div>
         </section>
 
-        {/* 4. Customer Stories */}
+        {/* 5. Why Inferxe */}
+        <section id="why-inferxe" className="company-section section section--tight">
+          <div className="container">
+            <SectionHead
+              eyebrow="Why Inferxe"
+              title="What makes Inferxe different"
+              lead="Focused on clear placement and inference decisions rather than locking you into one provider."
+            />
+            <Stagger className="grid grid-4">
+              {DIFFERENTIATORS.map((d) => (
+                <StaggerItem key={d.title}>
+                  <Glass lift radius="m" className="pad company-card">
+                    <span className="icon-tile icon-tile--sm">
+                      <d.icon aria-hidden />
+                    </span>
+                    <h3 className="h3">{d.title}</h3>
+                    <p>{d.body}</p>
+                  </Glass>
+                </StaggerItem>
+              ))}
+            </Stagger>
+          </div>
+        </section>
+
+        {/* 6. Customer Stories */}
         <section id="customer-stories" className="company-section section section--tight">
           <div className="container">
             <SectionHead
