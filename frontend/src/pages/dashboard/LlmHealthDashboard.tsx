@@ -14,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { DashboardLayout } from '../../components/dashboard/DashboardLayout'
+import { LlmModelHealthPanel } from '../../components/dashboard/LlmModelHealthPanel'
 import { usePageMeta } from '../../lib/hooks'
 import {
   LlmProviderHealthSummary,
@@ -24,7 +25,7 @@ import {
   runLlmHealthCheck,
 } from '../../lib/llmHealthApi'
 
-type ActiveTab = 'providers' | 'history' | 'readiness'
+type ActiveTab = 'providers' | 'models' | 'history' | 'readiness'
 
 function getStatusStyle(status: string) {
   switch ((status || 'unknown').toLowerCase()) {
@@ -481,6 +482,7 @@ export default function LlmHealthDashboard() {
           {(
             [
               ['providers', 'Provider Health & Diagnostics'],
+              ['models', 'Model Health'],
               ['history', 'LLM Health Check History'],
               ['readiness', 'Provider Configuration & Readiness'],
             ] as const
@@ -681,6 +683,8 @@ export default function LlmHealthDashboard() {
         )}
 
         {/* TAB 2: LLM Health Check History */}
+        {activeTab === 'models' && <LlmModelHealthPanel />}
+
         {activeTab === 'history' && (
           <div style={cardStyle}>
             <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '16px' }}>

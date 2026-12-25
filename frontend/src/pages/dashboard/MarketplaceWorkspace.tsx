@@ -31,6 +31,7 @@ import {
   updateAdminGpuPrice,
   createAdminGpuListing,
   fetchAdminGpuListings,
+  setAdminGpuListingCatalogueActive,
   updateAdminGpuListing,
   removeAdminGpuListing,
   type EligibleGpuProvider,
@@ -62,6 +63,8 @@ type Listing = {
   providerName?: string | null
   /** From the backend: customers can currently see and rent this listing. */
   customerVisible?: boolean
+  /** From the backend: an admin activated this listing for the customer catalogue (null = unknown, before 043). */
+  catalogueActive?: boolean | null
   /** gpu_listings.updated_at as loaded: sent back so stale edits are refused instead of overwriting. */
   updatedAt?: string | null
 }
@@ -92,6 +95,7 @@ function toListing(item: GpuListingItem): Listing {
     providerId: item.provider_id ?? null,
     providerName: item.provider_name ?? null,
     customerVisible: item.customer_visible === true,
+    catalogueActive: typeof item.catalogue_active === 'boolean' ? item.catalogue_active : null,
     updatedAt: item.updated_at ?? null,
   }
 }
@@ -1461,6 +1465,29 @@ type ToastNotice = {
       }
       flash(`GPU "${saved.name}" set to ${saved.status}.`)
       return true
+    } finally {
+      setListingBusyId(null)
+    }
+  }
+
+  /** Activate or deactivate a listing in the customer catalogue, then show what the database now holds. */
+  const handleCatalogueToggle = async (listing: Listing) => {
+    if (listingBusyId) return
+    const activate = listing.catalogueActive !== true
+    const question = activate
+      ? `Activate "${listing.name}" (${listing.region}) in the customer GPU catalogue? Customers can see it while it is available and its provider is active.`
+      : `Deactivate "${listing.name}" (${listing.region}) in the customer GPU catalogue? Customers will no longer see it; the listing is kept.`
+    if (!window.confirm(question)) return
+    setListingBusyId(listing.id)
+    try {
+      const res = await setAdminGpuListingCatalogueActive(listing.id, activate)
+      if (!res.ok) {
+        flash(activate ? 'Failed to activate GPU listing' : 'Failed to deactivate GPU listing', res.error)
+        return
+      }
+      const fresh = await fetchAdminGpuListings()
+      if (fresh.ok) setListings(fresh.listings.map(toListing))
+      flash(activate ? `"${listing.name}" activated in the customer catalogue.` : `"${listing.name}" deactivated in the customer catalogue.`)
     } finally {
       setListingBusyId(null)
     }
@@ -2900,6 +2927,7 @@ type ToastNotice = {
                         <td>
                           <strong>{l.name}</strong>
                           <small>{l.customerVisible ? 'In customer catalogue' : 'Hidden from customers'}</small>
+                          {l.catalogueActive === false && <small>Not activated for the catalogue</small>}
                         </td>
                         <td>{l.providerName || (l.providerId ? 'Unknown provider' : 'Unassigned / Platform-owned')}</td>
                         <td>{l.vram}</td>
@@ -2909,6 +2937,15 @@ type ToastNotice = {
                         <td><StatusBadge>{l.status}</StatusBadge></td>
                         <td>
                           <div className="mw-actions">
+                            {l.catalogueActive !== null && l.catalogueActive !== undefined && (
+                              <button
+                                disabled={busy}
+                                aria-label={l.catalogueActive ? `Deactivate ${l.name} in the customer catalogue` : `Activate ${l.name} in the customer catalogue`}
+                                onClick={() => void handleCatalogueToggle(l)}
+                              >
+                                {l.catalogueActive ? 'Deactivate' : 'Activate'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setViewingListing(l)}

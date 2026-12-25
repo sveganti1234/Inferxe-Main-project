@@ -16,7 +16,7 @@
  *                                            onboarding_status is never changed)
  *
  * Reached through handleAdminApi in backend/api/supabaseApi.js after verifying the admin/superadmin session.
- * Operational `status` ('active'|'inactive'|'pending'|'maintenance') is kept strictly separate from
+ * Operational `status` ('active'|'inactive'|'pending'|'maintenance', plus 'suspended' from 042) is kept strictly separate from
  * `onboarding_status` ('draft'|'submitted'|'under_review'|'approved'|'rejected').
  */
 import crypto from 'node:crypto'
@@ -1115,6 +1115,15 @@ export async function handleAdminProvidersApi(req, res, rawPath, { supabase, adm
 
     return sendJson(res, 404, { ok: false, error: 'Provider API route not found.' })
   } catch (error) {
+    // Migration 042's status-sync trigger refused the write (status and operational_status disagree, or status was
+    // written alone): a conflict with the provider's current state, not an outage.
+    if (error?.code === 'IXP01') {
+      return sendJson(res, 409, {
+        ok: false,
+        code: 'STATUS_CONFLICT',
+        error: 'This provider status change conflicts with its current status. Reload the provider and try again.',
+      })
+    }
     if (!error.statusCode) {
       console.error('[admin-providers] Unexpected error:', error?.message || 'unknown error')
     }

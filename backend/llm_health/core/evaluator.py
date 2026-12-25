@@ -37,8 +37,14 @@ class LlmHealthEvaluator:
         check_results: List[LlmCheckResult],
         configured: bool = True,
         enabled: bool = True,
+        critical_checks: Optional[frozenset] = None,
     ) -> LlmProviderHealthReport:
-        """Compute status, 0-100 score, and sanitized errors from check results."""
+        """Compute status, 0-100 score, and sanitized errors from check results.
+
+        critical_checks: checks whose failure means UNHEALTHY (default: configuration, connectivity;
+        model reports pass their own, e.g. availability).
+        """
+        critical = _CRITICAL_CHECKS if critical_checks is None else critical_checks
         supported_checks: List[str] = []
         unsupported_checks: List[str] = []
         errors: List[str] = []
@@ -61,8 +67,8 @@ class LlmHealthEvaluator:
             elif res.status == LlmCheckStatus.FAILED and res.message:
                 errors.append(f"{res.check_name}: {sanitize_secret_text(res.message)}")
 
-        # Prefer connectivity or latency check for overall provider latency.
-        for preferred in ("connectivity", "latency"):
+        # Prefer connectivity or latency check for overall provider latency (a model's chat probe for a model).
+        for preferred in ("connectivity", "latency", "probe"):
             if preferred in unique_checks and unique_checks[preferred].latency_ms is not None:
                 latency_ms = unique_checks[preferred].latency_ms
                 break
@@ -88,7 +94,7 @@ class LlmHealthEvaluator:
             )
 
         has_critical_failure = any(
-            res.status == LlmCheckStatus.FAILED and res.check_name in _CRITICAL_CHECKS
+            res.status == LlmCheckStatus.FAILED and res.check_name in critical
             for res in unique_checks.values()
         )
         has_any_failure = any(

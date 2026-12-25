@@ -358,8 +358,10 @@ class ProviderRegistry:
                     "supports_notebooks": offer_supports_notebooks,
                     "capabilities": offer.capabilities or caps,
                     "data_source": "mock" if provider.is_mock else offer.data_source,
+                    # Only the registry sets this (an adapter cannot mark its own offers); None = no admin block.
+                    "admin_capacity_status": blocked.get(override_key(offer)),
                 }
-                if override_key(offer) in blocked:  # paused / maintenance: listed, never offered as available
+                if update["admin_capacity_status"]:  # paused / maintenance: listed, never offered as available
                     update.update(is_available=False, available_quantity=0)
                 offerings.append(offer.model_copy(update=update))
         return offerings

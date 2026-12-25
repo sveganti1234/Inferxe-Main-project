@@ -29,8 +29,9 @@ function fakeDb(seed) {
   return {
     tables,
     from(table) {
-      const st = { op: 'select', filters: [], payload: null, single: false, maybe: false, head: false }
+      const st = { op: 'select', filters: [], payload: null, single: false, maybe: false, head: false, excluded: [] }
       const match = (row) => st.filters.every(([col, val]) => (row[col] ?? null) === val)
+        && st.excluded.every(([col, val]) => (row[col] ?? null) !== val)
       const run = () => {
         if (table === 'customer_gpu_catalog') {
           return { data: null, error: { code: 'PGRST205', message: 'view missing in fakeDb' } }
@@ -57,6 +58,7 @@ function fakeDb(seed) {
         delete() { st.op = 'delete'; return q },
         eq(c, v) { st.filters.push([c, v]); return q },
         is(c, v) { st.filters.push([c, v]); return q },
+        neq(c, v) { st.excluded.push([c, v]); return q },
         in() { return q }, gte() { return q }, order() { return q }, limit() { return q },
         single() { st.single = true; return q },
         maybeSingle() { st.maybe = true; return q },
@@ -103,6 +105,27 @@ test('GET lists real listings with customer visibility and only eligible provide
     [L_B, false, 'Pending DC', 100],
   ], 'retired listings are hidden; a pending provider hides its listing from customers')
   assert.deepEqual(body.eligible_providers, [{ id: P_LIVE, name: 'Live DC' }])
+})
+
+test('customer_visible follows catalogue activation (043): a never-activated listing is not visible until activated', async () => {
+  const db = fakeDb({ gpu_listings: [listing(L_A, P_LIVE, { catalogue_activated_at: null }), listing(L_B, P_LIVE)] })
+  const view = async () => (await call(db, 'GET', '/api/admin/data/gpu-listings')).body.listings
+    .map((l) => [l.id, l.catalogue_active, l.customer_visible])
+  assert.deepEqual(await view(), [[L_A, false, false], [L_B, true, true]])
+
+  const on = await call(db, 'PATCH', `/api/admin/data/gpu-listings/${L_A}/catalogue`, { active: true })
+  assert.equal(on.status, 200)
+  assert.ok(on.body.listing.catalogue_activated_at)
+  assert.deepEqual(await view(), [[L_A, true, true], [L_B, true, true]])
+
+  const off = await call(db, 'PATCH', `/api/admin/data/gpu-listings/${L_B}/catalogue`, { active: false })
+  assert.equal(off.status, 200)
+  assert.deepEqual(await view(), [[L_A, true, true], [L_B, false, false]])
+  assert.equal(db.tables.gpu_listings.length, 2, 'deactivation keeps the listing row')
+
+  const paused = await call(db, 'PATCH', `/api/admin/data/gpu-listings/${L_A}`, { status: 'paused' })
+  assert.deepEqual([paused.body.listing.catalogue_active, paused.body.listing.customer_visible], [true, false],
+    'an activated but paused listing is still not visible')
 })
 
 test('POST supports optional provider_id for platform listings and validates explicit provider_id', async () => {

@@ -263,19 +263,36 @@ const MAX_LISTING_QUANTITY = 100_000
 
 // Same eligibility rule as the customer catalogue, so "customer_visible" matches what customers see.
 async function loadListingProviderContext(supabase) {
-  const [eligible, all] = await Promise.all([
+  const [eligible, all, activation] = await Promise.all([
     selectEligibleGpuProviders(supabase),
     supabase.from('gpu_providers').select('id, name'),
+    // 043 catalogue_activated_at, read here so the shared WORKSPACE_SELECTS (also the customer view's columns) stay as they are.
+    supabase.from('gpu_listings').select('id, catalogue_activated_at'),
   ])
   if (eligible?.error && eligible.error.code !== '42501') throw eligible.error
   if (all?.error && all.error.code !== '42501') throw all.error
+  if (activation?.error && !isMissingColumnError(activation.error, 'catalogue_activated_at')) throw activation.error
   const names = new Map((all?.data || []).map((p) => [p.id, p.name]))
   const eligibleProviders = (eligible?.data || []).map((p) => ({ id: p.id, name: p.name || names.get(p.id) || p.id }))
-  return { eligibleIds: new Set(eligibleProviders.map((p) => p.id)), eligibleProviders, names }
+  return {
+    eligibleIds: new Set(eligibleProviders.map((p) => p.id)),
+    eligibleProviders,
+    names,
+    // id -> catalogue_activated_at; null before 043 (no activation step: every available listing is shown).
+    activation: activation?.error ? null : new Map((activation?.data || []).map((l) => [l.id, l.catalogue_activated_at ?? null])),
+  }
+}
+
+// true/false = activated or not for the customer catalogue; null = unknown (before 043, or a listing newer than ctx).
+function listingCatalogueActive(row, ctx) {
+  if (row.catalogue_activated_at !== undefined) return Boolean(row.catalogue_activated_at)
+  if (ctx.activation?.has(row.id)) return Boolean(ctx.activation.get(row.id))
+  return null
 }
 
 function formatAdminListing(row, ctx) {
   const providerId = row.provider_id || null
+  const catalogueActive = listingCatalogueActive(row, ctx)
   return {
     id: row.id,
     name: row.name,
@@ -291,7 +308,9 @@ function formatAdminListing(row, ctx) {
     tflops: row.tflops || null,
     provider_id: providerId,
     provider_name: providerId ? ctx.names.get(providerId) || null : null,
-    customer_visible: row.status === 'available' && (!providerId || ctx.eligibleIds.has(providerId)),
+    catalogue_active: catalogueActive,
+    // Mirrors customer_gpu_catalog (043): available, eligible provider, and activated by an admin.
+    customer_visible: row.status === 'available' && (!providerId || ctx.eligibleIds.has(providerId)) && catalogueActive !== false,
     created_at: row.created_at || null,
     updated_at: row.updated_at || null,
   }
@@ -2756,7 +2775,7 @@ async function handleAdminApi(req, res, path, deps = {}) {
       }
       const ctx = providerId
         ? await loadListingProviderContext(supabase)
-        : { eligibleIds: new Set(), eligibleProviders: [], names: new Map() }
+        : { eligibleIds: new Set(), eligibleProviders: [], names: new Map(), activation: null }
 
       const now = new Date().toISOString()
       const row = {
@@ -2834,7 +2853,7 @@ async function handleAdminApi(req, res, path, deps = {}) {
         }
       }
 
-      let insert = await supabase.from('gpu_listings').insert(row).select(WORKSPACE_SELECTS.gpu_listings).single()
+      let insert = await supabase.from('gpu_listings').insert(row).select(`${WORKSPACE_SELECTS.gpu_listings}, catalogue_activated_at`).single()
       // shortcut: pre-043 fallback (PostgREST names one missing column; both are 043's); delete once 043 is applied everywhere.
       if (isMissingColumnError(insert.error, 'catalogue_activated_at') || isMissingColumnError(insert.error, 'listing_source')) {
         const { catalogue_activated_at: _activated, listing_source: _source, ...legacyRow } = row

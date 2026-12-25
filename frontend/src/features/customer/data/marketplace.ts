@@ -479,6 +479,10 @@ export function explainUnavailableOffer(
 ): string {
   const gpuLabel = (criteria.gpu || criteria.gpuId || 'Selected GPU').trim()
   const unavailableMatch = matchGpuOffering(allOfferings, criteria)
+  const adminReason = unavailableMatch ? adminCapacityReason(unavailableMatch) : null
+  if (unavailableMatch && adminReason) {
+    return `${unavailableMatch.name} on ${unavailableMatch.provider_name || unavailableMatch.provider_id} (${unavailableMatch.region}): ${adminReason}. It cannot be deployed right now.`
+  }
   if (unavailableMatch && (!unavailableMatch.is_available || unavailableMatch.available_quantity <= 0)) {
     return `Provider ${unavailableMatch.provider_name || unavailableMatch.provider_id} (${unavailableMatch.region}) currently has 0 available units for ${unavailableMatch.name}.`
   }
@@ -503,6 +507,13 @@ export function explainUnavailableOffer(
   return `${gpuLabel} is not available right now.`
 }
 
+/** Customer-facing reason for an administrator's capacity block, or null when the offer is not blocked. */
+export function adminCapacityReason(o: Pick<GpuOffering, 'admin_capacity_status'>): string | null {
+  if (o.admin_capacity_status === 'maintenance') return 'Under maintenance'
+  if (o.admin_capacity_status === 'paused') return 'Paused by admin'
+  return null
+}
+
 export function canonicalOfferId(o: GpuOffering): string {
   return o.offer_id || `${o.provider_id}:${o.gpu_id}:${o.region}:${o.pricing_type}`
 }
@@ -512,7 +523,8 @@ export function offeringToListingView(
   opts?: { dbListingId?: string; saved?: boolean; savedAt?: string | null },
 ): ListingView {
   const offerId = canonicalOfferId(o)
-  const inStock = Boolean(o.is_available && o.available_quantity > 0)
+  const adminReason = adminCapacityReason(o)
+  const inStock = Boolean(o.is_available && o.available_quantity > 0) && !adminReason
   const useInr = typeof o.hourly_price_inr === 'number' && Number.isFinite(o.hourly_price_inr)
   const hourlyPrice = useInr
     ? o.hourly_price_inr
@@ -545,12 +557,12 @@ export function offeringToListingView(
     quantity: Math.max(0, Math.trunc(o.available_quantity ?? 0)),
     hourlyPrice,
     currency,
-    status: inStock ? 'Available' : 'Paused',
+    status: inStock ? 'Available' : o.admin_capacity_status === 'maintenance' ? 'Maintenance' : 'Paused',
     dataSource: o.data_source ?? 'provider',
     isLiveOffering: true,
     hasDbListing: Boolean(opts?.dbListingId),
     deployDisabled: !inStock,
-    unavailableReason: inStock ? null : `0 units currently available on ${o.provider_name ?? o.provider_id} (${o.region}).`,
+    unavailableReason: inStock ? null : adminReason ? `${adminReason}.` : `0 units currently available on ${o.provider_name ?? o.provider_id} (${o.region}).`,
     isSample: false,
     saved: Boolean(opts?.saved),
     savedAt: opts?.savedAt ?? null,

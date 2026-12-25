@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class LlmHealthCheckRequest(BaseModel):
@@ -54,3 +54,27 @@ class LlmHealthHistoryResponse(BaseModel):
     limit: int
     offset: int
     items: List[LlmProviderHealthSummary] = Field(default_factory=list)
+
+
+class LlmModelHealthSummary(LlmProviderHealthSummary):
+    """Persisted health record for one model (llm_model_health_check_history, migration 049)."""
+
+    model_config = ConfigDict(protected_namespaces=())
+
+    model_id: str
+
+
+class LlmModelHealthLatestResponse(BaseModel):
+    """Latest persisted health record per model."""
+
+    total_models: int
+    items: List[LlmModelHealthSummary] = Field(default_factory=list)
+
+
+class LlmModelHealthHistoryResponse(BaseModel):
+    """Paginated historical model-level health records."""
+
+    total_returned: int
+    limit: int
+    offset: int
+    items: List[LlmModelHealthSummary] = Field(default_factory=list)

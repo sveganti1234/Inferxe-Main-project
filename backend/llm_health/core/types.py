@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class LlmHealthStatus(str, Enum):
@@ -61,6 +61,27 @@ class LlmProviderHealthReport(BaseModel):
     checked_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class LlmModelHealthReport(BaseModel):
+    """Health report for one model of an LLM provider (persisted to llm_model_health_check_history, 049).
+
+    provider_id is the LLM adapter registry id (e.g. 'nvidia', 'openai_compatible', 'mock').
+    """
+
+    model_config = ConfigDict(protected_namespaces=())
+
+    provider_id: str
+    model_id: str
+    display_name: str
+    status: LlmHealthStatus
+    score: Optional[float] = None
+    configured: bool = False
+    enabled: bool = True
+    latency_ms: Optional[float] = None
+    check_results: List[LlmCheckResult] = Field(default_factory=list)
+    errors: List[str] = Field(default_factory=list)
+    checked_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
 class LlmSystemHealthReport(BaseModel):
     """Aggregated health report across all evaluated LLM providers."""
 
@@ -71,6 +92,8 @@ class LlmSystemHealthReport(BaseModel):
     unhealthy_count: int = 0
     unknown_count: int = 0
     providers: List[LlmProviderHealthReport] = Field(default_factory=list)
+    # Filled only when model checks were requested (include_models); provider counts above are unchanged by them.
+    models: List[LlmModelHealthReport] = Field(default_factory=list)
     checked_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     persisted: Optional[bool] = None
     persistence_warning: Optional[str] = None

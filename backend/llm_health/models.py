@@ -80,3 +80,38 @@ else:
             default=lambda: datetime.now(timezone.utc),
             index=True,
         )
+
+
+_existing_model_table = Base.metadata.tables.get("llm_model_health_check_history")
+
+if _existing_model_table is not None:
+    class LlmModelHealthCheckRecord(Base):  # type: ignore[no-redef]
+        """Model-level health record (reuses the registered table)."""
+
+        __table__ = _existing_model_table
+else:
+    class LlmModelHealthCheckRecord(Base):
+        """Model-level LLM health record: database/migrations/049_llm_model_health_check_history.sql.
+
+        The table, its indexes, RLS and grants (service_role SELECT, INSERT) come from migration 049; this mapping
+        only reads and inserts. Indexes are declared for local test databases and match 049's names.
+        """
+
+        __tablename__ = "llm_model_health_check_history"
+        __table_args__ = (
+            Index("idx_llm_model_health_provider_model_time", "provider_id", "model_id", "checked_at"),
+            Index("idx_llm_model_health_status", "status"),
+        )
+
+        id = Column(GUID(), primary_key=True, default=uuid.uuid4)
+        provider_id = Column(String(64), nullable=False)
+        model_id = Column(String(160), nullable=False)
+        display_name = Column(String(160), nullable=False)
+        status = Column(String(32), nullable=False)
+        score = Column(Float, nullable=True)
+        latency_ms = Column(Float, nullable=True)
+        configured = Column(Boolean, nullable=False)
+        enabled = Column(Boolean, nullable=False)
+        check_results = Column(JSON, nullable=False, default=list)
+        errors = Column(JSON, nullable=False, default=list)
+        checked_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
