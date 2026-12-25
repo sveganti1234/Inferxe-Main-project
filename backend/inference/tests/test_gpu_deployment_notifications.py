@@ -142,17 +142,17 @@ class TestGpuDeploymentLifecycleNotifications(unittest.TestCase):
             self.assertEqual(dep["status"], "provisioning")
             self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated"])
 
-            # 2. Running (status poll transitions provisioning -> running). No notification of its own: the
-            #    "initiated" one covers it, so the customer gets one toast per launch.
+            # 2. Running (status poll transitions provisioning -> running): the customer is told the GPU is ready.
             prov.instance_statuses[dep["provider_instance_id"]] = InstanceStatusEnum.RUNNING
             dep = svc.get("cust-alpha", dep_id)
             self.assertEqual(dep["status"], "running")
-            self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated"])
+            self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated", "running"])
+            self.assertEqual(events[-1]["idempotency_key"], f"gpu_dep:{dep_id}:0:running")
 
-            # Repeated status poll while running must NOT emit duplicate notification
+            # Repeated status poll while running must NOT emit a duplicate notification
             dep_again = svc.get("cust-alpha", dep_id)
             self.assertEqual(dep_again["status"], "running")
-            self.assertEqual(len(events), 1)
+            self.assertEqual(len(events), 2)
 
             # 3. Stopped (running -> stopped)
             dep = svc.stop("cust-alpha", dep_id)
@@ -165,12 +165,16 @@ class TestGpuDeploymentLifecycleNotifications(unittest.TestCase):
             self.assertEqual(events[-1]["metadata"]["lifecycle_event"], "resumed")
             self.assertEqual(events[-1]["metadata"]["lifecycle_seq"], 1)
 
-            # 5. Running again after resume: the "resumed" notification covers it, nothing new is sent
+            # 5. Running again after resume: one new "ready" notification for the new cycle (cycle 1 idempotency key),
+            #    and a repeated poll does not send it again
             prov.instance_statuses[dep["provider_instance_id"]] = InstanceStatusEnum.RUNNING
-            count_resumed = len(events)
             dep = svc.get("cust-alpha", dep_id)
             self.assertEqual(dep["status"], "running")
-            self.assertEqual(len(events), count_resumed)
+            self.assertEqual(events[-1]["metadata"]["lifecycle_event"], "running")
+            self.assertEqual(events[-1]["idempotency_key"], f"gpu_dep:{dep_id}:1:running")
+            count_running = len(events)
+            svc.get("cust-alpha", dep_id)
+            self.assertEqual(len(events), count_running)
 
             # 6. Terminated + duplicate terminate produces NO duplicate notification
             dep = svc.terminate("cust-alpha", dep_id)
@@ -282,7 +286,8 @@ class TestGpuDeploymentLifecycleNotifications(unittest.TestCase):
             )
 
         self.assertEqual(first["id"], second["id"])
-        self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated"])
+        # The replayed create sends nothing new: one "initiated" and one "running" (the instance starts at once)
+        self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated", "running"])
 
     def test_notification_service_failure_never_breaks_deployment_operations(self):
         prov = _MutableStatusProvider()
