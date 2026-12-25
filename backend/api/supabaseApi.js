@@ -16,6 +16,7 @@ import { toAccountStatus } from '../lib/accountStatus.js'
 import { handleAdminLlmListingsApi } from './adminLlmListingsApi.js'
 import { handleAdminProvidersApi } from './adminProvidersApi.js'
 import { handleAdminCapacityOverridesApi } from './adminCapacityOverridesApi.js'
+import { handleAdminSupportApi } from './adminSupportApi.js'
 import { handleAdminStorageApi } from './adminStorageApi.js'
 
 const WORKSPACE_SELECTS = {
@@ -1069,6 +1070,61 @@ function calculateSshFingerprint(publicKey) {
   }
 }
 
+// ── Customer support tickets (migration 050) ──
+// Customers see only these columns: never user_id (the owner is always claims.sub) or a message's author_id.
+const SUPPORT_TICKETS_PATH = '/api/customer/support-tickets'
+const SUPPORT_TICKET_ROUTE_RE = /^\/api\/customer\/support-tickets\/([^/]+)(\/messages)?$/
+const SUPPORT_TICKET_SELECT = 'id, subject, category, status, created_at, updated_at'
+const SUPPORT_MESSAGE_SELECT = 'id, author_type, body, created_at'
+const SUPPORT_CATEGORIES = new Set(['billing', 'api_keys', 'models', 'playground', 'account', 'other'])
+const SUPPORT_ACTIVE_STATUSES = new Set(['open', 'in_progress'])
+const MAX_ACTIVE_SUPPORT_TICKETS = 10
+const SUPPORT_DUPLICATE_WINDOW_MS = 60_000
+// Same-customer creates in flight on this instance: a double-click's second request is refused, not duplicated.
+// shortcut: per process; several API instances would need a database-side idempotency key instead.
+const supportTicketCreatesInFlight = new Set()
+const charCount = (value) => [...value].length // as PostgreSQL length(): characters, not UTF-16 units
+
+const toSupportTicket = (row) => ({
+  id: row.id,
+  subject: row.subject,
+  category: row.category,
+  status: row.status,
+  created_at: row.created_at,
+  updated_at: row.updated_at,
+})
+const toSupportMessage = (row) => ({ id: row.id, author_type: row.author_type, body: row.body, created_at: row.created_at })
+
+function readSupportText(value, min, max) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  const length = charCount(text)
+  return length >= min && length <= max ? text : null
+}
+
+function throwIfSupportTableMissing(error) {
+  if (error && (error.code === 'PGRST205' || error.code === '42P01')) {
+    const err = new Error('Support tickets are not yet available. Please try again later.')
+    err.statusCode = 503
+    err.code = 'SUPPORT_NOT_READY'
+    throw err
+  }
+  if (error) throw error
+}
+
+async function findOwnSupportTicket(supabase, ticketId, userId) {
+  const result = await supabase.from('support_tickets').select(SUPPORT_TICKET_SELECT)
+    .eq('id', ticketId).eq('user_id', userId).maybeSingle()
+  throwIfSupportTableMissing(result.error)
+  return result.data || null
+}
+
+async function listSupportMessages(supabase, ticketId) {
+  const result = await supabase.from('support_ticket_messages').select(SUPPORT_MESSAGE_SELECT)
+    .eq('ticket_id', ticketId).order('created_at', { ascending: true })
+  throwIfSupportTableMissing(result.error)
+  return (result.data || []).map(toSupportMessage)
+}
+
 export async function handleCustomerApi(req, res, path, deps = {}) {
   let context
   try {
@@ -1197,6 +1253,123 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         .eq('model_id', modelId)
       if (result.error) throw result.error
       return sendJson(res, 200, { ok: true })
+    }
+
+    if (path === SUPPORT_TICKETS_PATH && req.method === 'GET') {
+      const result = await supabase.from('support_tickets').select(SUPPORT_TICKET_SELECT)
+        .eq('user_id', claims.sub).order('created_at', { ascending: false })
+      throwIfSupportTableMissing(result.error)
+      return sendJson(res, 200, { ok: true, tickets: (result.data || []).map(toSupportTicket) })
+    }
+
+    if (path === SUPPORT_TICKETS_PATH && req.method === 'POST') {
+      const body = await readCustomerJsonBody(req)
+      const subject = readSupportText(body.subject, 3, 200)
+      const category = typeof body.category === 'string' ? body.category.trim() : ''
+      const message = readSupportText(body.message, 1, 5000)
+      if (!subject) return sendJson(res, 400, { ok: false, error: 'The subject must be 3 to 200 characters.' })
+      if (!SUPPORT_CATEGORIES.has(category)) return sendJson(res, 400, { ok: false, error: 'Choose a valid category.' })
+      if (!message) return sendJson(res, 400, { ok: false, error: 'The message must be 1 to 5000 characters.' })
+
+      if (supportTicketCreatesInFlight.has(claims.sub)) {
+        return sendJson(res, 409, { ok: false, code: 'SUPPORT_TICKET_IN_PROGRESS', error: 'Your ticket is already being submitted.' })
+      }
+      supportTicketCreatesInFlight.add(claims.sub)
+      try {
+        // shortcut: reads the customer's tickets to count active ones (the local mock has no IN filter); fine while a
+        // customer has tens of tickets, use a count query on (user_id, status) if that grows.
+        const own = await supabase.from('support_tickets').select(SUPPORT_TICKET_SELECT).eq('user_id', claims.sub)
+        throwIfSupportTableMissing(own.error)
+        const active = (own.data || []).filter((t) => SUPPORT_ACTIVE_STATUSES.has(t.status))
+
+        // A retry of the same ticket (lost response, resubmitted form) returns the ticket already created.
+        const since = Date.now() - SUPPORT_DUPLICATE_WINDOW_MS
+        for (const candidate of active) {
+          if (candidate.subject !== subject || candidate.category !== category || Date.parse(candidate.created_at) < since) continue
+          const messages = await listSupportMessages(supabase, candidate.id)
+          if (messages[0]?.author_type === 'customer' && messages[0].body === message) {
+            return sendJson(res, 200, { ok: true, duplicate: true, ticket: toSupportTicket(candidate), messages })
+          }
+        }
+        if (active.length >= MAX_ACTIVE_SUPPORT_TICKETS) {
+          return sendJson(res, 429, {
+            ok: false,
+            code: 'SUPPORT_TICKET_LIMIT',
+            error: `You can have at most ${MAX_ACTIVE_SUPPORT_TICKETS} open tickets. Wait for a reply or close one first.`,
+          })
+        }
+
+        const ticket = await supabase.from('support_tickets')
+          .insert({ user_id: claims.sub, subject, category }).select(SUPPORT_TICKET_SELECT).single()
+        throwIfSupportTableMissing(ticket.error)
+        const first = await supabase.from('support_ticket_messages')
+          .insert({ ticket_id: ticket.data.id, author_type: 'customer', author_id: claims.sub, body: message })
+          .select(SUPPORT_MESSAGE_SELECT).single()
+        if (first.error || !first.data) {
+          // No transaction across the two inserts: remove the ticket so no ticket is left without its message.
+          const cleanup = await supabase.from('support_tickets').delete().eq('id', ticket.data.id).eq('user_id', claims.sub)
+          if (cleanup.error) {
+            console.error(`[customer-api] Support ticket ${ticket.data.id} has no first message and could not be removed:`,
+              cleanup.error.message || cleanup.error)
+          }
+          throwIfSupportTableMissing(first.error)
+          throw first.error || new Error('The first support message was not saved.')
+        }
+        await insertCustomerNotificationSafe(supabase, {
+          userId: claims.sub,
+          title: 'Support ticket received',
+          message: `We received your ticket "${subject}". Our team will reply here.`,
+          notificationType: 'SUPPORT_TICKET',
+          relatedEntityId: ticket.data.id,
+          metadata: { ticket_id: ticket.data.id, category, portal: 'llm' },
+        })
+        return sendJson(res, 201, { ok: true, ticket: toSupportTicket(ticket.data), messages: [toSupportMessage(first.data)] })
+      } finally {
+        supportTicketCreatesInFlight.delete(claims.sub)
+      }
+    }
+
+    const supportTicketRoute = path.match(SUPPORT_TICKET_ROUTE_RE)
+    if (supportTicketRoute && ((req.method === 'GET' && !supportTicketRoute[2]) || (req.method === 'POST' && supportTicketRoute[2]))) {
+      const ticketId = supportTicketRoute[1]
+      if (!UUID_RE.test(ticketId)) return sendJson(res, 400, { ok: false, error: 'Invalid ticket id.' })
+
+      if (req.method === 'GET') {
+        // Another customer's ticket answers exactly like a missing one.
+        const ticket = await findOwnSupportTicket(supabase, ticketId, claims.sub)
+        if (!ticket) return sendJson(res, 404, { ok: false, error: 'Support ticket not found.' })
+        return sendJson(res, 200, { ok: true, ticket: toSupportTicket(ticket), messages: await listSupportMessages(supabase, ticketId) })
+      }
+
+      const body = await readCustomerJsonBody(req)
+      const reply = readSupportText(body.message, 1, 5000)
+      if (!reply) return sendJson(res, 400, { ok: false, error: 'The message must be 1 to 5000 characters.' })
+      const ticket = await findOwnSupportTicket(supabase, ticketId, claims.sub)
+      if (!ticket) return sendJson(res, 404, { ok: false, error: 'Support ticket not found.' })
+      if (ticket.status === 'closed') {
+        return sendJson(res, 409, { ok: false, code: 'SUPPORT_TICKET_CLOSED', error: 'This ticket is closed. Open a new ticket if you still need help.' })
+      }
+      // Ticket first (reopen a resolved ticket, stamp updated_at), then the message: messages cannot be deleted, so a
+      // failure here leaves no stray reply and a retry does not post it twice.
+      const updated = await supabase.from('support_tickets')
+        .update({ status: ticket.status === 'resolved' ? 'open' : ticket.status, updated_at: new Date().toISOString() })
+        .eq('id', ticketId).eq('user_id', claims.sub).select(SUPPORT_TICKET_SELECT).single()
+      throwIfSupportTableMissing(updated.error)
+      if (!updated.data) throw new Error('The support ticket was not updated.')
+      const saved = await supabase.from('support_ticket_messages')
+        .insert({ ticket_id: ticketId, author_type: 'customer', author_id: claims.sub, body: reply })
+        .select(SUPPORT_MESSAGE_SELECT).single()
+      throwIfSupportTableMissing(saved.error)
+      if (!saved.data) throw new Error('The reply was not saved.')
+      await insertCustomerNotificationSafe(supabase, {
+        userId: claims.sub,
+        title: 'Reply added to your support ticket',
+        message: `Your reply on "${ticket.subject}" was sent to our support team.`,
+        notificationType: 'SUPPORT_TICKET',
+        relatedEntityId: ticketId,
+        metadata: { ticket_id: ticketId, reopened: ticket.status === 'resolved', portal: 'llm' },
+      })
+      return sendJson(res, 201, { ok: true, ticket: toSupportTicket(updated.data), message: toSupportMessage(saved.data) })
     }
 
     // GPU deployments are launched and managed by the inference service (/api/v1/gpu/deployments), which
@@ -2272,6 +2445,7 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
     console.error('[supabase-api] Customer operation failed:', error.message)
     return sendJson(res, error.statusCode || 503, {
       ok: false,
+      ...(error.statusCode && error.code ? { code: error.code } : {}),
       error: error.statusCode ? error.message : 'The requested customer data is currently unavailable.',
     })
   }
@@ -2328,6 +2502,10 @@ async function handleAdminApi(req, res, path, deps = {}) {
     if (isEarningsRoute) return await handleAdminEarningsApi(req, res, path, { supabase, admin })
     if (isCapacityRoute) {
       return await handleAdminCapacityOverridesApi(req, res, path, { supabase, admin })
+    }
+    // Support tickets (050) use the default permissions above: reads users:view, POST/PATCH users:manage.
+    if (path === '/api/admin/support-tickets' || path.startsWith('/api/admin/support-tickets/')) {
+      return await handleAdminSupportApi(req, res, path, { supabase, admin })
     }
     if (isConsoleRoute) {
       const queryString = (req.url || '').includes('?') ? (req.url || '').split('?')[1] : ''
@@ -3096,7 +3274,9 @@ export function createSupabaseApiMiddleware(deps = {}) {
       path === '/api/admin/providers' ||
       path.startsWith('/api/admin/providers/') ||
       path === '/api/admin/capacity-overrides' ||
-      path.startsWith('/api/admin/capacity-overrides/')
+      path.startsWith('/api/admin/capacity-overrides/') ||
+      path === '/api/admin/support-tickets' ||
+      path.startsWith('/api/admin/support-tickets/')
     ) {
       return handleAdminApi(req, res, path, deps)
     }
