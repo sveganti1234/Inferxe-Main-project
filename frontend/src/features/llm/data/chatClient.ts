@@ -132,6 +132,8 @@ export interface DetailedUsageSummary {
   avgLatencyMs: number | null
   currency: string
   byModel: ModelUsageEntry[]
+  /** Per-request rows, newest first; empty unless fetched with includeRecords. */
+  records: InferenceUsageRecord[]
 }
 
 export const CHAT_MAX_MESSAGE_CHARS = 4000
@@ -354,40 +356,43 @@ export async function sendChat(
   }
 }
 
+/** One sanitized /usage record; throws on a malformed row rather than showing wrong numbers. */
+function parseUsageRecord(value: unknown): InferenceUsageRecord {
+  if (!value || typeof value !== 'object') throw new ChatError('Usage history returned an invalid record.')
+  const row = value as Record<string, unknown>
+  if (
+    typeof row.id !== 'string' ||
+    typeof row.status !== 'string' ||
+    (row.created_at !== null && typeof row.created_at !== 'string') ||
+    (row.model !== null && typeof row.model !== 'string') ||
+    (row.provider !== null && typeof row.provider !== 'string') ||
+    (row.latency_ms !== null && (typeof row.latency_ms !== 'number' || !Number.isFinite(row.latency_ms))) ||
+    (row.error_message !== null && typeof row.error_message !== 'string')
+  ) {
+    throw new ChatError('Usage history returned an invalid record.')
+  }
+  const inputTokens = nonNegativeNumber(row.input_tokens, 'input token count', true)
+  const outputTokens = nonNegativeNumber(row.output_tokens, 'output token count', true)
+  return {
+    id: row.id,
+    createdAt: typeof row.created_at === 'string' ? row.created_at : null,
+    model: typeof row.model === 'string' && row.model ? row.model : 'Unknown model',
+    provider: typeof row.provider === 'string' && row.provider ? row.provider : 'Unknown provider',
+    inputTokens,
+    outputTokens,
+    totalTokens: nonNegativeNumber(row.total_tokens, 'total token count', true),
+    latencyMs: typeof row.latency_ms === 'number' ? row.latency_ms : null,
+    status: row.status,
+    cost: nonNegativeNumber(row.cost, 'recorded cost'),
+    errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
+  }
+}
+
 /** Summary and sanitized details over the customer's most recent recorded requests. */
 export async function fetchUsage(signal?: AbortSignal): Promise<UsageSummary> {
   const data = await call('/usage?limit=1000&include_records=true', { signal }, 'Usage is unavailable.')
   if (!Array.isArray(data.records)) throw new ChatError('Usage history is unavailable.')
-  const records = data.records.map((value): InferenceUsageRecord => {
-    if (!value || typeof value !== 'object') throw new ChatError('Usage history returned an invalid record.')
-    const row = value as Record<string, unknown>
-    if (
-      typeof row.id !== 'string' ||
-      typeof row.status !== 'string' ||
-      (row.created_at !== null && typeof row.created_at !== 'string') ||
-      (row.model !== null && typeof row.model !== 'string') ||
-      (row.provider !== null && typeof row.provider !== 'string') ||
-      (row.latency_ms !== null && (typeof row.latency_ms !== 'number' || !Number.isFinite(row.latency_ms))) ||
-      (row.error_message !== null && typeof row.error_message !== 'string')
-    ) {
-      throw new ChatError('Usage history returned an invalid record.')
-    }
-    const inputTokens = nonNegativeNumber(row.input_tokens, 'input token count', true)
-    const outputTokens = nonNegativeNumber(row.output_tokens, 'output token count', true)
-    return {
-      id: row.id,
-      createdAt: typeof row.created_at === 'string' ? row.created_at : null,
-      model: typeof row.model === 'string' && row.model ? row.model : 'Unknown model',
-      provider: typeof row.provider === 'string' && row.provider ? row.provider : 'Unknown provider',
-      inputTokens,
-      outputTokens,
-      totalTokens: nonNegativeNumber(row.total_tokens, 'total token count', true),
-      latencyMs: typeof row.latency_ms === 'number' ? row.latency_ms : null,
-      status: row.status,
-      cost: nonNegativeNumber(row.cost, 'recorded cost'),
-      errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
-    }
-  })
+  const records = data.records.map(parseUsageRecord)
   const inputTokens = nonNegativeNumber(data.input_tokens, 'input token summary', true)
   const outputTokens = nonNegativeNumber(data.output_tokens, 'output token summary', true)
   const requests = nonNegativeNumber(data.requests, 'request count', true)
@@ -411,8 +416,9 @@ export async function fetchUsage(signal?: AbortSignal): Promise<UsageSummary> {
 }
 
 /** Full usage and per-model cost breakdown from GET /api/v1/usage. */
-export async function fetchDetailedUsage(signal?: AbortSignal, limit = 1000): Promise<DetailedUsageSummary> {
-  const data = await call(`/usage?limit=${Math.min(Math.max(limit, 1), 1000)}`, { signal }, 'Usage is unavailable.')
+export async function fetchDetailedUsage(signal?: AbortSignal, limit = 1000, includeRecords = false): Promise<DetailedUsageSummary> {
+  const query = `limit=${Math.min(Math.max(limit, 1), 1000)}${includeRecords ? '&include_records=true' : ''}`
+  const data = await call(`/usage?${query}`, { signal }, 'Usage is unavailable.')
   const inputTokens = num(data.input_tokens)
   const outputTokens = num(data.output_tokens)
   const rawByModel = (data.by_model && typeof data.by_model === 'object' ? data.by_model : {}) as Record<string, unknown>
@@ -440,6 +446,7 @@ export async function fetchDetailedUsage(signal?: AbortSignal, limit = 1000): Pr
     avgLatencyMs: typeof data.avg_latency_ms === 'number' && Number.isFinite(data.avg_latency_ms) ? data.avg_latency_ms : null,
     currency: typeof data.currency === 'string' && data.currency ? data.currency : 'INR',
     byModel,
+    records: includeRecords && Array.isArray(data.records) ? data.records.map(parseUsageRecord) : [],
   }
 }
 
