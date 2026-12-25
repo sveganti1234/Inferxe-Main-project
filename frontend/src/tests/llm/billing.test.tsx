@@ -77,6 +77,11 @@ async function setValue(el: HTMLInputElement, value: string) {
 beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
+  // LlmShell uses useMediaQuery (window.matchMedia), which jsdom lacks; same stub as llmPortalPage.test.tsx.
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false, media: query, onchange: null, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(),
+  }))
   vi.mocked(ensureFreshSession).mockResolvedValue(SESSION)
   vi.mocked(getSession).mockReturnValue(SESSION)
   mockFetch.mockReset()

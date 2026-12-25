@@ -259,7 +259,14 @@ PENDING = {
         "and has_table_privilege('service_role', c.oid, 'INSERT') "
         "and not has_table_privilege('service_role', c.oid, 'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') "
         "from pg_class c where c.oid = to_regclass('public.llm_health_check_history')), false)",
-        ["021_llm_health_check_history.sql"], "Anjana (proposed 2026-12-25)"),
+        ["021_llm_health_check_history.sql"], "Anjana (applied to inferxe_Development 2026-12-25)"),
+    "050_support_tickets.sql": (
+        # One transaction: the last index and the trigger exist only if the whole file committed.
+        "select to_regclass('public.support_tickets') is not null "
+        "and to_regclass('public.support_ticket_messages') is not null "
+        "and to_regclass('public.idx_support_ticket_messages_ticket_created') is not null "
+        "and exists (select 1 from pg_trigger where tgname = 'trg_support_tickets_updated_at' and not tgisinternal)",
+        [], "NOT yet approved (LLM portal support tickets)"),
 }
 # Every dependency must itself be registered, or `apply` could never see it applied.
 _UNREGISTERED = sorted({d for _m, deps, _w in PENDING.values() for d in deps} - set(PENDING))
@@ -334,6 +341,8 @@ NEEDED_BY = {
     "050_llm_health_check_history_service_role_grants.sql": "nothing in the code (least privilege): service_role keeps "
                                                             "SELECT and INSERT on llm_health_check_history; its default "
                                                             "UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER are revoked",
+    "050_support_tickets.sql": "LLM portal Support page: customer support tickets and replies (nothing writes them "
+                               "until the support API ships)",
 }
 
 

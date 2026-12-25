@@ -33,7 +33,8 @@ const mockFetch = vi.mocked(globalThis.fetch)
 type Handler = (url: URL, init: RequestInit) => Response | Promise<Response>
 let handlers: Record<string, Handler>
 const calls = () => mockFetch.mock.calls.map(([u, i]) => `${((i as RequestInit | undefined)?.method ?? 'GET').toUpperCase()} ${new URL(String(u), 'http://localhost').pathname}`)
-const llmPageCalls = () => calls().filter((c) => !c.startsWith('GET /api/notifications') && c !== 'GET /api/v1/health')
+// Shell chrome (notifications, health, the sidebar wallet card) loads on every page; these lists are the page's own calls.
+const llmPageCalls = () => calls().filter((c) => !c.startsWith('GET /api/notifications') && c !== 'GET /api/v1/health' && c !== 'GET /api/wallet/balance')
 const inferenceCalls = () => calls().filter((c) => c === 'POST /api/v1/inference')
 
 function setMobile(mobile = false) {

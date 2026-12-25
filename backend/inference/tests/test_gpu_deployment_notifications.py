@@ -142,16 +142,17 @@ class TestGpuDeploymentLifecycleNotifications(unittest.TestCase):
             self.assertEqual(dep["status"], "provisioning")
             self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated"])
 
-            # 2. Running (status poll transitions provisioning -> running)
+            # 2. Running (status poll transitions provisioning -> running). No notification of its own: the
+            #    "initiated" one covers it, so the customer gets one toast per launch.
             prov.instance_statuses[dep["provider_instance_id"]] = InstanceStatusEnum.RUNNING
             dep = svc.get("cust-alpha", dep_id)
             self.assertEqual(dep["status"], "running")
-            self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated", "running"])
+            self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated"])
 
             # Repeated status poll while running must NOT emit duplicate notification
             dep_again = svc.get("cust-alpha", dep_id)
             self.assertEqual(dep_again["status"], "running")
-            self.assertEqual(len(events), 2)
+            self.assertEqual(len(events), 1)
 
             # 3. Stopped (running -> stopped)
             dep = svc.stop("cust-alpha", dep_id)
@@ -164,12 +165,12 @@ class TestGpuDeploymentLifecycleNotifications(unittest.TestCase):
             self.assertEqual(events[-1]["metadata"]["lifecycle_event"], "resumed")
             self.assertEqual(events[-1]["metadata"]["lifecycle_seq"], 1)
 
-            # 5. Running again after resume (distinct cycle 1 idempotency key)
+            # 5. Running again after resume: the "resumed" notification covers it, nothing new is sent
             prov.instance_statuses[dep["provider_instance_id"]] = InstanceStatusEnum.RUNNING
+            count_resumed = len(events)
             dep = svc.get("cust-alpha", dep_id)
             self.assertEqual(dep["status"], "running")
-            self.assertEqual(events[-1]["metadata"]["lifecycle_event"], "running")
-            self.assertEqual(events[-1]["idempotency_key"], f"gpu_dep:{dep_id}:1:running")
+            self.assertEqual(len(events), count_resumed)
 
             # 6. Terminated + duplicate terminate produces NO duplicate notification
             dep = svc.terminate("cust-alpha", dep_id)
@@ -281,7 +282,7 @@ class TestGpuDeploymentLifecycleNotifications(unittest.TestCase):
             )
 
         self.assertEqual(first["id"], second["id"])
-        self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated", "running"])
+        self.assertEqual([e["metadata"]["lifecycle_event"] for e in events], ["initiated"])
 
     def test_notification_service_failure_never_breaks_deployment_operations(self):
         prov = _MutableStatusProvider()
@@ -388,16 +389,16 @@ class TestGpuDeploymentLifecycleNotifications(unittest.TestCase):
                     "gpu_model": "NVIDIA H100",
                     "region": "Mumbai, IN",
                     "provider_id": "mock",
-                    "status": "running",
+                    "status": "stopped",
                     "metadata": {"lifecycle_seq": 0},
                 }
 
-                # 1. Deliver event from 8001 -> 8002 via HMAC
+                # 1. Deliver event from 8001 -> 8002 via HMAC ("stopped": "running" sends no notification of its own)
                 r1 = emit_deployment_lifecycle_notification(
-                    "running",
+                    "stopped",
                     user_id="cust-alice",
                     deployment=dep,
-                    previous_status="provisioning",
+                    previous_status="running",
                 )
                 self.assertIsNotNone(r1)
                 self.assertEqual(r1["user_id"], "cust-alice")
@@ -405,12 +406,12 @@ class TestGpuDeploymentLifecycleNotifications(unittest.TestCase):
 
                 # 2. Same idempotency key sent again -> deduplicated (200 duplicate=True), still 1 row
                 r2 = emit_deployment_lifecycle_notification(
-                    "running",
+                    "stopped",
                     user_id="cust-alice",
                     deployment=dep,
-                    previous_status="provisioning",
+                    previous_status="running",
                 )
-                self.assertEqual(r2, {"duplicate": True, "idempotency_key": "gpu_dep:dep-alice-001:0:running"})
+                self.assertEqual(r2, {"duplicate": True, "idempotency_key": "gpu_dep:dep-alice-001:0:stopped"})
                 self.assertEqual(len(store.notifications), 1)
 
                 # 3. Missing profile -> 404 rejected cleanly with error logged, deployment not broken

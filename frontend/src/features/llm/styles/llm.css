@@ -3725,3 +3725,215 @@
   font-size: 0.84rem;
   color: var(--ink);
 }
+
+/* ── Support (tickets list beside the form or the open ticket; stacked below 900px) ── */
+.llm-support {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(0, 1.6fr);
+  gap: 20px;
+  align-items: start;
+}
+.llm-support__main,
+.llm-support__list {
+  min-width: 0;
+}
+.llm-support__tickets {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.llm-support__ticket {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--cx-border-2);
+  border-radius: 12px;
+  background: var(--cx-surface, rgba(255, 255, 255, 0.03));
+  color: var(--cx-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.llm-support__ticket:hover,
+.llm-support__ticket.is-selected {
+  border-color: var(--cx-accent);
+}
+.llm-support__ticket:focus-visible {
+  outline: 2px solid var(--cx-accent);
+  outline-offset: 2px;
+}
+.llm-support__ticket-subject {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.llm-support__ticket-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0;
+  color: var(--cx-text-3);
+  font-size: 0.8rem;
+}
+.llm-support__form {
+  display: grid;
+  gap: 14px;
+}
+.llm-support__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.llm-support__detail {
+  display: grid;
+  gap: 18px;
+}
+.llm-support__detail-head {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.llm-support__detail-title {
+  overflow-wrap: anywhere;
+}
+.llm-support__detail-title:focus {
+  outline: none;
+}
+.llm-support__conversation {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.llm-support__message {
+  display: grid;
+  gap: 6px;
+  max-width: 88%;
+  padding: 12px 14px;
+  border: 1px solid var(--cx-border-2);
+  border-radius: 12px;
+  background: var(--cx-surface, rgba(255, 255, 255, 0.03));
+}
+.llm-support__message--customer {
+  justify-self: end;
+  border-color: color-mix(in srgb, var(--cx-accent) 45%, transparent);
+}
+.llm-support__message--support {
+  justify-self: start;
+}
+.llm-support__message-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--cx-text-3);
+}
+.llm-support__message-head strong {
+  color: var(--cx-text);
+}
+.llm-support__message-body {
+  margin: 0;
+  color: var(--cx-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.llm-support__closed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px dashed var(--cx-border-2);
+  border-radius: 12px;
+  color: var(--cx-text-3);
+}
+@media (max-width: 900px) {
+  .llm-support {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .llm-support__message {
+    max-width: 100%;
+  }
+  .llm-support__actions .cx-btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* ── Support: contact options (compact, under the tickets; 3 columns → 1 below 760px) ── */
+.llm-support-contact {
+  margin-top: 20px;
+}
+.llm-support-contact__list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.llm-support-contact__item {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--cx-border-2);
+  border-radius: 12px;
+  background: var(--cx-surface, rgba(255, 255, 255, 0.03));
+}
+.llm-support-contact__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--cx-accent);
+  background: color-mix(in srgb, var(--cx-accent) 14%, transparent);
+}
+.llm-support-contact__text {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.llm-support-contact__text h3 {
+  margin: 0;
+  color: var(--cx-text);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.llm-support-contact__value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0;
+  color: var(--cx-text);
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+.llm-support-contact__value a {
+  color: var(--cx-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.llm-support-contact__desc {
+  margin: 0;
+  color: var(--cx-text-3);
+  font-size: 0.8rem;
+}
+@media (max-width: 760px) {
+  .llm-support-contact__list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
