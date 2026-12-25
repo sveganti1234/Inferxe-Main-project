@@ -5,6 +5,7 @@ Deterministic in-memory implementation of BaseGpuProvider for local testing,
 offline development, and CI verification without requiring live API keys.
 """
 
+import asyncio
 import json
 import os
 import tempfile
@@ -77,6 +78,20 @@ class MockGpuProvider(BaseGpuProvider):
         # The container a real host would run (image, env, published ports); lets tests assert propagation.
         self.containers: Dict[str, Dict] = {}
         self._serverless_enabled_override = serverless_enabled
+        self._provision_lock = asyncio.Lock()
+        enabled = self.is_serverless_enabled()
+        self.supports_serverless_profiles: bool = enabled
+        self.supports_serverless_endpoints: bool = enabled
+        self.supports_serverless_create_endpoint: bool = enabled
+        self.supports_serverless_update_endpoint: bool = enabled
+        self.supports_serverless_delete_endpoint: bool = enabled
+        self.supports_serverless_pause_resume_endpoint: bool = enabled
+        self.supports_serverless_test_endpoint: bool = enabled
+        self.supports_serverless_submit_job: bool = enabled
+        self.supports_serverless_job_status: bool = enabled
+        self.supports_serverless_cancel_job: bool = enabled
+        self.supports_serverless_logs: bool = enabled
+        self.supports_serverless_usage: bool = enabled
         self._serverless_endpoints: Dict[str, Dict[str, Any]] = {}
         self._serverless_jobs: Dict[str, Dict[str, Any]] = {}
         self._serverless_logs: Dict[str, List[str]] = {}
@@ -99,56 +114,8 @@ class MockGpuProvider(BaseGpuProvider):
         if _is_production_env():
             return False
         if self._serverless_enabled_override is not None:
-            return bool(self._serverless_enabled_override)
+            return self._serverless_enabled_override
         return is_mock_serverless_enabled()
-
-    @property
-    def supports_serverless_profiles(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_endpoints(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_create_endpoint(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_update_endpoint(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_delete_endpoint(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_pause_resume_endpoint(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_test_endpoint(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_submit_job(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_job_status(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_cancel_job(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_logs(self) -> bool:
-        return self.is_serverless_enabled()
-
-    @property
-    def supports_serverless_usage(self) -> bool:
-        return self.is_serverless_enabled()
 
     def _load_state(self) -> None:
         if not self._state_file or not os.path.exists(self._state_file):
@@ -225,9 +192,124 @@ class MockGpuProvider(BaseGpuProvider):
     def display_name(self) -> str:
         return "Inferxe Mock Provider"
 
+    @staticmethod
+    def _is_inventory_sync_enabled() -> bool:
+        return (os.getenv("GPU_INVENTORY_SYNC_ENABLED") or "true").strip().lower() not in {"0", "false", "no", "off"}
+
+    @staticmethod
+    def _fetch_active_gpu_listings() -> List[Dict[str, Any]]:
+        try:
+            from inference.supabase_config import get_supabase_settings
+            import httpx
+            settings = get_supabase_settings()
+            headers = {
+                "apikey": settings.service_role_key,
+                "Authorization": f"Bearer {settings.service_role_key}",
+                "Content-Type": "application/json",
+            }
+            resp = httpx.get(
+                settings.rest_url("gpu_listings"),
+                headers=headers,
+                params={
+                    "select": "id,provider_id,name,gpu_model,vram,architecture,region,quantity,hourly_price,currency,status",
+                    "status": "neq.unavailable",
+                },
+                timeout=5.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data if isinstance(data, list) else []
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Failed to fetch gpu_listings for MockGpuProvider: %s", type(exc).__name__)
+            return []
+
+    @staticmethod
+    def _parse_vram_gb(vram_raw: Any) -> int:
+        import re
+        if isinstance(vram_raw, (int, float)) and vram_raw > 0:
+            return int(vram_raw)
+        m = re.search(r"(\d+)", str(vram_raw or ""))
+        return int(m.group(1)) if m else 24
+
+    def _listing_to_offering(
+        self,
+        row: Dict[str, Any],
+        caps: Any,
+        blocked_instances: int = 0,
+    ) -> Optional[GpuOffering]:
+        import re
+        status = str(row.get("status") or "").strip().lower()
+        qty = int(row.get("quantity") or 0)
+        price = float(row.get("hourly_price") or 0)
+        if status == "unavailable" or qty <= 0 or price <= 0:
+            return None
+
+        gpu_model = str(row.get("gpu_model") or row.get("name") or "").strip()
+        if not gpu_model:
+            return None
+        gpu_id = re.sub(r"[^a-z0-9]+", "-", gpu_model.lower()).strip("-") or str(row.get("id") or "gpu")
+        raw_provider = row.get("provider_id")
+        provider_id = raw_provider.strip() if isinstance(raw_provider, str) and raw_provider.strip() else self.provider_id
+        region = str(row.get("region") or "").strip() or "in-south-1"
+        currency = str(row.get("currency") or "INR").strip().upper()
+        is_avail = status == "available"
+        effective_qty = max(0, qty - max(0, blocked_instances)) if is_avail else 0
+
+        return GpuOffering(
+            gpu_id=gpu_id,
+            name=str(row.get("name") or gpu_model).strip(),
+            provider_id=provider_id,
+            vram_gb=self._parse_vram_gb(row.get("vram")),
+            architecture=str(row.get("architecture") or "").strip() or None,
+            hourly_price_inr=price if currency == "INR" else round(price * 93.0, 2),
+            hourly_price_usd=price if currency == "USD" else round(price / 93.0, 2),
+            pricing_type=PricingTypeEnum.ON_DEMAND,
+            region=region,
+            available_quantity=effective_qty,
+            is_available=is_avail and effective_qty > 0,
+            vendor="NVIDIA",
+            model=gpu_model,
+            provider_gpu_id=gpu_id,
+            runtime_family="CUDA",
+            original_price=price,
+            original_currency=currency,
+            capabilities=caps,
+            data_source="mock",
+        )
+
     async def list_offerings(self) -> List[GpuOffering]:
-        """Returns standard DPR reference GPU hardware catalogue (tagged data_source='mock')."""
+        """Returns dynamic gpu_listings offerings (data_source='mock'), falling back to reference fixtures."""
         caps = self.capabilities()
+        if self._is_inventory_sync_enabled():
+            rows = self._fetch_active_gpu_listings()
+            if rows:
+                from gpu_health.capacity_service import list_capacity_overrides
+                blocked_by_listing: Dict[str, int] = {}
+                for ov in list_capacity_overrides():
+                    ov_gpu = str(ov.get("gpu_id") or "")
+                    ov_status = str(ov.get("status") or "").strip().lower()
+                    if ov_gpu.startswith("mock-listing-") and ov_status in ("paused", "maintenance"):
+                        parts = ov_gpu[len("mock-listing-"):].rsplit("-", 1)
+                        if len(parts) == 2 and parts[0]:
+                            blocked_by_listing[parts[0]] = blocked_by_listing.get(parts[0], 0) + 1
+
+                seen: set[tuple[str, str, str]] = set()
+                dynamic: List[GpuOffering] = []
+                for r in rows:
+                    if not isinstance(r, dict):
+                        continue
+                    lid = str(r.get("id") or "").strip()
+                    offer = self._listing_to_offering(r, caps, blocked_instances=blocked_by_listing.get(lid, 0))
+                    if offer is None:
+                        continue
+                    key = (offer.provider_id, offer.gpu_id, offer.region.strip().lower())
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    dynamic.append(offer)
+                if dynamic:
+                    return dynamic
         return [
             GpuOffering(
                 gpu_id="l4",
@@ -360,21 +442,61 @@ class MockGpuProvider(BaseGpuProvider):
                 return off.is_available and off.available_quantity > 0
         return False
 
-    async def provision_instance(self, request: ProvisionRequest) -> InstanceHandle:
-        # Duplicate launch prevention: return already active handle for the same deployment_id
-        existing_id = self._deployment_index.get(request.deployment_id)
-        if existing_id and existing_id in self._instances:
-            existing = self._instances[existing_id]
-            if existing.status != InstanceStatusEnum.TERMINATED:
-                return existing
-
-        offerings = await self.list_offerings()
-        offering = next((o for o in offerings if o.gpu_id == request.gpu_id), None)
-        if not offering or not offering.is_available:
-            raise ProviderCapacityUnavailableError(
-                f"GPU type '{request.gpu_id}' is unavailable at {self.display_name}",
-                provider_id=self.provider_id
+    @staticmethod
+    def _count_db_active_deployments(gpu_model: str) -> int:
+        try:
+            from inference.supabase_config import get_supabase_settings
+            import httpx
+            settings = get_supabase_settings()
+            headers = {
+                "apikey": settings.service_role_key,
+                "Authorization": f"Bearer {settings.service_role_key}",
+                "Content-Type": "application/json",
+            }
+            resp = httpx.get(
+                settings.rest_url("deployments"),
+                headers=headers,
+                params={
+                    "select": "id,gpu_model,status",
+                    "status": "in.(provisioning,running)",
+                    "gpu_model": f"eq.{gpu_model}",
+                },
+                timeout=5.0,
             )
+            resp.raise_for_status()
+            rows = resp.json()
+            return len(rows) if isinstance(rows, list) else 0
+        except Exception:
+            return 0
+
+    async def provision_instance(self, request: ProvisionRequest) -> InstanceHandle:
+        async with self._provision_lock:
+            # Duplicate launch prevention: return already active handle for the same deployment_id
+            existing_id = self._deployment_index.get(request.deployment_id)
+            if existing_id and existing_id in self._instances:
+                existing = self._instances[existing_id]
+                if existing.status != InstanceStatusEnum.TERMINATED:
+                    return existing
+
+            offerings = await self.list_offerings()
+            offering = next((o for o in offerings if o.gpu_id == request.gpu_id), None)
+            if not offering or not offering.is_available or offering.available_quantity <= 0:
+                raise ProviderCapacityUnavailableError(
+                    f"GPU type '{request.gpu_id}' is unavailable at {self.display_name}",
+                    provider_id=self.provider_id,
+                )
+
+            in_memory_active = sum(
+                1
+                for h in self._instances.values()
+                if h.gpu_id == request.gpu_id and h.status != InstanceStatusEnum.TERMINATED
+            )
+            db_active = self._count_db_active_deployments(offering.model or request.gpu_id)
+            if max(in_memory_active, db_active) >= offering.available_quantity:
+                raise ProviderCapacityUnavailableError(
+                    f"GPU capacity exhausted for '{request.gpu_id}' at {self.display_name}",
+                    provider_id=self.provider_id,
+                )
 
         provider_id_str = f"mock-inst-{uuid.uuid4().hex[:12]}"
         now = datetime.now(timezone.utc)
@@ -537,9 +659,6 @@ class MockGpuProvider(BaseGpuProvider):
                 ServerlessProfile(
                     profile_id=profile_id,
                     gpu_model=gpu_model,
-                    manufacturer="NVIDIA",
-                    architecture=arch,
-                    compute_specs=compute_specs,
                     vram_gb=vram_gb,
                     provider_id=self.provider_id,
                     provider_name=self.display_name,
@@ -966,8 +1085,8 @@ class MockGpuProvider(BaseGpuProvider):
                     }
                 )
 
-        if len(billing_history) > max(1, int(last_n)):
-            billing_history = billing_history[-int(last_n):]
+        if len(billing_history) > max(1, last_n):
+            billing_history = billing_history[-last_n:]
 
         return {
             "source": "mock",

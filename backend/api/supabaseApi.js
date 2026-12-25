@@ -2454,6 +2454,22 @@ async function handleAdminApi(req, res, path, deps = {}) {
           if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_LISTING_QUANTITY) {
             return sendJson(res, 400, { ok: false, error: `Quantity must be a whole number between 1 and ${MAX_LISTING_QUANTITY}.` })
           }
+          if (quantity < Number(existing.quantity || 0)) {
+            const activeRes = await supabase
+              .from('deployments')
+              .select('id')
+              .eq('listing_id', listingId)
+              .in('status', ['provisioning', 'running'])
+            if (activeRes.error) throw activeRes.error
+            const activeCount = (activeRes.data || []).length
+            if (quantity < activeCount) {
+              return sendJson(res, 409, {
+                ok: false,
+                code: 'QUANTITY_BELOW_ACTIVE_DEPLOYMENTS',
+                error: `Cannot reduce quantity to ${quantity}: ${activeCount} active deployment(s) are currently using this listing.`,
+              })
+            }
+          }
           patch.quantity = quantity
         }
         if (body.status !== undefined) {
@@ -2613,6 +2629,32 @@ async function handleAdminApi(req, res, path, deps = {}) {
 
       const before = await findExisting()
       if (before) return replay(before)
+
+      // Canonical identity duplicate check for provider-backed listings:
+      // Preserve NULL provider_id for platform-managed listings (allow separate platform listings).
+      // For non-null provider_id, reject genuine duplicates on (provider_id, normalized gpu_model, normalized region).
+      if (providerId) {
+        const normModel = (gpuModel || name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+        const normRegion = (region || '').trim().toLowerCase()
+        const existingForProvider = await supabase
+          .from('gpu_listings')
+          .select('id, gpu_model, region, status')
+          .eq('provider_id', providerId)
+          .neq('status', 'unavailable')
+        if (existingForProvider.error) throw existingForProvider.error
+        const dup = (existingForProvider.data || []).find((r) => {
+          const rModel = String(r.gpu_model || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+          const rRegion = String(r.region || '').trim().toLowerCase()
+          return rModel === normModel && rRegion === normRegion
+        })
+        if (dup) {
+          return sendJson(res, 409, {
+            ok: false,
+            code: 'DUPLICATE_GPU_LISTING',
+            error: `An active listing for '${gpuModel || name}' in region '${region || 'default'}' already exists for this provider.`,
+          })
+        }
+      }
 
       let insert = await supabase.from('gpu_listings').insert(row).select(WORKSPACE_SELECTS.gpu_listings).single()
       // shortcut: pre-043 fallback (PostgREST names one missing column; both are 043's); delete once 043 is applied everywhere.

@@ -2028,11 +2028,30 @@ def list_gpus(
         and (region is None or region.lower() in o["region"].lower())
         and (not sovereign_only or o["sovereign_india_hosted"])
     ]
+    from gpu_health.capacity_service import list_capacity_overrides, normalize_base_gpu_id
+
+    override_map = {
+        (
+            str(row.get("provider_id", "")).strip().lower(),
+            str(row.get("gpu_id", "")).strip(),
+            str(row.get("region", "")).strip(),
+        ): str(row.get("status", "available")).strip().lower()
+        for row in list_capacity_overrides()
+    }
     gpus = []
     for gpu in catalog["gpus"].values():
         if min_vram_gb is not None and (gpu["vram_gb"] or 0) < min_vram_gb:
             continue
-        gpu_offers = [o for o in offers if o["gpu_id"] == gpu["id"]]
+        gpu_offers = []
+        for o in offers:
+            if o["gpu_id"] != gpu["id"]:
+                continue
+            key = (
+                str(o.get("provider_id", "")).strip().lower(),
+                normalize_base_gpu_id(str(o.get("gpu_id", ""))),
+                str(o.get("region", "")).strip(),
+            )
+            gpu_offers.append({**o, "admin_capacity_status": override_map.get(key, "available")})
         # With an offer filter set, a GPU nobody offers under that filter is not a match.
         if (provider or region or sovereign_only) and not gpu_offers:
             continue

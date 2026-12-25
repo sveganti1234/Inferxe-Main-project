@@ -849,6 +849,14 @@ class GpuDeploymentService:
         if notebook and duration_hours is not None:
             raise DeploymentRequestError("Prepaid duration reservations are not supported for notebooks.")
 
+        from gpu_health.capacity_service import get_blocking_capacity_status
+
+        blocked_status = get_blocking_capacity_status(provider_id, gpu_id, region)
+        if blocked_status is not None:
+            raise DeploymentConflictError(
+                f"GPU '{gpu_id}' on provider '{provider_id}' in '{region}' is currently {blocked_status} by administrator."
+            )
+
         if provider_id and (notebook or container is not None):
             requested = self.registry.get(provider_id)
             missing = requested.unsupported_features(notebook=notebook, container=container)
