@@ -77,6 +77,17 @@ async function setValue(el: HTMLInputElement, value: string) {
 beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
+  // jsdom has no matchMedia; LlmShell's mobile sidebar check needs it
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }))
   vi.mocked(ensureFreshSession).mockResolvedValue(SESSION)
   vi.mocked(getSession).mockReturnValue(SESSION)
   mockFetch.mockReset()

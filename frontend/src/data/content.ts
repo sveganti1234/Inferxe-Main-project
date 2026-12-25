@@ -54,18 +54,18 @@ import {
 export const PROBLEMS: { icon: LucideIcon; title: string; body: string }[] = [
   {
     icon: Shuffle,
-    title: 'Too many GPU choices',
-    body: 'Customers map workloads to GPU models, VRAM and provider SKUs on their own.',
+    title: 'Too many choices',
+    body: 'Teams match workloads to GPU models, VRAM and provider SKUs, or pick from dozens of hosted LLMs, on their own.',
   },
   {
     icon: Scale,
     title: 'Hard-to-compare pricing',
-    body: 'GPU-hour, minute, reserved and usage pricing differ by provider and region.',
+    body: 'GPU-hour, reserved and per-token LLM pricing differ by provider and region.',
   },
   {
     icon: Plug,
     title: 'Provider-specific APIs',
-    body: 'Each provider has its own inventory, deployment steps and lifecycle API.',
+    body: 'Every GPU cloud and LLM provider has its own API, keys, deployment steps and billing.',
   },
   {
     icon: Radar,
@@ -128,7 +128,7 @@ export const LAYERS: {
     tag: 'LAYER 01',
     title: 'Experience + API',
     body: 'Web console and an OpenAPI-first developer API, with API keys and quotas.',
-    chips: ['Web console', 'OpenAPI-first API', 'API keys', 'Quotas'],
+    chips: ['Web console', 'OpenAPI-first API', 'LLM Playground', 'API keys', 'Quotas'],
     icon: Terminal,
   },
   {
@@ -150,9 +150,9 @@ export const LAYERS: {
   {
     id: 'providers',
     tag: 'LAYER 04',
-    title: 'GPU providers',
-    body: 'Adding a provider means adding an adapter. The public API stays the same.',
-    chips: ['JarvisLabs · MVP target', 'Mock adapter', 'Contract test', 'More providers · Phase 2'],
+    title: 'GPU and LLM providers',
+    body: 'Adding a GPU cloud or an LLM provider means adding an adapter. The public API stays the same.',
+    chips: ['Hosted LLMs · live', 'Groq · OpenRouter · Gemini · Cerebras', 'JarvisLabs · MVP target', 'Mock adapter', 'More providers · Phase 2'],
     icon: Cpu,
   },
 ]
