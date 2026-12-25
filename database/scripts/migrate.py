@@ -1,6 +1,6 @@
 """
 Status and one-at-a-time application of the pending migrations (005_admin_permissions, 007, 008, 013-018 in both chains,
-019, 020, 021, 022, 023, 024, 025, 026, 027, 029, 030, 031, 032, 033, 034, 035, 036, 037, 038; 028 is held for business decisions), for the operator who has the
+019, 020, 021 (three files), 022, 023, 024, 025, 026, 027, 029, 030, 031, 032, 033, 034, 035, 036, 037, 038; 028 is held for business decisions), for the operator who has the
 approvals. It never reads .env files: the target is MIGRATION_DATABASE_URL, set by hand for the session.
 
   status                       read-only session (refused writes): which migrations are applied, and what each needs
@@ -81,6 +81,13 @@ PENDING = {
     "021_deployments_hourly_rate_precision.sql": (
         "select coalesce((select numeric_scale = 4 from information_schema.columns where table_schema = 'public' "
         "and table_name = 'deployments' and column_name = 'hourly_rate'), false)", [], "Anjana"),
+    # Registered 2026-12-24 (the file dates from 2026-12-15). Table AND 021's own policy: a table made by the ORM's
+    # create_all (local databases) has no policy, so it does not read as applied.
+    "021_llm_health_check_history.sql": (
+        "select to_regclass('public.llm_health_check_history') is not null and exists (select 1 from pg_policies "
+        "where schemaname = 'public' and tablename = 'llm_health_check_history' "
+        "and policyname = 'Service role full access on llm_health_check_history')",
+        [], "Sathvik and Anjana"),
     # Added 2026-12-11. Names only (pg_catalog), so it never fails when a table is missing; applied = all 19 + 23 exist.
     "022_fk_indexes_and_numeric_nan_guards.sql": (
         r"select (select count(*) from pg_constraint where connamespace = 'public'::regnamespace "
@@ -160,7 +167,31 @@ PENDING = {
         "and to_regprocedure('public.wallet_settle_llm_usage(text,uuid,text,numeric,text)') is not null",
         ["025_wallet_reservations.sql", "032_wallet_hold_protection.sql"], "Phase 2 Stage 1"),
     "038_saved_llm_models.sql": (
-        "select to_regclass('public.saved_llm_models') is not null",
+        # 038's effects, by shape, not by name: 000 makes the same table (so a 000-built database reads applied) and
+        # inferxe_Development's copy has other constraint names (saved_llm_models_user_model_unique, char_length checks).
+        # Columns and types, FK to profiles ON DELETE CASCADE, unique (user_id, model_id), a CHECK on each text column,
+        # RLS on, nothing for anon/authenticated, SELECT/INSERT/UPDATE/DELETE for service_role (the saved-models API
+        # reads, upserts and deletes: backend/api/supabaseApi.js).
+        "select coalesce((select c.relrowsecurity "
+        "and (select string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod) "
+        "|| case when a.attnotnull then ' not null' else '' end, ', ' order by a.attnum) "
+        "from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) "
+        "= 'id uuid not null, user_id text not null, model_id text not null, model_name text not null, "
+        "provider text not null, playground_model_id text, created_at timestamp with time zone not null' "
+        "and exists (select 1 from pg_constraint k join pg_attribute a on a.attrelid = c.oid and a.attnum = k.conkey[1] "
+        "where k.conrelid = c.oid and k.contype = 'f' and cardinality(k.conkey) = 1 and a.attname = 'user_id' "
+        "and k.confrelid = to_regclass('public.profiles') and k.confdeltype = 'c') "
+        "and exists (select 1 from pg_index i where i.indrelid = c.oid and i.indisunique and i.indpred is null "
+        "and i.indnatts = 2 and (select array_agg(a.attname::text order by a.attname) from pg_attribute a "
+        "where a.attrelid = c.oid and a.attnum = any(i.indkey)) = array['model_id', 'user_id']) "
+        "and (select count(distinct a.attname) from pg_constraint k join pg_attribute a on a.attrelid = c.oid "
+        "and a.attnum = any(k.conkey) where k.conrelid = c.oid and k.contype = 'c' "
+        "and a.attname in ('model_id', 'model_name', 'provider', 'playground_model_id')) = 4 "
+        "and not has_table_privilege('anon', c.oid, 'SELECT,INSERT,UPDATE,DELETE') "
+        "and not has_table_privilege('authenticated', c.oid, 'SELECT,INSERT,UPDATE,DELETE') "
+        "and has_table_privilege('service_role', c.oid, 'SELECT') and has_table_privilege('service_role', c.oid, 'INSERT') "
+        "and has_table_privilege('service_role', c.oid, 'UPDATE') and has_table_privilege('service_role', c.oid, 'DELETE') "
+        "from pg_class c where c.oid = to_regclass('public.saved_llm_models')), false)",
         [], "Pending owner/database approval"),
     "038_gpu_prepaid_billing_and_coupons.sql": (
         # Post-038 wallet_reserve allows gpu_runtime TTL above the legacy 86400 ceiling.
@@ -223,6 +254,12 @@ PENDING = {
         "and to_regclass('public.idx_llm_model_health_provider_model_time') is not null "
         "and to_regclass('public.idx_llm_model_health_status') is not null",
         [], "Anjana (model-level LLM health history; backend by Sathvik)"),
+    "050_llm_health_check_history_service_role_grants.sql": (
+        "select coalesce((select has_table_privilege('service_role', c.oid, 'SELECT') "
+        "and has_table_privilege('service_role', c.oid, 'INSERT') "
+        "and not has_table_privilege('service_role', c.oid, 'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') "
+        "from pg_class c where c.oid = to_regclass('public.llm_health_check_history')), false)",
+        ["021_llm_health_check_history.sql"], "Anjana (proposed 2026-12-25)"),
 }
 # Every dependency must itself be registered, or `apply` could never see it applied.
 _UNREGISTERED = sorted({d for _m, deps, _w in PENDING.values() for d in deps} - set(PENDING))
@@ -239,6 +276,8 @@ NEEDED_BY = {
                                                 "inference_requests under an ACCESS EXCLUSIVE lock: apply at low traffic",
     "020_llm_model_endpoints.sql": "LLM catalogue prices from the database (the built-in price table without it)",
     "021_deployment_events.sql": "immutable deployment lifecycle history for deployment creation and state transitions",
+    "021_llm_health_check_history.sql": "provider-level LLM health history (GET /api/v1/llm/health/, /providers/{id} and "
+                                        "/history; checks are not saved without it)",
     "021_deployments_hourly_rate_precision.sql": "sub-cent USD deployment rates (0.165 stored as 0.17, 0.004 as 0 without "
                                                  "it); REWRITES deployments under an ACCESS EXCLUSIVE lock: apply at low traffic",
     "022_fk_indexes_and_numeric_nan_guards.sql": "nothing (defence in depth): indexes for 23 foreign keys and a NaN guard "
@@ -292,6 +331,9 @@ NEEDED_BY = {
     "048_gpu_capacity_overrides.sql": "admin GPU capacity overrides (available/paused/maintenance per live offer, spot included) with an append-only history; nothing reads them until the offer-selection change ships",
     "049_llm_model_health_check_history.sql": "per-model LLM health-check history (nothing writes it until Sathvik's "
                                               "backend persistence ships)",
+    "050_llm_health_check_history_service_role_grants.sql": "nothing in the code (least privilege): service_role keeps "
+                                                            "SELECT and INSERT on llm_health_check_history; its default "
+                                                            "UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER are revoked",
 }
 
 

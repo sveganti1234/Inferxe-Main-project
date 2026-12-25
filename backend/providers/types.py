@@ -125,6 +125,10 @@ class GpuOffering(BaseModel):
     region: str = Field(..., description="Datacenter region, e.g. 'in-south-1', 'eu-central-1'")
     available_quantity: int = Field(default=0, description="Available instance count")
     is_available: bool = Field(default=True, description="Whether instances can currently be ordered")
+    admin_capacity_status: Optional[str] = Field(
+        default=None,
+        description="'paused' or 'maintenance' when an administrator blocked this offer (set by the provider registry)",
+    )
     supports_notebooks: Optional[bool] = Field(
         default=None,
         description="Whether this offering can run GPU notebook workloads (resolved by provider registry)",

@@ -340,6 +340,8 @@ export interface GpuListingItem {
   provider_name?: string | null
   /** True when customers can currently see and rent this listing. */
   customer_visible?: boolean
+  /** Admin catalogue activation (migration 043 catalogue_activated_at); null when unknown (before 043). */
+  catalogue_active?: boolean | null
   updated_at: string | null
 }
 
@@ -424,6 +426,25 @@ export async function updateAdminGpuListing(
     window.dispatchEvent(new CustomEvent('inferxe_gpu_listings_change'))
   } catch {}
   return { ok: true, listing: res.data.listing, previous: res.data.previous }
+}
+
+/**
+ * Show (active) or hide a listing in the customer GPU catalogue (PATCH .../catalogue, migration 043).
+ * The listing row is kept either way; customers see it only when it is also available with an eligible provider.
+ */
+export async function setAdminGpuListingCatalogueActive(
+  listingId: string,
+  active: boolean,
+): Promise<{ ok: true; catalogueActivatedAt: string | null } | { ok: false; error: string; status?: number }> {
+  const res = await adminListingRequest<{ listing?: { catalogue_activated_at?: string | null } }>(
+    `/api/admin/data/gpu-listings/${encodeURIComponent(listingId)}/catalogue`,
+    { method: 'PATCH', body: JSON.stringify({ active }) },
+  )
+  if (!res.ok) return { ok: false, error: res.error, status: res.status }
+  try {
+    window.dispatchEvent(new CustomEvent('inferxe_gpu_listings_change'))
+  } catch {}
+  return { ok: true, catalogueActivatedAt: res.data.listing?.catalogue_activated_at ?? null }
 }
 
 /**

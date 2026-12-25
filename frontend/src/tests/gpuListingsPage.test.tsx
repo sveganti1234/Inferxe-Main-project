@@ -349,3 +349,74 @@ describe('GPU Listings page persistence', () => {
     expect(rowEl()?.textContent).toContain('140')
   })
 })
+
+describe('GPU Listings catalogue activation (migration 043)', () => {
+  /** A stateful listings API whose GET reflects the persisted catalogue activation. */
+  function mockCatalogue(initiallyActive: boolean, catalogueResponse?: () => Response) {
+    let active = initiallyActive
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      const method = (init?.method || 'GET').toUpperCase()
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      calls.push({ url, method, body })
+      if (url === '/api/admin/data/gpu-listings' && method === 'GET') {
+        return jsonResponse(200, {
+          ok: true,
+          listings: [row({ catalogue_active: active, customer_visible: active })],
+          eligible_providers: [{ id: P1, name: 'Live DC' }],
+        })
+      }
+      if (url === `/api/admin/data/gpu-listings/${L1}/catalogue` && method === 'PATCH') {
+        if (catalogueResponse) return catalogueResponse()
+        active = body.active
+        return jsonResponse(200, { ok: true, listing: { id: L1, status: 'available', catalogue_activated_at: active ? V2 : null } })
+      }
+      return jsonResponse(404, { ok: false })
+    })
+  }
+
+  it('activation asks for confirmation, is saved, and the row shows the persisted state', async () => {
+    mockCatalogue(false)
+    await renderPage()
+    expect(rowEl()?.textContent).toContain('Hidden from customers')
+    expect(rowEl()?.textContent).toContain('Not activated for the catalogue')
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    await act(async () => button(rowEl()!, 'Activate NVIDIA L40S in the customer catalogue').click())
+    expect(writes()).toEqual([])
+    await act(async () => button(rowEl()!, 'Activate NVIDIA L40S in the customer catalogue').click())
+    await flushUi(3)
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(writes()).toEqual([{ url: `/api/admin/data/gpu-listings/${L1}/catalogue`, method: 'PATCH', body: { active: true } }])
+    expect(rowEl()?.textContent).toContain('In customer catalogue')
+    expect(button(rowEl()!, 'Deactivate NVIDIA L40S in the customer catalogue')).toBeTruthy()
+  })
+
+  it('deactivation keeps the listing and hides it from customers', async () => {
+    mockCatalogue(true)
+    await renderPage()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await act(async () => button(rowEl()!, 'Deactivate NVIDIA L40S in the customer catalogue').click())
+    await flushUi(3)
+    expect(writes()[0].body).toEqual({ active: false })
+    expect(rowEl()).toBeTruthy()
+    expect(rowEl()?.textContent).toContain('Hidden from customers')
+  })
+
+  it('a refused activation changes nothing on screen', async () => {
+    mockCatalogue(false, () => jsonResponse(409, { ok: false, code: 'MIGRATION_043_REQUIRED', error: 'Catalogue activation needs database migration 043.' }))
+    await renderPage()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await act(async () => button(rowEl()!, 'Activate NVIDIA L40S in the customer catalogue').click())
+    await flushUi(3)
+    expect(rowEl()?.textContent).toContain('Not activated for the catalogue')
+    expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/admin/data/gpu-listings')).toHaveLength(1)
+  })
+
+  it('without a known activation state (before 043) no activation control is shown', async () => {
+    mockApi({})
+    await renderPage()
+    expect(button(rowEl()!, 'Activate NVIDIA L40S in the customer catalogue')).toBeUndefined()
+    expect(button(rowEl()!, 'Deactivate NVIDIA L40S in the customer catalogue')).toBeUndefined()
+  })
+})

@@ -55,6 +55,40 @@ export interface LlmHealthCheckRequest {
   include_disabled?: boolean
   include_unconfigured?: boolean
   persist_history?: boolean
+  /** Also check each model the providers list (model listing only; no paid chat probes by default). */
+  include_models?: boolean
+}
+
+/** One provider in the live POST /check report (backend LlmProviderHealthReport; not yet a stored row). */
+export interface LlmProviderHealthReport extends LlmProviderHealthSummary {
+  supported_checks: string[]
+  unsupported_checks: string[]
+  checked_at: string
+}
+
+/** Persisted (or live) health of one model; provider_id is the LLM adapter id: nvidia, openai_compatible or mock. */
+export interface LlmModelHealthSummary extends LlmProviderHealthSummary {
+  model_id: string
+}
+
+/** Live result of POST /check (backend LlmSystemHealthReport). */
+export interface LlmSystemHealthReport extends Omit<LlmSystemHealthSummaryResponse, 'providers'> {
+  providers: LlmProviderHealthReport[]
+  /** Model reports; empty unless include_models was requested. */
+  models: LlmModelHealthSummary[]
+  checked_at: string
+}
+
+export interface LlmModelHealthLatestResponse {
+  total_models: number
+  items: LlmModelHealthSummary[]
+}
+
+export interface LlmModelHealthHistoryResponse {
+  total_returned: number
+  limit: number
+  offset: number
+  items: LlmModelHealthSummary[]
 }
 
 const LLM_HEALTH_BASE = `${INFERENCE_API_BASE}/api/v1/llm/health`
@@ -89,8 +123,8 @@ export function fetchLlmProviderHealth(providerId: string): Promise<LlmProviderH
 
 export function runLlmHealthCheck(
   options: LlmHealthCheckRequest = {},
-): Promise<LlmSystemHealthSummaryResponse> {
-  return requestLlmHealth<LlmSystemHealthSummaryResponse>('/check', {
+): Promise<LlmSystemHealthReport> {
+  return requestLlmHealth<LlmSystemHealthReport>(options.include_models ? '/check?include_models=true' : '/check', {
     method: 'POST',
     body: JSON.stringify({
       include_disabled: options.include_disabled ?? false,
@@ -113,4 +147,28 @@ export function fetchLlmHealthHistory(params: {
   if (params.offset !== undefined) qs.set('offset', String(params.offset))
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
   return requestLlmHealth<LlmHealthHistoryResponse>(`/history${suffix}`)
+}
+
+/** Latest persisted health per model (GET /models). */
+export function fetchLlmModelHealth(providerId?: string): Promise<LlmModelHealthLatestResponse> {
+  const suffix = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : ''
+  return requestLlmHealth<LlmModelHealthLatestResponse>(`/models${suffix}`)
+}
+
+/** Model-level health history, newest first (GET /models/history). */
+export function fetchLlmModelHealthHistory(params: {
+  provider_id?: string
+  model_id?: string
+  status?: string
+  limit?: number
+  offset?: number
+} = {}): Promise<LlmModelHealthHistoryResponse> {
+  const qs = new URLSearchParams()
+  if (params.provider_id) qs.set('provider_id', params.provider_id)
+  if (params.model_id) qs.set('model_id', params.model_id)
+  if (params.status) qs.set('status', params.status)
+  if (params.limit !== undefined) qs.set('limit', String(params.limit))
+  if (params.offset !== undefined) qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return requestLlmHealth<LlmModelHealthHistoryResponse>(`/models/history${suffix}`)
 }

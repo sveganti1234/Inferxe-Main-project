@@ -18,9 +18,15 @@ class LlmHealthThresholds(BaseModel):
     check_interval_seconds: float = 60.0
     warning_penalty: float = 20.0
     failure_penalty: float = 50.0
+    # Model-level checks: the listing check (free) always runs; the one-token chat probe is paid inference, so it
+    # runs only when explicitly enabled, and never for more than max_models_per_provider models per provider.
+    model_probe_enabled: bool = False
+    max_models_per_provider: int = 25
 
     @model_validator(mode="after")
     def _validate_thresholds(self) -> "LlmHealthThresholds":
+        if self.max_models_per_provider < 1:
+            raise ValueError("max_models_per_provider must be at least 1.")
         if self.check_timeout_seconds <= 0:
             raise ValueError("check_timeout_seconds must be positive.")
         if self.warning_latency_ms <= 0 or self.critical_latency_ms <= 0:

@@ -999,3 +999,37 @@ test('migration 042: create, activate, suspend and archive write operational_sta
   assert.equal(rPreArchive.statusCode, 200, rPreArchive.body)
   assert.deepEqual([sPre.tables.gpu_providers[0].status, Boolean(sPre.tables.gpu_providers[0].archived_at)], ['inactive', true])
 })
+
+test('a 042 trigger refusal (IXP01) answers 409 STATUS_CONFLICT, not 503, and changes nothing', async () => {
+  const s = makeSupabaseDouble({
+    gpu_providers: [{
+      id: PROVIDER_UUID, name: 'Mirror Co', slug: 'm', region: 'Mumbai', status: 'active', operational_status: 'active',
+      onboarding_status: 'approved', archived_at: null,
+    }],
+  })
+  // Every gpu_providers update is refused the way 042's trigger refuses a conflicting status write.
+  const refusing = {
+    tables: s.tables,
+    from(table) {
+      const q = s.from(table)
+      if (table !== 'gpu_providers') return q
+      const update = q.update
+      q.update = (payload) => {
+        update(payload)
+        q.then = (resolve, reject) => Promise.resolve({
+          data: null,
+          error: { code: 'IXP01', message: 'conflicting status and operational_status in one update' },
+        }).then(resolve, reject)
+        return q
+      }
+      return q
+    },
+  }
+  const path = `/api/admin/providers/${PROVIDER_UUID}/operational-status`
+  const r = res()
+  await handleAdminProvidersApi(req('POST', path, { status: 'maintenance' }), r, path, { supabase: refusing, admin: superAdmin, now: NOW })
+  assert.equal(r.statusCode, 409, r.body)
+  assert.equal(r.json().code, 'STATUS_CONFLICT')
+  assert.doesNotMatch(r.json().error, /temporarily unavailable/)
+  assert.equal(s.tables.gpu_providers[0].status, 'active')
+})

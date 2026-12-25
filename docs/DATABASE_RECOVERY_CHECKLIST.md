@@ -49,6 +49,8 @@ Run as the database owner (`postgres` on Supabase).
 | 22 | `018_payment_orders.sql` | Production: pending Anjana and the wallet owner. |
 | 23 | `backend/sql/001_make_profile_avatars_private.sql` | Supabase Storage only; skip on plain PostgreSQL |
 
+The files after step 22 (013_persistent_storage_volumes through 050, including `021_llm_health_check_history.sql`, without the reserved 047; 050, which narrows 021's grants, is applied to inferxe_Development only, since 2026-12-25) follow in the order of `database/migrations/MIGRATIONS.md`. `APPLIED` + `PROPOSED` in `database/scripts/test_migrations.py` is that full chain, and section F runs it.
+
 Then create the Storage buckets, in the Supabase dashboard or through the API: `profile-avatars` (private, 2 MiB, PNG/JPEG/WebP), `notebook-files`, `inference-outputs`, `model-artifacts` and `workspace-files`. The settings are in `docs/DATABASE_OPTIMIZATION_REPORT.md`.
 
 ## C. Verify
@@ -63,6 +65,7 @@ SELECT table_name, grantee FROM information_schema.role_table_grants
 SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
  WHERE n.nspname = 'public' AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
    AND (has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('authenticated', p.oid, 'EXECUTE'));  -- expect no rows
+                                                                    -- (on Supabase with automatic RLS on: rls_auto_enable(), see E)
 SELECT count(*) FROM pg_tables WHERE schemaname = 'public';                                    -- expect 37
 ```
 
@@ -96,6 +99,7 @@ The rollbacks for 003–006 and 009–011 are in `docs/MIGRATION_EXECUTION_CHECK
 | `customer_workspace_files` | No browser-role grants | Granted (009 has no revoke) | 015 fixes new environments |
 | `document_metadata.visibility`, `uploaded_by_admin_id` and `routing_decisions` | Missing | Present | 007 and 008 are pending approval for production |
 | Supabase platform default privileges (`supabase_admin`) | Present | n/a | Platform configuration, not migrations |
+| Event trigger `ensure_rls` and its function `public.rls_auto_enable()` (seen on inferxe_Development, 2026-12-24) | Not checked | Absent | Supabase-side setting (owner `postgres`; most likely the dashboard's automatic RLS option), not a migration. On `CREATE TABLE`, `CREATE TABLE AS` and `SELECT INTO` in `public` it turns RLS on; on failure it only logs. The function is `SECURITY DEFINER`, `RETURNS event_trigger`, `search_path=pg_catalog`, with the default EXECUTE grant: it cannot be called directly, so that grant does nothing. Turn the same option on in a new Supabase environment to match Development. Every migration enables RLS itself, so nothing depends on it. |
 
 ## F. Automated test suite
 

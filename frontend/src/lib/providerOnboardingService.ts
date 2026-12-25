@@ -8,7 +8,8 @@ import { getSession } from './authStore'
 import { sessionAuthHeaders } from './sessionAuth'
 
 export type OnboardingStatus = 'draft' | 'submitted' | 'under_review' | 'approved' | 'rejected'
-export type OperationalStatus = 'active' | 'inactive' | 'pending' | 'maintenance'
+// 'suspended' (migration 042) is what Deactivate stores; 'inactive' now marks archived providers.
+export type OperationalStatus = 'active' | 'inactive' | 'pending' | 'maintenance' | 'suspended'
 
 export const INTEGRATION_MECHANISMS = [
   'REST API Adapter',
@@ -276,6 +277,8 @@ export function formatOperationalStatusLabel(status: OperationalStatus): string 
       return 'Pending Activation'
     case 'maintenance':
       return 'Maintenance'
+    case 'suspended':
+      return 'Suspended'
     default:
       return status
   }

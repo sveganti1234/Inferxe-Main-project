@@ -77,6 +77,8 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             "017_persistent_volume_limits.sql", "018_persistent_volume_download_refund.sql",
             "019_inference_request_cost_precision.sql", "020_llm_model_endpoints.sql",
             "021_deployment_events.sql", "021_deployments_hourly_rate_precision.sql",
+            # Provider-level LLM health history (Sathvik, 2026-12-15); registered in the chain 2026-12-24.
+            "021_llm_health_check_history.sql",
             "022_fk_indexes_and_numeric_nan_guards.sql",
             "023_inference_billing_detail_and_wallet_integrity.sql",
             # Approved 2026-12-12 (Anjana); 028 (orders) is held for business decisions.
@@ -101,7 +103,9 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             # 046: monthly_spend_limit enforced on wallet holds.
             "046_enforce_monthly_spend_limit.sql",
             "048_gpu_capacity_overrides.sql",  # 047 is reserved (settlement) and not in this chain
-            "049_llm_model_health_check_history.sql"]
+            "049_llm_model_health_check_history.sql",
+            # 050 (proposed 2026-12-25, not applied anywhere): narrows 021's table to SELECT, INSERT for service_role.
+            "050_llm_health_check_history_service_role_grants.sql"]
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -306,11 +310,34 @@ def recovery(srv, r):
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("61 public tables (32 baseline + 12 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
-         " llm_model_endpoints, deployment_events, wallet_subpaisa_balances, wallet_subpaisa_entries"
-         " + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables + 3 serverless tables"
-         " + 2 coupon tables from 038_gpu + 2 capacity-override tables from 048 + llm_model_health_check_history from 049)",
-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 61)
+    r.ok("62 public tables (32 baseline + 13 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+         " llm_model_endpoints, deployment_events, llm_health_check_history (021), wallet_subpaisa_balances,"
+         " wallet_subpaisa_entries + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables"
+         " + 3 serverless tables + 2 coupon tables from 038_gpu + 2 capacity-override tables from 048"
+         " + llm_model_health_check_history from 049)",
+         one(cur, "select count(*) from pg_tables where schemaname='public'"), 62)
+    # 021 grants SELECT, INSERT but never revokes Supabase's default ALL from service_role (048/049 revoke first);
+    # 050 (later in the chain) narrows it. 021's reviewed SQL is not changed.
+    r.ok("021 + 050: llm_health_check_history has RLS, its one service_role policy, service_role has SELECT and INSERT "
+         "only, nothing for anon/authenticated, and its 2 indexes",
+         (one(cur, "select relrowsecurity from pg_class where oid = 'public.llm_health_check_history'::regclass"),
+          one(cur, "select string_agg(policyname || ':' || array_to_string(roles, ',') || ':' || cmd, ';') from pg_policies "
+                   "where schemaname = 'public' and tablename = 'llm_health_check_history'"),
+          one(cur, "select string_agg(p, ',' order by p) from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE',"
+                   "'REFERENCES','TRIGGER']) p where has_table_privilege('service_role', 'public.llm_health_check_history', p)"),
+          one(cur, "select has_table_privilege('anon', 'public.llm_health_check_history', 'SELECT') or "
+                   "has_table_privilege('authenticated', 'public.llm_health_check_history', 'SELECT')"),
+          one(cur, "select string_agg(indexname, ',' order by indexname) from pg_indexes where schemaname = 'public' "
+                   "and tablename = 'llm_health_check_history'")),
+         (True, "Service role full access on llm_health_check_history:service_role:ALL",
+          "INSERT,SELECT", False,
+          "idx_llm_health_check_history_provider_checked,idx_llm_health_check_history_status,llm_health_check_history_pkey"))
+    import migrate  # noqa: E402  (markers only)
+    r.ok("021_llm_health_check_history marker (table and its policy) reads applied after the chain",
+         one(cur, migrate.PENDING["021_llm_health_check_history.sql"][0]), True)
+    r.ok("050 and the shape-based 038_saved_llm_models markers read applied after the chain",
+         (one(cur, migrate.PENDING["050_llm_health_check_history_service_role_grants.sql"][0]),
+          one(cur, migrate.PENDING["038_saved_llm_models.sql"][0])), (True, True))
     r.ok("RLS on every public table", one(cur, "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
                                                "where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"), 0)
     r.ok("no anon/authenticated table grants", one(cur, "select count(*) from information_schema.role_table_grants "
@@ -614,9 +641,10 @@ def migrate_tool(srv, r):
 
     rc, out = run("status")
     # 035 reads applied on a server without pg_cron (this local cluster): there is nothing to schedule here.
-    r.ok("status: all 43 pending migrations (both chains, 005, 019-027, 029-034, 036-037, 038_gpu, 039-046, 048, 049) reported NOT applied; 035 reads "
+    r.ok("status: all 45 pending migrations (both chains, 005, 019-027 incl. 021_llm_health_check_history, 029-034, 036-037, "
+         "038_gpu, 039-046, 048-050) reported NOT applied; 035 reads "
          "applied without pg_cron and 038 is present from the baseline", (rc, out.count("NOT applied"), "applied      035" in out,
-         "applied      038" in out), (0, 43, True, True))
+         "applied      038" in out), (0, 45, True, True))
     rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
     r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
          (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
@@ -649,7 +677,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "023_inference_billing_detail_and_wallet_integrity.sql", "--confirm", "023_inference_billing_detail_and_wallet_integrity.sql")
     r.ok("apply 023 refused while 022 is missing", (rc != 0, "needs 022_fk_indexes_and_numeric_nan_guards.sql" in out), (True, True))
     rc, out = run("status")
-    r.ok("status after: 10 applied including baseline 038, 36 pending", (out.count("NOT applied"), out.count("  applied ")), (36, 10))
+    r.ok("status after: 10 applied including baseline 038, 38 pending", (out.count("NOT applied"), out.count("  applied ")), (38, 10))
     r.ok("status shows 019's low-traffic warning", "apply at low traffic" in out, True)
     r.ok("status never writes: no new objects from a status run",
          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
@@ -681,7 +709,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "022_fk_indexes_and_numeric_nan_guards.sql", "--confirm", "022_fk_indexes_and_numeric_nan_guards.sql")
     r.ok("apply 022 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 022: 12 applied, 34 pending", (out.count("NOT applied"), out.count("  applied ")), (34, 12))
+    r.ok("status after 022: 12 applied, 36 pending", (out.count("NOT applied"), out.count("  applied ")), (36, 12))
     name = "023_inference_billing_detail_and_wallet_integrity.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 023: applied and verified", (rc, "applied and verified" in out), (0, True))
@@ -717,8 +745,8 @@ def migrate_tool(srv, r):
          ("ok", "23514", "23514", "23514", "23514"))
     cur.execute("rollback")
     rc, out = run("status")
-    r.ok("status after 023: 13 applied, 33 pending; 022 still reads applied (023 names do not match its marker)",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (33, 13, True))
+    r.ok("status after 023: 13 applied, 35 pending; 022 still reads applied (023 names do not match its marker)",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (35, 13, True))
     name = "025_wallet_reservations.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 025 refused while 024 is missing", (rc != 0, "needs 024_wallet_balance_floor_and_append_only_ledger.sql" in out), (True, True))
@@ -740,16 +768,16 @@ def migrate_tool(srv, r):
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 036 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 036: 24 applied, 22 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (22, 24, True, True))
+    r.ok("status after 036: 24 applied, 24 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (24, 24, True, True))
     name = "037_llm_reservation_source_and_subpaisa_carry.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037: applied and verified", (rc, "applied and verified" in out), (0, True))
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 037: 25 applied, 21 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (21, 25, True, True))
+    r.ok("status after 037: 25 applied, 23 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (23, 25, True, True))
     env.pop("MIGRATION_DATABASE_URL")
     rc, out = run("status")
     r.ok("without MIGRATION_DATABASE_URL the tool stops (it never reads .env)", (rc != 0, "MIGRATION_DATABASE_URL" in out), (True, True))
@@ -2206,6 +2234,204 @@ def model_health_049(srv, r):
     conn.close()
 
 
+def grants_050_and_marker_038(srv, r):
+    """050: service_role narrowed to SELECT, INSERT on 021's table. 038_saved_llm_models: the shape-based marker."""
+    import migrate  # noqa: E402  (markers only)
+    db = DB_PREFIX + "g050"
+    conn = srv.fresh_db(db)
+    cur = conn.cursor()
+    print("### 1n. Migration 050 (021 grants) and the 038_saved_llm_models marker")
+    name = "050_llm_health_check_history_service_role_grants.sql"
+    m050, m038 = migrate.PENDING[name][0], migrate.PENDING["038_saved_llm_models.sql"][0]
+    t = "public.llm_health_check_history"
+    privs = ("select string_agg(p, ',' order by p) from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE',"
+             f"'REFERENCES','TRIGGER']) p where has_table_privilege('service_role', '{t}', p)")
+    r.ok("050 and 038 markers read not applied (no crash) on an empty database", (one(cur, m050), one(cur, m038)), (False, False))
+    rc, err = srv.psql_file(db, MIGRATIONS / name)
+    r.ok("050 without 021 fails (RAISE: apply 021 first) and creates nothing", (rc != 0, "RAISE" in err, one(cur, m050)), (True, True, False))
+    for m in APPLIED:
+        if m == "SEED":
+            cur.execute(SEED_ADMIN)
+            continue
+        rc, err = srv.psql_file(db, MIGRATIONS / m)
+        assert rc == 0, (m, err)
+    r.ok("038 marker reads applied on a 000-built database (000 creates the same table)", one(cur, m038), True)
+    rc, err = srv.psql_file(db, MIGRATIONS / "021_llm_health_check_history.sql")
+    assert rc == 0, err
+    cur.execute(f"INSERT INTO {t} (provider_id, display_name, status) VALUES ('groq', 'Groq', 'healthy')")
+    before_rows = one(cur, f"select md5(string_agg(x::text, ',')) from {t} x")
+    r.ok("021 alone: service_role keeps every privilege; 050 marker reads not applied",
+         (one(cur, privs), one(cur, m050)), ("DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE", False))
+    for run in (1, 2):
+        rc, err = srv.psql_file(db, MIGRATIONS / name)
+        r.ok(f"050 run {run}: applies cleanly (idempotent)", (rc, err), (0, ""))
+    r.ok("050: service_role has SELECT and INSERT only, anon/authenticated nothing, rows and policy unchanged, marker applied",
+         (one(cur, privs), one(cur, f"select has_table_privilege('anon', '{t}', 'SELECT') or "
+                                    f"has_table_privilege('authenticated', '{t}', 'SELECT')"),
+          one(cur, f"select md5(string_agg(x::text, ',')) from {t} x") == before_rows,
+          one(cur, f"select count(*) from pg_policies where tablename = 'llm_health_check_history'"), one(cur, m050)),
+         ("INSERT,SELECT", False, True, 1, True))
+    r.ok("050: as service_role the backend's insert and read still work; update, delete, truncate are refused",
+         (as_role(cur, "service_role", f"INSERT INTO {t} (provider_id, display_name, status) VALUES ('x', 'X', 'unknown')"),
+          as_role(cur, "service_role", f"SELECT count(*) FROM {t}"),
+          as_role(cur, "service_role", f"UPDATE {t} SET status = 'unknown'"),
+          as_role(cur, "service_role", f"DELETE FROM {t}"),
+          as_role(cur, "service_role", f"TRUNCATE {t}")),
+         ("allowed", "allowed", "InsufficientPrivilege", "InsufficientPrivilege", "InsufficientPrivilege"))
+    cur.execute(rollback_sql(name, "-- Rollback"))
+    r.ok("050 rollback restores the pre-050 Development privileges (marker reads not applied again)",
+         (one(cur, privs), one(cur, m050)), ("INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE", False))
+
+    # 038 marker: the shape, under other names (inferxe_Development's copy), and what must make it read not applied.
+    s = "public.saved_llm_models"
+    cur.execute(f"DROP TABLE {s}")
+    r.ok("038 marker reads not applied without the table", one(cur, m038), False)
+    cur.execute(f"""
+      CREATE TABLE {s} (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        user_id text NOT NULL REFERENCES public.profiles(user_id) ON DELETE CASCADE,
+        model_id text NOT NULL CHECK (char_length(model_id) >= 1 AND char_length(model_id) <= 300),
+        model_name text NOT NULL CHECK (char_length(model_name) >= 1 AND char_length(model_name) <= 200),
+        provider text NOT NULL CHECK (char_length(provider) >= 1 AND char_length(provider) <= 120),
+        playground_model_id text CHECK (playground_model_id IS NULL OR char_length(playground_model_id) BETWEEN 1 AND 300),
+        created_at timestamptz DEFAULT now() NOT NULL,
+        CONSTRAINT saved_llm_models_user_model_unique UNIQUE (user_id, model_id));
+      REVOKE ALL ON TABLE {s} FROM PUBLIC, anon, authenticated;
+      GRANT ALL ON TABLE {s} TO service_role;""")
+    r.ok("038 marker: a table without RLS reads not applied", one(cur, m038), False)
+    cur.execute(f"ALTER TABLE {s} ENABLE ROW LEVEL SECURITY")
+    r.ok("038 marker reads applied on inferxe_Development's shape (other constraint names, char_length checks)",
+         one(cur, m038), True)
+    for label, breaking in (("anon can read", f"GRANT SELECT ON {s} TO anon"),
+                            ("service_role cannot delete (the API's DELETE)", f"REVOKE DELETE ON {s} FROM service_role"),
+                            ("the FK does not cascade", f"ALTER TABLE {s} DROP CONSTRAINT saved_llm_models_user_id_fkey, "
+                             "ADD FOREIGN KEY (user_id) REFERENCES public.profiles(user_id)"),
+                            ("the unique (user_id, model_id) is gone", f"ALTER TABLE {s} DROP CONSTRAINT saved_llm_models_user_model_unique"),
+                            ("a CHECK is gone", f"ALTER TABLE {s} DROP CONSTRAINT saved_llm_models_provider_check"),
+                            ("a column type differs", f"ALTER TABLE {s} ALTER COLUMN model_name TYPE varchar(200)")):
+        cur.execute("BEGIN")
+        cur.execute(breaking)
+        got = one(cur, m038)
+        cur.execute("ROLLBACK")
+        r.ok(f"038 marker reads not applied when {label}", got, False)
+    rc, err = srv.psql_file(db, MIGRATIONS / "038_saved_llm_models.sql")
+    r.ok("038 re-runs over that table (no-op) and the marker still reads applied", (rc, one(cur, m038)), (0, True))
+    conn.close()
+
+
+def coupon_045(srv, r):
+    """045: coupon_reserve / attach / release. Limits, idempotency, error codes, concurrency, grants."""
+    import threading
+    db = DB_PREFIX + "cpn045"
+    conn = srv.fresh_db(db)
+    cur = conn.cursor()
+    print("### 1o. Migration 045: coupon reservation")
+    for m in APPLIED + PROPOSED:
+        if m == "SEED":
+            cur.execute(SEED_ADMIN)
+            continue
+        rc, err = srv.psql_file(db, MIGRATIONS / m)
+        assert rc == 0, (m, err)
+    cur.execute("""
+      INSERT INTO public.profiles (user_id, email, full_name) VALUES
+        ('c-a', 'ca@example.test', 'A'), ('c-b', 'cb@example.test', 'B');
+      INSERT INTO public.profiles (user_id, email, full_name)
+        SELECT 'c-n' || g, 'cn' || g || '@example.test', 'N' FROM generate_series(1, 8) g;
+      INSERT INTO public.coupons (code, discount_type, discount_value, max_discount_inr, min_subtotal_inr, max_uses,
+                                  per_user_limit, valid_from, valid_until, is_active, portal_scope) VALUES
+        ('PCT', 'percent', 12.5, 50, 100, NULL, 2, now() - interval '1 day', NULL, true, 'gpu'),
+        ('FLAT', 'flat_inr', 500, NULL, 0, NULL, NULL, now() - interval '1 day', NULL, true, 'all'),
+        ('CAP3', 'flat_inr', 10, NULL, 0, 3, NULL, now() - interval '1 day', NULL, true, 'gpu'),
+        ('OFF', 'flat_inr', 10, NULL, 0, NULL, NULL, now() - interval '1 day', NULL, false, 'gpu'),
+        ('LLMONLY', 'flat_inr', 10, NULL, 0, NULL, NULL, now() - interval '1 day', NULL, true, 'llm'),
+        ('LATER', 'flat_inr', 10, NULL, 0, NULL, NULL, now() + interval '1 day', NULL, true, 'gpu'),
+        ('GONE', 'flat_inr', 10, NULL, 0, NULL, NULL, now() - interval '2 day', now() - interval '1 day', true, 'gpu');
+    """)
+
+    def reserve(user, code, base, key, scope="gpu", c=cur):
+        try:
+            c.execute("select redemption_id::text, coupon_code, discount_amount_inr::text, created "
+                      "from coupon_reserve(%s, %s, %s, %s, %s)", (user, code, base, key, scope))
+            return c.fetchone()
+        except psycopg2.Error as e:
+            return e.pgcode
+
+    first = reserve("c-a", " pct ", 1000, "k1")
+    r.ok("045: percent discount capped by max_discount_inr, code normalised, created", first[1:], ("PCT", "50.00", True))
+    r.ok("045: percent rounds half-up to paise below the cap (12.5% of 100.04 = 12.505 -> 12.51)",
+         reserve("c-b", "PCT", "100.04", "k1")[2], "12.51")
+    r.ok("045: flat discount never exceeds the base; 'all' scope serves llm", reserve("c-a", "FLAT", "200.00", "f1", "llm")[2:], ("200.00", True))
+    r.ok("045: repeating the same user + key returns the same redemption (created = false)",
+         reserve("c-a", "PCT", 1000, "k1"), (first[0], "PCT", "50.00", False))
+    r.ok("045: same key with another code or another amount is refused (IXC06)",
+         (reserve("c-a", "FLAT", 1000, "k1"), reserve("c-a", "PCT", 200, "k1")), ("IXC06", "IXC06"))
+    r.ok("045: unknown, inactive, out-of-scope (IXC01); not yet / expired (IXC02); below minimum (IXC03)",
+         (reserve("c-a", "NOPE", 100, "e1"), reserve("c-a", "OFF", 100, "e2"), reserve("c-a", "LLMONLY", 100, "e3"),
+          reserve("c-a", "LATER", 100, "e4"), reserve("c-a", "GONE", 100, "e5"), reserve("c-a", "PCT", "99.99", "e6")),
+         ("IXC01", "IXC01", "IXC01", "IXC02", "IXC02", "IXC03"))
+    r.ok("045: invalid input is refused (22023): no user, no key, zero / fractional-paise base, bad scope",
+         (reserve(None, "PCT", 100, "x"), reserve("c-a", "PCT", 100, ""), reserve("c-a", "PCT", 0, "x"),
+          reserve("c-a", "PCT", "100.001", "x"), reserve("c-a", "PCT", 100, "x", "cpu")),
+         ("22023", "22023", "22023", "22023", "22023"))
+    second = reserve("c-a", "PCT", 400, "k2")
+    r.ok("045: per_user_limit 2 -> the third live reservation is refused (IXC05)",
+         (second[3], reserve("c-a", "PCT", 400, "k3")), (True, "IXC05"))
+    cur.execute("select coupon_release_redemption('c-a', %s), coupon_release_redemption('c-a', %s), "
+                "coupon_release_redemption('c-b', %s)", (second[0], second[0], first[0]))
+    r.ok("045: release frees a reservation once (repeat false); another user cannot release it", cur.fetchone(), (True, False, False))
+    r.ok("045: after the release the user may reserve again; the released key cannot be reused (IXC06)",
+         (reserve("c-a", "PCT", 400, "k3")[3], reserve("c-a", "PCT", 400, "k2")), (True, "IXC06"))
+    cur.execute("UPDATE public.coupon_redemptions SET created_at = now() - interval '2 hours' "
+                "WHERE user_id = 'c-a' AND reservation_key = 'k3'")
+    r.ok("045: an unlinked reservation older than 1 hour stops counting", reserve("c-a", "PCT", 400, "k4")[3], True)
+
+    cur.execute("INSERT INTO public.deployments (id, user_id, name, model_name, gpu_model, status) VALUES "
+                "('00000000-0000-4000-8000-00000000d001', 'c-a', 'd', 'm', 'L4', 'stopped'), "
+                "('00000000-0000-4000-8000-00000000d002', 'c-a', 'd', 'm', 'L4', 'stopped')")
+    d1, d2 = "00000000-0000-4000-8000-00000000d001", "00000000-0000-4000-8000-00000000d002"
+    cur.execute("select coupon_attach_redemption('c-a', %s, %s), coupon_attach_redemption('c-a', %s, %s), "
+                "coupon_attach_redemption('c-a', %s, %s), coupon_attach_redemption('c-b', %s, %s)",
+                (first[0], d1, first[0], d1, first[0], d2, first[0], d1))
+    r.ok("045: attach links once, repeats idempotently, never re-links to another deployment or for another user",
+         cur.fetchone(), (True, True, False, False))
+    cur.execute("UPDATE public.coupon_redemptions SET created_at = now() - interval '2 hours' WHERE id = %s", (first[0],))
+    r.ok("045: a linked reservation keeps counting after 1 hour (per_user_limit reached again: IXC05)",
+         reserve("c-a", "PCT", 400, "k5"), "IXC05")
+    cur.execute("select coupon_release_redemption('c-a', %s)", (first[0],))
+    cur.execute("UPDATE public.coupon_redemptions SET status = 'applied' WHERE reservation_key = 'k4'")
+    cur.execute("select coupon_release_redemption('c-a', id) from public.coupon_redemptions WHERE reservation_key = 'k4'")
+    r.ok("045: an applied redemption cannot be released", cur.fetchone()[0], False)
+
+    got, start = [], threading.Barrier(8)
+
+    def worker(i):
+        with srv.connect(db) as c, c.cursor() as k:
+            start.wait()
+            res = reserve(f"c-n{i + 1}", "CAP3", 100, f"cap-{i}", c=k)
+            c.commit()
+            got.append(res if isinstance(res, str) else "ok")
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    r.ok("045: 8 concurrent reservations of a max_uses 3 coupon: exactly 3 succeed, 5 get IXC04",
+         (got.count("ok"), got.count("IXC04"), one(cur, "select count(*) from coupon_redemptions where coupon_code = 'CAP3'")),
+         (3, 5, 3))
+
+    sig = ("coupon_reserve('c-a', 'FLAT', 100, 'g1')", "coupon_attach_redemption('c-a', gen_random_uuid(), NULL, NULL)",
+           "coupon_release_redemption('c-a', gen_random_uuid())")
+    r.ok("045: anon and authenticated cannot execute the three functions; service_role can",
+         [(as_role(cur, "anon", f"select {f}"), as_role(cur, "authenticated", f"select {f}"),
+           as_role(cur, "service_role", f"select {f}")) for f in sig],
+         [("InsufficientPrivilege", "InsufficientPrivilege", "allowed")] * 3)
+    r.ok("045: the three functions are SECURITY DEFINER with an empty search_path",
+         one(cur, "select count(*) from pg_proc where proname in ('coupon_reserve', 'coupon_attach_redemption', "
+                  "'coupon_release_redemption') and prosecdef and proconfig = array['search_path=\"\"']"), 3)
+    conn.close()
+
+
 def gpu_014_production_shaped(srv, r):
     print("### 2. Migration 014 on a production-shaped gpu_health_history (ORM-created, as in production)")
     from sqlalchemy import create_engine, text
@@ -2442,6 +2668,8 @@ def main():
         catalogue_042_043(srv, results)
         capacity_048(srv, results)
         model_health_049(srv, results)
+        grants_050_and_marker_038(srv, results)
+        coupon_045(srv, results)
         gpu_014_production_shaped(srv, results)
         gpu_014_from_010(srv, results)
         baseline_noop(srv, results, workdir)
@@ -2449,7 +2677,7 @@ def main():
         pending_on_production_schema(srv, results, args.production_schema_dump)
     finally:
         if not args.keep:
-            for name in ("recovery", "016", "017", "tool", "billing", "res037", "limit042", "cat043", "cap048", "mh049", "014", "014b", "noop", "prodcopy"):
+            for name in ("recovery", "016", "017", "tool", "billing", "res037", "limit042", "cat043", "cap048", "mh049", "g050", "cpn045", "014", "014b", "noop", "prodcopy"):
                 try:
                     srv.drop_db(DB_PREFIX + name)
                 except psycopg2.Error:

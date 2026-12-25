@@ -1183,8 +1183,8 @@ export default function ProviderOverviewSection({
                               <button
                                 type="button"
                                 className="mw-secondary mw-btn-danger-outline"
-                                disabled={isBusy || selectedProvider.status === 'inactive'}
-                                title="Hide this provider from customers"
+                                disabled={isBusy || selectedProvider.status === 'inactive' || selectedProvider.status === 'suspended'}
+                                title={selectedProvider.status === 'suspended' ? 'This provider is already suspended' : 'Hide this provider from customers'}
                                 onClick={() => void handleOperationalStatusChange(selectedProvider, 'inactive')}
                               >
                                 <XCircle size={14} />
