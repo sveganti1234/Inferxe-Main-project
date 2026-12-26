@@ -16,6 +16,9 @@ from .core.types import LlmHealthStatus, LlmSystemHealthReport
 from .schemas import (
     LlmHealthCheckRequest,
     LlmHealthHistoryResponse,
+    LlmModelHealthHistoryResponse,
+    LlmModelHealthLatestResponse,
+    LlmModelHealthSummary,
     LlmProviderHealthSummary,
     LlmSystemHealthSummaryResponse,
 )
@@ -88,6 +91,10 @@ def get_latest_provider_health(
 @router.post("/check", response_model=LlmSystemHealthReport)
 async def run_llm_health_check(
     body: Optional[LlmHealthCheckRequest] = None,
+    include_models: bool = Query(
+        default=False,
+        description="Also check each listed model (model listing only; chat probes stay off unless enabled in thresholds)",
+    ),
     service: LlmHealthService = Depends(get_llm_health_service),
 ) -> LlmSystemHealthReport:
     """Trigger an on-demand health check across registered LLM providers.
@@ -99,8 +106,43 @@ async def run_llm_health_check(
     return await service.check_all(
         include_disabled=req.include_disabled,
         include_unconfigured=req.include_unconfigured,
+        include_models=include_models,
         persist=req.persist_history,
     )
+
+
+@router.get("/models", response_model=LlmModelHealthLatestResponse)
+def get_latest_model_health(
+    provider_id: Optional[str] = Query(default=None, max_length=64),
+    db: Session = Depends(get_db),
+    service: LlmHealthService = Depends(get_llm_health_service),
+) -> LlmModelHealthLatestResponse:
+    """Latest persisted health record for every checked model (optionally one provider's)."""
+    items = [LlmModelHealthSummary(**row) for row in service.get_latest_model_statuses(provider_id=provider_id, db=db)]
+    return LlmModelHealthLatestResponse(total_models=len(items), items=items)
+
+
+@router.get("/models/history", response_model=LlmModelHealthHistoryResponse)
+def get_model_health_history(
+    provider_id: Optional[str] = Query(default=None, max_length=64),
+    model_id: Optional[str] = Query(default=None, max_length=160),
+    status_filter: Optional[str] = Query(default=None, alias="status", max_length=32),
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    service: LlmHealthService = Depends(get_llm_health_service),
+) -> LlmModelHealthHistoryResponse:
+    """Paginated model-level health history, newest first."""
+    rows = service.get_model_history(
+        provider_id=provider_id,
+        model_id=model_id,
+        status=status_filter,
+        limit=limit,
+        offset=offset,
+        db=db,
+    )
+    items = [LlmModelHealthSummary(**row) for row in rows]
+    return LlmModelHealthHistoryResponse(total_returned=len(items), limit=limit, offset=offset, items=items)
 
 
 @router.get("/history", response_model=LlmHealthHistoryResponse)

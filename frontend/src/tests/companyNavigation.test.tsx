@@ -82,15 +82,17 @@ describe('Continuous Company page, Scroll Spy, and Contact', () => {
     expect(dropdownButtons).toEqual(['Product', 'Pricing'])
   })
 
-  it('renders all 7 modules in exact order on one continuous Company page with Overview active at top', async () => {
+  it('renders all 9 sections in exact order with the 7-item sidebar on one continuous Company page with Overview active at top', async () => {
     await renderApp('/company')
-    expect(await waitFor(() => host.querySelectorAll('.company-section').length === 7)).toBe(true)
+    expect(await waitFor(() => host.querySelectorAll('.company-section').length === 9)).toBe(true)
 
     const sectionIds = Array.from(host.querySelectorAll('.company-section')).map((el) => el.id)
     expect(sectionIds).toEqual([
       'overview',
+      'our-products',
       'about-inferxe',
       'how-it-works',
+      'why-inferxe',
       'customer-stories',
       'support',
       'product-updates',
@@ -100,11 +102,11 @@ describe('Continuous Company page, Scroll Spy, and Contact', () => {
     const sidebarLabels = Array.from(host.querySelectorAll('.company-sidebar__link')).map((el) => el.textContent?.trim())
     expect(sidebarLabels).toEqual([
       'Overview',
-      'About Inferxe',
+      'Products',
       'How It Works',
-      'Customer Stories',
-      'Support',
-      'Product Updates',
+      'Why Inferxe',
+      'Resources',
+      'About',
       'Contact',
     ])
 
@@ -116,12 +118,14 @@ describe('Continuous Company page, Scroll Spy, and Contact', () => {
 
   it('automatically updates active sidebar item via Scroll Spy when scrolling down and up, and activates Contact at bottom', async () => {
     await renderApp('/company')
-    expect(await waitFor(() => host.querySelectorAll('.company-section').length === 7)).toBe(true)
+    expect(await waitFor(() => host.querySelectorAll('.company-section').length === 9)).toBe(true)
 
     const sectionTops: Record<string, number> = {
       overview: 420,
+      'our-products': 650,
       'about-inferxe': 900,
       'how-it-works': 1600,
+      'why-inferxe': 1950,
       'customer-stories': 2300,
       support: 2800,
       'product-updates': 3400,
@@ -157,21 +161,21 @@ describe('Continuous Company page, Scroll Spy, and Contact', () => {
       })
     }
 
-    // Scroll down into About Inferxe
+    // Scroll down into About Inferxe (sidebar label 'About')
     await scrollToY(800)
-    expect(host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim()).toBe('About Inferxe')
+    expect(host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim()).toBe('About')
 
     // Scroll down into How It Works
     await scrollToY(1500)
     expect(host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim()).toBe('How It Works')
 
-    // Scroll down into Support
+    // Scroll down into Support (grouped under 'Resources')
     await scrollToY(2700)
-    expect(host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim()).toBe('Support')
+    expect(host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim()).toBe('Resources')
 
     // Scroll UP back to About Inferxe
     await scrollToY(820)
-    expect(host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim()).toBe('About Inferxe')
+    expect(host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim()).toBe('About')
 
     // Scroll to the very bottom -> Contact must activate
     await scrollToY(4000)
@@ -195,19 +199,19 @@ describe('Continuous Company page, Scroll Spy, and Contact', () => {
       )
     })
 
-    expect(await waitFor(() => host.querySelectorAll('.company-section').length === 7)).toBe(true)
+    expect(await waitFor(() => host.querySelectorAll('.company-section').length === 9)).toBe(true)
 
     const scrollSpy = vi.mocked(Element.prototype.scrollIntoView)
     scrollSpy.mockClear()
 
-    // Click Product Updates in the sidebar
-    const updatesLink = host.querySelector<HTMLAnchorElement>('.company-sidebar a[href="#product-updates"]')!
+    // Click Resources in the sidebar (it links to the first grouped section, Customer Stories)
+    const resourcesLink = host.querySelector<HTMLAnchorElement>('.company-sidebar a[href="#customer-stories"]')!
     await act(async () => {
-      updatesLink.click()
+      resourcesLink.click()
     })
 
-    expect(host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim()).toBe('Product Updates')
-    expect(window.location.hash).toBe('#product-updates')
+    expect(host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim()).toBe('Resources')
+    expect(window.location.hash).toBe('#customer-stories')
     expect(scrollSpy).toHaveBeenCalled()
 
     // Browser Back returns to initial Company state
@@ -220,16 +224,16 @@ describe('Continuous Company page, Scroll Spy, and Contact', () => {
   })
 
   it.each([
-    ['/company/about', 'about-inferxe', 'About Inferxe'],
+    ['/company/about', 'about-inferxe', 'About'],
     ['/company/how-it-works', 'how-it-works', 'How It Works'],
-    ['/company/customer-stories', 'customer-stories', 'Customer Stories'],
-    ['/company/support', 'support', 'Support'],
-    ['/company/updates', 'product-updates', 'Product Updates'],
+    ['/company/customer-stories', 'customer-stories', 'Resources'],
+    ['/company/support', 'support', 'Resources'],
+    ['/company/updates', 'product-updates', 'Resources'],
   ])('redirects legacy route %s to /company#%s with %s highlighted', async (legacyPath, expectedHash, expectedLabel) => {
     await renderApp(legacyPath)
     const ok = await waitFor(
       () =>
-        host.querySelectorAll('.company-section').length === 7 &&
+        host.querySelectorAll('.company-section').length === 9 &&
         host.querySelector('.company-sidebar__link.is-active')?.textContent?.trim() === expectedLabel,
     )
     expect(ok, `${legacyPath} did not redirect to #${expectedHash}`).toBe(true)
@@ -240,8 +244,8 @@ describe('Continuous Company page, Scroll Spy, and Contact', () => {
     await renderApp('/company/does-not-exist')
     const ok = await waitFor(
       () =>
-        host.querySelector('main h1')?.getAttribute('aria-label') === 'The decision layer for GPU compute.' &&
-        host.querySelectorAll('.company-section').length === 7,
+        host.querySelector('main h1')?.getAttribute('aria-label') === 'One platform for GPU compute and LLM inference.' &&
+        host.querySelectorAll('.company-section').length === 9,
     )
     expect(ok).toBe(true)
   })

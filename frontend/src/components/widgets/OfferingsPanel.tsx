@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useMotionValueEvent, useScroll } from 'framer-motion'
-import { ArrowRight, BarChart3, Cpu, Layers, ShieldCheck, type LucideIcon } from 'lucide-react'
+import { ArrowRight, BarChart3, Cpu, MessageSquareCode, ShieldCheck, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ConsolePreview, type ConsolePreviewTab } from './ConsolePreview'
@@ -32,13 +32,13 @@ const OFFERINGS: Offering[] = [
   },
   {
     id: 'inference',
-    rail: 'Unified inference',
-    kicker: 'one API',
-    icon: Layers,
-    title: 'One API. Many GPU providers.',
-    body: 'Describe the workload once. Inferxe places it through provider adapters so your applications stay on a single OpenAPI-first control plane.',
-    bullets: ['OpenAPI-first developer API', 'adapter contract per provider', 'same plane for click and automate'],
-    cta: { label: 'See the platform', to: '/platform' },
+    rail: 'LLM Portal',
+    kicker: 'pay per token',
+    icon: MessageSquareCode,
+    title: 'Many models. One API key.',
+    body: 'Call hosted LLMs from Groq, OpenRouter, Gemini and Cerebras through one OpenAI-compatible API. Try any model in the Playground first; every request is charged per token from the same wallet as your GPUs.',
+    bullets: ['model catalogue with ₹ per 1M tokens', 'Playground with file attachments', 'request history and per-token billing'],
+    cta: { label: 'Explore the LLM Portal', to: '/llm-portal' },
     consoleTab: 'overview',
   },
   {
@@ -59,7 +59,7 @@ const OFFERINGS: Offering[] = [
     icon: ShieldCheck,
     title: 'Spend you can explain.',
     body: 'Wallet balance, verified month spend and estimated burn sit next to every placement. Policy-aware routing can also pin region and residency for India-first workloads.',
-    bullets: ['wallet + verified debits', 'est. burn and runway', 'region & residency as constraints'],
+    bullets: ['one wallet for GPU hours and LLM tokens', 'est. burn and runway', 'region & residency as constraints'],
     cta: { label: 'View pricing', to: '/pricing' },
     consoleTab: 'billing',
   },
@@ -67,7 +67,7 @@ const OFFERINGS: Offering[] = [
 
 /**
  * Scroll-driven offerings: the panel stays sticky while the visitor scrolls through
- * each frame (GPU marketplace → Unified inference → Deployments → Billing & wallet).
+ * each frame (GPU marketplace → LLM Portal → Deployments → Billing & wallet).
  * Clicking a rail item also jumps to that frame.
  */
 export function OfferingsPanel() {

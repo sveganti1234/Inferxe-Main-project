@@ -1006,6 +1006,90 @@ describe('ProviderOverviewSection', () => {
     expect(activate.disabled).toBe(true)
     expect(ops.textContent).toContain('Activation is available once onboarding is approved.')
   })
+
+  it('Deactivate stores "suspended" (042): the drawer shows Suspended and Deactivate is then disabled', async () => {
+    const approved = { ...sampleProvider, onboarding_status: 'approved' as const, status: 'active' as const }
+    let current: Omit<typeof approved, 'status'> & { status: 'active' | 'suspended' } = approved
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === `/api/admin/providers/${approved.id}/operational-status` && method === 'POST') {
+        current = { ...approved, status: 'suspended' as const }  // the backend stores Deactivate ('inactive') as 'suspended'
+        return jsonResponse(200, { ok: true, provider: current })
+      }
+      if (url === `/api/admin/providers/${approved.id}`) return jsonResponse(200, { ok: true, provider: current })
+      return jsonResponse(200, {
+        ok: true,
+        providers: [current],
+        total: 1,
+        counts: { total: 1, draft: 0, submitted: 0, under_review: 0, approved: 1, rejected: 0 },
+        pagination: { limit: 10, offset: 0, total: 1 },
+      })
+    })
+    const flash = vi.fn()
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <ProviderOverviewSection listings={[]} money={(v) => `₹${v ?? 0}`} flash={flash} isSuperAdmin={true} />
+        </MemoryRouter>,
+      )
+    })
+    await flushUi()
+    await act(async () => { (host.querySelector('.mw-provider-row') as HTMLElement).click() })
+    await flushUi()
+
+    const deactivate = () => [...host.querySelector('[aria-label="Operational Information"]')!.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Deactivate') as HTMLButtonElement
+    expect(deactivate().disabled).toBe(false)
+    await act(async () => { deactivate().click() })
+    await flushUi()
+
+    const call = mockFetch.mock.calls.find(([u]) => String(u).endsWith('/operational-status'))!
+    expect(JSON.parse(String(call[1]?.body))).toEqual({ status: 'inactive' })
+    const ops = host.querySelector('[aria-label="Operational Information"]')!
+    expect(ops.querySelector('.mw-status--suspended')?.textContent).toBe('Suspended')
+    expect(flash).toHaveBeenCalledWith('Operational status updated', expect.stringContaining('Suspended'))
+    expect(deactivate().disabled).toBe(true)
+    expect(deactivate().title).toBe('This provider is already suspended')
+  })
+
+  it('shows the 409 STATUS_CONFLICT message when a status change conflicts, without a fake success', async () => {
+    const approved = { ...sampleProvider, onboarding_status: 'approved' as const, status: 'active' as const }
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/operational-status') && (init?.method || 'GET').toUpperCase() === 'POST') {
+        return jsonResponse(409, {
+          ok: false,
+          code: 'STATUS_CONFLICT',
+          error: 'This provider status change conflicts with its current status. Reload the provider and try again.',
+        })
+      }
+      if (url === `/api/admin/providers/${approved.id}`) return jsonResponse(200, { ok: true, provider: approved })
+      return jsonResponse(200, {
+        ok: true, providers: [approved], total: 1,
+        counts: { total: 1, draft: 0, submitted: 0, under_review: 0, approved: 1, rejected: 0 },
+        pagination: { limit: 10, offset: 0, total: 1 },
+      })
+    })
+    const flash = vi.fn()
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <ProviderOverviewSection listings={[]} money={(v) => `₹${v ?? 0}`} flash={flash} isSuperAdmin={true} />
+        </MemoryRouter>,
+      )
+    })
+    await flushUi()
+    await act(async () => { (host.querySelector('.mw-provider-row') as HTMLElement).click() })
+    await flushUi()
+    const ops = host.querySelector('[aria-label="Operational Information"]')!
+    await act(async () => {
+      ([...ops.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Maintenance') as HTMLButtonElement).click()
+    })
+    await flushUi()
+    expect(flash).toHaveBeenCalledWith('Status update failed', expect.stringContaining('conflicts with its current status'))
+    expect(flash).not.toHaveBeenCalledWith('Operational status updated', expect.anything())
+  })
 })
 
 describe('ProviderOnboardingForm Auto-Save', () => {

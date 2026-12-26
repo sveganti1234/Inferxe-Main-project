@@ -8,8 +8,8 @@ const USE_CASES = [
     id: 'chat',
     label: 'Chatbots',
     windowTitle: 'Inferxe: Interactive Chat',
-    body: 'Streaming replies depend on a fast first token. Placement keeps only GPUs that hold your model and KV cache, then ranks by TTFT within budget.',
-    link: '/how-it-works',
+    body: 'Streaming replies depend on a fast first token. Placement keeps only GPUs that hold your model and KV cache, then ranks by TTFT within budget. No GPU needed? Call a hosted chat model and pay per token.',
+    link: '/llm-portal',
   },
   {
     id: 'rag',
@@ -221,7 +221,7 @@ export function UseCaseSwitcher() {
         <div className="container uc-split">
           <div className="uc-split__left">
             <p className="uc__intro">
-              Inferxe routes every kind of inference workload across your GPU clouds.
+              Inferxe runs every kind of AI workload: on a GPU placed across your clouds, or through hosted LLMs in the LLM Portal.
             </p>
             <div className="uc-list" role="tablist" aria-label="Workloads">
               {USE_CASES.map((u, i) => {

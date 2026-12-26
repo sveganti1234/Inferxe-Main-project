@@ -17,6 +17,7 @@ export const ADMIN_ROUTE_ORDER: Record<string, number> = {
   '/dashboard/superadmin/keys': 5.8,
   '/dashboard': 6,
   '/dashboard/customers': 7,
+  '/dashboard/support': 7.5,
   '/dashboard/users': 8,
   '/dashboard/users/add': 9,
   '/dashboard/users/map': 10,

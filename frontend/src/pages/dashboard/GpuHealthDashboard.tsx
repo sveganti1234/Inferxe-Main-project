@@ -18,6 +18,7 @@ import {
   Check,
 } from 'lucide-react'
 import { DashboardLayout } from '../../components/dashboard/DashboardLayout'
+import { GpuCapacityPanel } from '../../components/dashboard/GpuCapacityPanel'
 import { usePageMeta } from '../../lib/hooks'
 import {
   fetchFleetHealth,
@@ -47,8 +48,6 @@ export default function GpuHealthDashboard() {
 
   // Active tab: 'fleet' | 'history' | 'readiness' | 'capacity'
   const [activeTab, setActiveTab] = useState<'fleet' | 'history' | 'readiness' | 'capacity'>('fleet')
-  const [capacityOverrides, setCapacityOverrides] = useState<Record<string, 'Available' | 'Paused' | 'Maintenance'>>({})
-  const [capacityNotice, setCapacityNotice] = useState<string | null>(null)
 
   // Search & Filters for Fleet
   const [searchQuery, setSearchQuery] = useState('')
@@ -185,7 +184,7 @@ export default function GpuHealthDashboard() {
     }
   }
 
-  // Filtered GPUs for Fleet Table
+  // Filtered GPUs for Fleet Table (matches backend fleetSummary.summary counts)
   const filteredGpus = useMemo(() => {
     const list = fleetSummary?.gpus || []
     return list.filter((gpu) => {
@@ -193,7 +192,11 @@ export default function GpuHealthDashboard() {
         gpu.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         gpu.gpu_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
         gpu.vendor.toLowerCase().includes(searchQuery.toLowerCase())
-      const matchesStatus = statusFilter === 'all' || gpu.health_status === statusFilter
+      const matchesStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'critical'
+          ? gpu.health_status === 'critical' || gpu.health_status === 'unavailable' || gpu.health_status === 'unknown'
+          : gpu.health_status === statusFilter)
       return matchesSearch && matchesStatus
     })
   }, [fleetSummary, searchQuery, statusFilter])
@@ -1399,153 +1402,8 @@ export default function GpuHealthDashboard() {
         )}
 
         {/* ════════════════ DIAGNOSTIC REPORT MODAL (7 CHECKS BREAKDOWN) ════════════════ */}
-        {/* TAB 4: Capacity & Health */}
-        {activeTab === 'capacity' && (() => {
-          const gpus = fleetSummary?.gpus || []
-          const getNodeStatus = (g: typeof gpus[number]): 'Available' | 'Paused' | 'Maintenance' => {
-            if (capacityOverrides[g.gpu_id]) return capacityOverrides[g.gpu_id]
-            if (g.health_status === 'critical' || g.health_status === 'unavailable') return 'Maintenance'
-            if (g.availability_status !== 'available') return 'Paused'
-            return 'Available'
-          }
-          const availableCount = gpus.filter((g) => getNodeStatus(g) === 'Available').length
-          const pausedCount = gpus.filter((g) => getNodeStatus(g) === 'Paused').length
-          const maintenanceCount = gpus.filter((g) => getNodeStatus(g) === 'Maintenance').length
-
-          return (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-              {capacityNotice && (
-                <div
-                  style={{
-                    padding: '10px 14px',
-                    borderRadius: '10px',
-                    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                    border: '1px solid rgba(16, 185, 129, 0.3)',
-                    color: '#34d399',
-                    fontSize: '13px',
-                  }}
-                >
-                  {capacityNotice}
-                </div>
-              )}
-
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                  gap: '16px',
-                }}
-              >
-                {[
-                  { label: 'Total GPU Nodes', value: `${gpus.length} GPUs`, color: 'var(--cx-text)' },
-                  { label: 'Available GPUs', value: `${availableCount} GPUs`, color: '#34d399' },
-                  { label: 'Paused GPUs', value: `${pausedCount} GPUs`, color: '#fbbf24' },
-                  { label: 'GPUs Under Maintenance', value: `${maintenanceCount} GPUs`, color: '#f87171' },
-                ].map((stat) => (
-                  <div
-                    key={stat.label}
-                    style={{
-                      backgroundColor: 'var(--cx-card-a, var(--cx-panel))',
-                      border: '1px solid var(--cx-border)',
-                      borderRadius: '12px',
-                      padding: '18px 20px',
-                    }}
-                  >
-                    <div style={{ fontSize: '12px', color: 'var(--cx-text-3)', fontWeight: 600 }}>{stat.label}</div>
-                    <div style={{ fontSize: '26px', fontWeight: 700, color: stat.color, marginTop: '8px' }}>
-                      {stat.value}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div
-                style={{
-                  backgroundColor: 'var(--cx-card-a, var(--cx-panel))',
-                  border: '1px solid var(--cx-border)',
-                  borderRadius: '12px',
-                  padding: '20px',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                  <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: 'var(--cx-text)' }}>
-                    Capacity Allocation by Node
-                  </h3>
-                  <span style={{ fontSize: '12px', color: 'var(--cx-text-3)' }}>Manage maintenance status</span>
-                </div>
-
-                {gpus.length === 0 ? (
-                  <div style={{ padding: '24px 0', textAlign: 'center', fontSize: '13px', color: 'var(--cx-text-3)' }}>
-                    No GPU nodes reported by the fleet.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                    {gpus.map((g) => {
-                      const st = getNodeStatus(g)
-                      const barWidth = st === 'Available' ? '100%' : st === 'Paused' ? '40%' : '15%'
-                      const barColor =
-                        st === 'Available' ? 'var(--cx-accent, #10b981)' : st === 'Paused' ? '#f59e0b' : '#ef4444'
-                      return (
-                        <div
-                          key={g.gpu_id}
-                          style={{
-                            padding: '14px',
-                            borderRadius: '10px',
-                            border: '1px solid var(--cx-border)',
-                            backgroundColor: 'rgba(255,255,255,0.02)',
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '13px' }}>
-                            <span style={{ color: 'var(--cx-text)', fontWeight: 600 }}>
-                              {g.name} · {g.vendor}
-                            </span>
-                            <span style={{ color: 'var(--cx-text-3)' }}>{st}</span>
-                          </div>
-                          <div
-                            style={{
-                              height: '6px',
-                              borderRadius: '999px',
-                              backgroundColor: 'rgba(255,255,255,0.08)',
-                              overflow: 'hidden',
-                              marginBottom: '10px',
-                            }}
-                          >
-                            <div style={{ width: barWidth, height: '100%', backgroundColor: barColor }} />
-                          </div>
-                          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                            {(['Available', 'Maintenance', 'Paused'] as const).map((nextStatus) => (
-                              <button
-                                key={nextStatus}
-                                type="button"
-                                onClick={() => {
-                                  setCapacityOverrides((prev) => ({ ...prev, [g.gpu_id]: nextStatus }))
-                                  setCapacityNotice(`GPU "${g.name}" set to ${nextStatus}.`)
-                                }}
-                                style={{
-                                  padding: '6px 12px',
-                                  borderRadius: '7px',
-                                  border: '1px solid var(--cx-border)',
-                                  backgroundColor:
-                                    st === nextStatus ? 'rgba(16, 185, 129, 0.16)' : 'rgba(255,255,255,0.04)',
-                                  color: st === nextStatus ? 'var(--cx-accent)' : 'var(--cx-text)',
-                                  fontSize: '12px',
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                {nextStatus === 'Paused' ? 'Pause' : `Set ${nextStatus}`}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          )
-        })()}
+        {/* TAB 4: Capacity (admin capacity overrides, migration 048) */}
+        {activeTab === 'capacity' && <GpuCapacityPanel />}
 
         {reportModalOpen && (
           <div

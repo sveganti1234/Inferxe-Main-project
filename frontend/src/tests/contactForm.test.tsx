@@ -31,7 +31,7 @@ describe('ContactForm without a delivery endpoint', () => {
     await act(async () => {
       type(host.querySelector<HTMLInputElement>('#cf-name')!, 'Ada Lovelace')
       type(host.querySelector<HTMLInputElement>('#cf-email')!, 'ada@example.com')
-      type(host.querySelector<HTMLSelectElement>('#cf-interest')!, 'Something else')
+      type(host.querySelector<HTMLSelectElement>('#cf-interest')!, 'General Enquiry')
       host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
     })
     await act(async () => {

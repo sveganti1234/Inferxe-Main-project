@@ -44,6 +44,64 @@ class GpuHealthService:
     def _is_mock_fallback_allowed() -> bool:
         return (os.getenv("GPU_HEALTH_COLLECTOR") or "auto").strip().lower() != "nvidia"
 
+    @staticmethod
+    def _is_inventory_sync_enabled() -> bool:
+        return (os.getenv("GPU_INVENTORY_SYNC_ENABLED") or "true").strip().lower() not in {"0", "false", "no", "off"}
+
+    @staticmethod
+    def _fetch_active_gpu_listings() -> List[Dict[str, Any]]:
+        try:
+            from inference.supabase_config import get_supabase_settings
+            import httpx
+            settings = get_supabase_settings()
+            headers = {
+                "apikey": settings.service_role_key,
+                "Authorization": f"Bearer {settings.service_role_key}",
+                "Content-Type": "application/json",
+            }
+            resp = httpx.get(
+                settings.rest_url("gpu_listings"),
+                headers=headers,
+                params={"select": "id,provider_id,name,gpu_model,vram,architecture,region,quantity,status", "status": "neq.unavailable"},
+                timeout=5.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data if isinstance(data, list) else []
+        except Exception as exc:
+            logger.warning("Failed to fetch gpu_listings for mock sync: %s", type(exc).__name__)
+            return []
+
+    @staticmethod
+    def _fetch_active_deployments_by_listing() -> Optional[Dict[str, int]]:
+        try:
+            from inference.supabase_config import get_supabase_settings
+            import httpx
+            settings = get_supabase_settings()
+            headers = {
+                "apikey": settings.service_role_key,
+                "Authorization": f"Bearer {settings.service_role_key}",
+                "Content-Type": "application/json",
+            }
+            resp = httpx.get(
+                settings.rest_url("deployments"),
+                headers=headers,
+                params={"select": "listing_id,status", "status": "in.(provisioning,running)", "listing_id": "not.is.null"},
+                timeout=5.0,
+            )
+            resp.raise_for_status()
+            rows = resp.json()
+            counts: Dict[str, int] = {}
+            if isinstance(rows, list):
+                for r in rows:
+                    lid = str(r.get("listing_id") or "").strip()
+                    if lid:
+                        counts[lid] = counts.get(lid, 0) + 1
+            return counts
+        except Exception as exc:
+            logger.warning("Failed to fetch active deployments for mock sync: %s", type(exc).__name__)
+            return None
+
     def _get_mock_engine(self, include_test_fixtures: bool = False) -> Optional[GpuHealthEngine]:
         """Return a reused mock fallback engine unless nvidia-only mode is forced."""
         if not self._is_mock_fallback_allowed():
@@ -80,7 +138,7 @@ class GpuHealthService:
     def _is_legacy_sql_configured() -> bool:
         try:
             from inference.database import LEGACY_SQL_CONFIGURED
-            return bool(LEGACY_SQL_CONFIGURED)
+            return LEGACY_SQL_CONFIGURED
         except Exception:
             return False
 
@@ -155,11 +213,35 @@ class GpuHealthService:
         """List health summary for all registered / detected GPUs.
         Checks real/preferred collector first; falls back to mock collector if zero devices are found.
         """
+        if self._is_inventory_sync_enabled():
+            from .collectors.mock_collector import MockGpuCollector
+            root_collector = self.engine.collector
+            mock_collectors: List[MockGpuCollector] = []
+            if isinstance(root_collector, MockGpuCollector):
+                mock_collectors.append(root_collector)
+            elif hasattr(root_collector, "collectors"):
+                for sub in getattr(root_collector, "collectors", []):
+                    if isinstance(sub, MockGpuCollector):
+                        mock_collectors.append(sub)
+            if mock_collectors:
+                listings = self._fetch_active_gpu_listings()
+                active_deps = self._fetch_active_deployments_by_listing()
+                for mc in mock_collectors:
+                    mc.sync_from_listings(listings, active_deployments_by_listing=active_deps)
+
         devices = await self.engine.detect_gpus()
         if not devices:
             mock_engine = self._get_mock_engine(include_test_fixtures=False)
             if mock_engine is not None:
                 try:
+                    if self._is_inventory_sync_enabled():
+                        from .collectors.mock_collector import MockGpuCollector
+                        if isinstance(mock_engine.collector, MockGpuCollector):
+                            mock_engine.collector.sync_from_listings(
+                                self._fetch_active_gpu_listings(),
+                                active_deployments_by_listing=self._fetch_active_deployments_by_listing(),
+                            )
+                            mock_engine.invalidate_cache()
                     mock_devices = await mock_engine.detect_gpus()
                     if mock_devices:
                         devices = mock_devices
@@ -231,6 +313,13 @@ class GpuHealthService:
             if not (gpu_id.startswith("mock-") or gpu_id.startswith("sample-gpu-")):
                 raise
             mock_engine = self._get_mock_engine(include_test_fixtures=True)
+            if mock_engine is not None and gpu_id.startswith("mock-listing-") and self._is_inventory_sync_enabled():
+                from .collectors.mock_collector import MockGpuCollector
+                if isinstance(mock_engine.collector, MockGpuCollector):
+                    mock_engine.collector.sync_from_listings(
+                        self._fetch_active_gpu_listings(),
+                        active_deployments_by_listing=self._fetch_active_deployments_by_listing(),
+                    )
             if mock_engine is None:
                 raise
             if force_refresh:
@@ -253,6 +342,13 @@ class GpuHealthService:
             if not (gpu_id.startswith("mock-") or gpu_id.startswith("sample-gpu-")):
                 raise
             mock_engine = self._get_mock_engine(include_test_fixtures=True)
+            if mock_engine is not None and gpu_id.startswith("mock-listing-") and self._is_inventory_sync_enabled():
+                from .collectors.mock_collector import MockGpuCollector
+                if isinstance(mock_engine.collector, MockGpuCollector):
+                    mock_engine.collector.sync_from_listings(
+                        self._fetch_active_gpu_listings(),
+                        active_deployments_by_listing=self._fetch_active_deployments_by_listing(),
+                    )
             if mock_engine is None:
                 raise
             return await mock_engine.check_deployment_readiness(gpu_id, requirement)
@@ -305,7 +401,7 @@ class GpuHealthService:
                 "health_status": report.overall_status.value,
                 "health_score": float(report.health_score) if report.health_score is not None else None,
                 "availability_status": report.availability_status.value,
-                "is_deployment_ready": bool(report.is_deployment_ready),
+                "is_deployment_ready": report.is_deployment_ready,
                 "summary": summary_msg,
                 "check_results": serialized_checks,
                 "metrics": metrics_snapshot,

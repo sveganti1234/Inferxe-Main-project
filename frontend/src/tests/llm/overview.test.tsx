@@ -61,6 +61,37 @@ describe('LLM portal overview', () => {
     expect(text).not.toContain('Get started')
   })
 
+  it('fills the daily chart and recent requests from real usage records', async () => {
+    const now = new Date().toISOString()
+    const rec = (id: string, model: string, cost: number, status = 'success') => ({
+      id, created_at: now, model, provider: 'groq', input_tokens: 80, output_tokens: 20, total_tokens: 100,
+      latency_ms: 300, status, cost, error_message: null,
+    })
+    mockFetch.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/api/wallet/balance')) return jsonResponse(200, { balance: 499.81, currency: 'INR', low_balance_alert_level: 'NORMAL' })
+      if (url.includes('/usage')) {
+        expect(url).toContain('include_records=true')
+        return jsonResponse(200, {
+          success: true, currency: 'INR', unbilled_inr: 0, requests: 2, successful: 1, failed: 1,
+          input_tokens: 160, output_tokens: 40, cost: 0.04, avg_latency_ms: 300,
+          by_model: { 'groq/openai/gpt-oss-20b': { requests: 2, input_tokens: 160, output_tokens: 40, cost: 0.04 } },
+          records: [rec('a', 'groq/openai/gpt-oss-20b', 0.04), rec('b', 'gemini/open', 0, 'failed')],
+        })
+      }
+      return jsonResponse(404, {})
+    })
+    await render()
+    expect(host.querySelectorAll('.ov-empty')).toHaveLength(0)
+    expect(host.querySelectorAll('.ov-chart__col')).toHaveLength(14)
+    expect(host.querySelectorAll('.ov-recent__row')).toHaveLength(2)
+    expect(host.querySelector('.ov-dot--bad')).not.toBeNull()
+    expect(host.querySelector('.ov-chart__readout')?.textContent).toContain('2 requests')
+    expect(host.textContent).not.toContain('Low balance')
+    expect(host.querySelector('.ov-ring')?.textContent).toContain('50%')
+    expect(host.querySelectorAll('.ov-fx')).toHaveLength(4)
+  })
+
   it('says the balance is unavailable instead of inventing one', async () => {
     mockFetch.mockImplementation(async () => jsonResponse(503, {}))
     await render()

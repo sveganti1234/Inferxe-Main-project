@@ -103,8 +103,15 @@ export function GpuListingCard({
         ? `Health${scoreText}`
         : 'Provider Status'
 
+  const adminCapacityStatus = String(
+    (listing as any).adminCapacityStatus || (listing as any).admin_capacity_status || '',
+  ).toLowerCase()
+  const effectiveStatus =
+    adminCapacityStatus === 'paused' || adminCapacityStatus === 'maintenance'
+      ? adminCapacityStatus
+      : listingStatus
   const healthStatus = (healthItem?.health_status || '').toLowerCase()
-  const blockedByStatus = listingStatus === 'paused' || listingStatus === 'maintenance'
+  const blockedByStatus = effectiveStatus === 'paused' || effectiveStatus === 'maintenance'
   const blockedByHealth = healthStatus === 'critical' || healthStatus === 'unavailable'
   const blockedBySample = Boolean(listing.isSample)
   const blockedByOffer = Boolean(listing.deployDisabled)
@@ -112,9 +119,9 @@ export function GpuListingCard({
   const deployLabel =
     blockedBySample
       ? 'Demo Sample — Not Deployable'
-      : listingStatus === 'maintenance'
+      : effectiveStatus === 'maintenance'
       ? 'Under Maintenance'
-      : listingStatus === 'paused'
+      : effectiveStatus === 'paused'
       ? 'Paused'
       : blockedByOffer
       ? 'No Active Provider Offer'

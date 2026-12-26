@@ -36,6 +36,7 @@ const UsersList = lazy(() => import('./pages/dashboard/UsersList'))
 const DashboardOverview = lazy(() => import('./pages/dashboard/DashboardOverview'))
 const MarketplaceWorkspace = lazy(() => import('./pages/dashboard/MarketplaceWorkspace'))
 const CustomerManagement = lazy(() => import('./pages/dashboard/CustomerManagement'))
+const AdminSupportTickets = lazy(() => import('./pages/dashboard/AdminSupportTickets'))
 const AdminKeyMonitoring = lazy(() => import('./pages/dashboard/AdminKeyMonitoring'))
 const AdminNotificationsPage = lazy(() => import('./pages/dashboard/AdminNotificationsPage'))
 const CustomerVerdeloWorkspace = lazy(() => import('./components/dashboard/CustomerVerdeloWorkspace'))
@@ -217,6 +218,7 @@ export default function App() {
               <Route path="/dashboard/gpu-health" element={<Navigate to="/dashboard/health-engine" replace />} />
               <Route path="/dashboard/llm-health" element={<Navigate to="/dashboard/health-engine?tab=llm" replace />} />
               <Route path="/dashboard/customers" element={<CustomerManagement />} />
+              <Route path="/dashboard/support" element={<AdminSupportTickets />} />
               <Route path="/dashboard/users" element={<UsersList />} />
               <Route path="/dashboard/users/add" element={<AddUser />} />
               <Route path="/dashboard/users/map" element={<MarketplaceWorkspace />} />

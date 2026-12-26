@@ -569,8 +569,9 @@ def emit_deployment_lifecycle_notification(
             )
             message = f'GPU deployment "{dep_name}" ({gpu_model}{where}) initiated.{reserve_note} Provisioning now.'
         elif event == "running":
-            # Consolidated into the initial deployment notification to avoid duplicate toasts.
-            return None
+            # The "initiated" notice only says provisioning started; without this one a customer whose GPU comes up
+            # later is never told it is ready. One per lifecycle cycle (idempotency key below), so no repeats.
+            message = f'GPU deployment "{dep_name}" ({gpu_model}{where}) is now running and ready to use.'
         elif event == "failed":
             detail = f" Reason: {reason}" if reason else ""
             message = f'Deployment "{dep_name}" ({gpu_model}{where}) failed.{detail}'

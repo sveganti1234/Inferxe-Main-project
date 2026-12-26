@@ -83,6 +83,9 @@ function mockApi(handlers: {
         listing: row({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: body!.name, provider_id: body!.provider_id }),
       })
     }
+    if (url.endsWith('/api/v1/gpu/health/capacity') && method === 'PUT') {
+      return jsonResponse(200, { ok: true, override: { status: body?.status ?? 'available', version: 1 } })
+    }
     return jsonResponse(404, { ok: false })
   })
 }
@@ -146,30 +149,16 @@ describe('GPU Listings page persistence', () => {
     expect(JSON.parse(localStorage.getItem('inferxe_admin_gpu_listings_cache_v1') || '[]')[0].id).toBe(L1)
   })
 
-  it('Pause and Maintenance are saved to the backend and the row reflects the saved state', async () => {
+  it('View Details opens the listing details modal and Pause/Maintenance buttons are not in GPU List', async () => {
     mockApi({})
     await renderPage()
-    await act(async () => button(rowEl()!, 'Pause').click())
+    expect(button(rowEl()!, 'Pause')).toBeUndefined()
+    expect(button(rowEl()!, 'Put NVIDIA L40S into maintenance')).toBeUndefined()
+    await act(async () => button(rowEl()!, 'View Details')!.click())
     await flushUi(3)
-    expect(writes()).toEqual([
-      { url: `/api/admin/data/gpu-listings/${L1}`, method: 'PATCH', body: { status: 'paused', expected_updated_at: V1 } },
-    ])
-    expect(rowEl()?.textContent).toContain('Paused')
-    expect(rowEl()?.textContent).toContain('Hidden from customers')
-
-    await act(async () => button(rowEl()!, 'Put NVIDIA L40S into maintenance').click())
-    await flushUi(3)
-    expect(writes()[1].body).toEqual({ status: 'maintenance', expected_updated_at: V2 }) // the saved row's new version
-    expect(rowEl()?.textContent).toContain('Maintenance')
-  })
-
-  it('keeps the row unchanged when the backend rejects a status change', async () => {
-    mockApi({ patch: () => jsonResponse(503, { ok: false, error: 'Database unavailable' }) })
-    await renderPage()
-    await act(async () => button(rowEl()!, 'Pause').click())
-    await flushUi(3)
-    expect(rowEl()?.textContent).toContain('Available')
-    expect(rowEl()?.textContent).toContain('In customer catalogue')
+    expect(document.body.textContent).toContain('Listing ID:')
+    await act(async () => button(document.body, 'Close')!.click())
+    await flushUi(2)
   })
 
   it('Edit saves price, quantity and status to gpu_listings, then sends the price notification', async () => {
@@ -320,15 +309,14 @@ describe('GPU Listings page persistence', () => {
     await renderPage()
 
     expect(button(panel(), 'Add GPU Listing')?.disabled).toBe(false)
-    for (const label of ['Pause', 'Put NVIDIA L40S into maintenance', 'Edit', 'Remove NVIDIA L40S']) {
+    for (const label of ['View Details', 'Edit', 'Remove NVIDIA L40S']) {
       expect(button(rowEl()!, label)?.disabled, `${role}: ${label}`).toBe(false)
     }
-    await act(async () => button(rowEl()!, 'Pause').click())
+    await act(async () => button(rowEl()!, 'View Details')!.click())
     await flushUi(3)
-    expect(rowEl()?.textContent).toContain('Paused')
-    await act(async () => button(rowEl()!, 'Publish').click())
-    await flushUi(3)
-    expect(writes().map((c) => c.body?.status)).toEqual(['paused', 'available'])
+    expect(document.body.textContent).toContain('Listing ID:')
+    await act(async () => button(document.body, 'Close')!.click())
+    await flushUi(2)
     expect(rowEl()?.textContent).toContain('In customer catalogue')
   })
 
@@ -347,5 +335,76 @@ describe('GPU Listings page persistence', () => {
     await flushUi(3)
     expect(rowEl()).toBeTruthy()
     expect(rowEl()?.textContent).toContain('140')
+  })
+})
+
+describe('GPU Listings catalogue activation (migration 043)', () => {
+  /** A stateful listings API whose GET reflects the persisted catalogue activation. */
+  function mockCatalogue(initiallyActive: boolean, catalogueResponse?: () => Response) {
+    let active = initiallyActive
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      const method = (init?.method || 'GET').toUpperCase()
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      calls.push({ url, method, body })
+      if (url === '/api/admin/data/gpu-listings' && method === 'GET') {
+        return jsonResponse(200, {
+          ok: true,
+          listings: [row({ catalogue_active: active, customer_visible: active })],
+          eligible_providers: [{ id: P1, name: 'Live DC' }],
+        })
+      }
+      if (url === `/api/admin/data/gpu-listings/${L1}/catalogue` && method === 'PATCH') {
+        if (catalogueResponse) return catalogueResponse()
+        active = body.active
+        return jsonResponse(200, { ok: true, listing: { id: L1, status: 'available', catalogue_activated_at: active ? V2 : null } })
+      }
+      return jsonResponse(404, { ok: false })
+    })
+  }
+
+  it('activation asks for confirmation, is saved, and the row shows the persisted state', async () => {
+    mockCatalogue(false)
+    await renderPage()
+    expect(rowEl()?.textContent).toContain('Hidden from customers')
+    expect(rowEl()?.textContent).toContain('Not activated for the catalogue')
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    await act(async () => button(rowEl()!, 'Activate NVIDIA L40S in the customer catalogue').click())
+    expect(writes()).toEqual([])
+    await act(async () => button(rowEl()!, 'Activate NVIDIA L40S in the customer catalogue').click())
+    await flushUi(3)
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(writes()).toEqual([{ url: `/api/admin/data/gpu-listings/${L1}/catalogue`, method: 'PATCH', body: { active: true } }])
+    expect(rowEl()?.textContent).toContain('In customer catalogue')
+    expect(button(rowEl()!, 'Deactivate NVIDIA L40S in the customer catalogue')).toBeTruthy()
+  })
+
+  it('deactivation keeps the listing and hides it from customers', async () => {
+    mockCatalogue(true)
+    await renderPage()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await act(async () => button(rowEl()!, 'Deactivate NVIDIA L40S in the customer catalogue').click())
+    await flushUi(3)
+    expect(writes()[0].body).toEqual({ active: false })
+    expect(rowEl()).toBeTruthy()
+    expect(rowEl()?.textContent).toContain('Hidden from customers')
+  })
+
+  it('a refused activation changes nothing on screen', async () => {
+    mockCatalogue(false, () => jsonResponse(409, { ok: false, code: 'MIGRATION_043_REQUIRED', error: 'Catalogue activation needs database migration 043.' }))
+    await renderPage()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await act(async () => button(rowEl()!, 'Activate NVIDIA L40S in the customer catalogue').click())
+    await flushUi(3)
+    expect(rowEl()?.textContent).toContain('Not activated for the catalogue')
+    expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/admin/data/gpu-listings')).toHaveLength(1)
+  })
+
+  it('without a known activation state (before 043) no activation control is shown', async () => {
+    mockApi({})
+    await renderPage()
+    expect(button(rowEl()!, 'Activate NVIDIA L40S in the customer catalogue')).toBeUndefined()
+    expect(button(rowEl()!, 'Deactivate NVIDIA L40S in the customer catalogue')).toBeUndefined()
   })
 })

@@ -9,7 +9,7 @@ import { useConsoleTheme } from '../../customer/shell/useConsoleTheme'
 import { CustomerToastViewport } from '../../customer/ui/CustomerToast'
 import { SidebarWalletCard } from '../../customer/ui/SidebarWalletCard'
 import { LLM_NAV } from '../navigation'
-import { LLM_PORTAL_PATH } from '../paths'
+import { LLM_PATHS, LLM_PORTAL_PATH } from '../paths'
 import { LlmWishlistProvider } from '../data/LlmWishlistContext'
 import { LlmTopbar } from './LlmTopbar'
 
@@ -126,7 +126,7 @@ export function LlmShell() {
             </button>
           </div>
 
-          {!showCollapsed && <SidebarWalletCard onNavigate={() => setMobileOpen(false)} />}
+          {!showCollapsed && <SidebarWalletCard onNavigate={() => setMobileOpen(false)} billingHref={LLM_PATHS.billing} addCreditsHref={`${LLM_PATHS.billing}?add=money`} />}
 
           <nav className="llm-nav" aria-label="LLM portal pages">
             {LLM_NAV.map((group, i) => (

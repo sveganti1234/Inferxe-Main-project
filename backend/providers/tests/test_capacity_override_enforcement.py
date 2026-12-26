@@ -121,6 +121,19 @@ class RegistryEnforcementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((others[o.offer_id].is_available, others[o.offer_id].available_quantity),
                                  (o.is_available, o.available_quantity), o.offer_id)
 
+    async def test_listed_offers_carry_the_admin_capacity_status_and_nothing_more(self) -> None:
+        self.assertTrue(all(o.admin_capacity_status is None for o in await self.registry.list_offerings()))
+        for status in ("paused", "maintenance"):
+            self._override(status)
+            offers = await self.registry.list_offerings()
+            self.assertEqual({o.admin_capacity_status for o in offers if override_key(o) == self.key}, {status})
+            self.assertTrue(all(o.admin_capacity_status is None for o in offers if override_key(o) != self.key))
+            dumped = next(o for o in offers if override_key(o) == self.key).model_dump(mode="json")
+            self.assertNotIn("reason", dumped)  # customers see the status only, never the admin's reason or identity
+            self.assertNotIn("updated_by", dumped)
+        self._override("available")
+        self.assertTrue(all(o.admin_capacity_status is None for o in await self.registry.list_offerings()))
+
     async def test_paused_and_maintenance_gpus_cannot_be_selected(self) -> None:
         base = self.key[1]
         for status in ("paused", "maintenance"):

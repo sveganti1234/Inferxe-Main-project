@@ -21,6 +21,8 @@ import { ProviderMarquee } from '../components/visuals/ProviderMarquee'
 import { INDIA_PROVIDERS, PROBLEMS } from '../data/content'
 import { GPUS } from '../data/gpus'
 import { usePageMeta } from '../lib/hooks'
+import { GpuOrLlm } from '../components/platform/LlmParts'
+import '../styles/platform.css'
 
 function Hero() {
   const leadRef = useRef<HTMLDivElement>(null)
@@ -61,9 +63,9 @@ function Hero() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
         >
-          <Link to="/platform" className="hero__pill">
+          <Link to="/llm-portal" className="hero__pill">
             <span className="hero__pill-tag">New</span>
-            <span className="hero__pill-text">Unified routing across India &amp; global GPU clouds</span>
+            <span className="hero__pill-text">LLM Portal: many models, one API key, pay per token</span>
             <ArrowRight size={14} strokeWidth={2.75} aria-hidden />
           </Link>
         </motion.div>
@@ -76,7 +78,7 @@ function Hero() {
         >
           <span className="hero__line">One API.</span>
           <span className="hero__line">
-            Many GPU <em className="hero__italic">providers.</em>
+            Many <em className="hero__italic">providers.</em>
           </span>
         </motion.h1>
 
@@ -89,7 +91,7 @@ function Hero() {
           transition={{ duration: 0.75, delay: 0.18, ease: [0.22, 1, 0.36, 1] }}
         >
           <VariableProximity
-            label="Request compute by what your workload needs. Inferxe is a unified control plane between your applications and GPU providers — placing every workload by compatibility, cost and measured performance."
+            label="Rent a GPU by what your workload needs, or call hosted LLMs and pay per token. Inferxe is one control plane between your applications and GPU and LLM providers — placing every request by compatibility, cost and measured performance."
             fromFontVariationSettings="'GRAD' 0, 'wght' 440, 'opsz' 15"
             toFontVariationSettings="'GRAD' 150, 'wght' 440, 'opsz' 32"
             highlights={['compatibility', 'cost', 'measured performance']}
@@ -127,6 +129,27 @@ function Hero() {
 }
 
 
+function GpuOrLlmSection() {
+  return (
+    <section className="section" id="gpu-or-llm">
+      <div className="container">
+        <SectionHead
+          eyebrow="Two ways to run AI"
+          title={
+            <>
+              Rent a GPU, or <span className="grad-text">just call a model.</span>
+            </>
+          }
+          lead="One account and one wallet for both. Take a whole GPU for your own model, or send prompts to hosted LLMs and pay only for the tokens you use."
+        />
+        <Reveal>
+          <GpuOrLlm />
+        </Reveal>
+      </div>
+    </section>
+  )
+}
+
 function Problem() {
   return (
     <section className="section" id="problem">
@@ -136,10 +159,10 @@ function Problem() {
           eyebrow="The problem"
           title={
             <>
-              GPU access is <span className="grad-text">fragmented</span>.
+              AI infrastructure is <span className="grad-text">fragmented</span>.
             </>
           }
-          lead="Teams turn application needs into provider-specific infrastructure decisions — before a single token is generated."
+          lead="Which GPU, which cloud, which LLM API? Teams turn application needs into provider-specific decisions before a single token is generated."
         />
         <Stagger className="grid grid-4 problem__cards">
           {PROBLEMS.map((p, i) => (
@@ -248,7 +271,7 @@ function Stats() {
   const items = [
     { to: 4, suf: '', label: 'NVIDIA GPU classes benchmarked first', sub: 'L4 · L40S · H100 · H200' },
     { to: 3, suf: '', label: 'Open-model families supported', sub: 'Qwen · Llama · Mistral' },
-    { to: 12, suf: ' wks', label: 'To a working vertical slice', sub: 'Control plane → benchmarks' },
+    { to: 4, suf: '', label: 'LLM providers behind one API key', sub: 'Groq · OpenRouter · Gemini · Cerebras' },
     { to: 1, suf: '', label: 'Adapter contract for every provider', sub: 'Catalogue · capacity · lifecycle · errors' },
   ]
   return (
@@ -318,10 +341,10 @@ function PricingTeaser() {
             <span className="eyebrow">Business model</span>
           </Reveal>
           <Reveal delay={0.06}>
-            <h2 className="h2">Platform fee on GPU consumption</h2>
+            <h2 className="h2">Platform fee on GPU hours and LLM tokens</h2>
           </Reveal>
           <Reveal delay={0.12}>
-            <p className="lead">Transparent by construction: you see what the GPU costs and what Inferxe adds.</p>
+            <p className="lead">Transparent by construction: you see what the GPU or the model costs and what Inferxe adds. LLM calls are charged per token from the same wallet.</p>
           </Reveal>
         </div>
 
@@ -372,7 +395,10 @@ function PricingTeaser() {
         <Reveal>
           <div className="center mt-3">
             <LinkButton to="/pricing" arrow>
-              Pricing & estimator
+              GPU pricing & estimator
+            </LinkButton>{' '}
+            <LinkButton to="/llm-pricing" variant="glass">
+              LLM pricing
             </LinkButton>
           </div>
         </Reveal>
@@ -382,11 +408,12 @@ function PricingTeaser() {
 }
 
 export default function Home() {
-  usePageMeta('Home', 'Inferxe is a unified control plane between your applications and GPU providers. Describe your workload; we place it by compatibility, cost and measured performance.')
+  usePageMeta('Home', 'Inferxe is one control plane between your applications and GPU and LLM providers. Rent a GPU placed by compatibility, cost and measured performance, or call hosted LLMs through one API and pay per token.')
   return (
     <>
       <ScrollProgress />
       <Hero />
+      <GpuOrLlmSection />
       <UseCaseSwitcher />
       <Problem />
       <Architecture />
@@ -396,7 +423,15 @@ export default function Home() {
       <Stats />
       <India />
       <PricingTeaser />
-      <CtaBand />
+      <CtaBand
+        eyebrow="Get started"
+        title="Rent a GPU or call a model, from one account."
+        lead="Describe what your workload needs and Inferxe places it on a compatible GPU, or skip the GPU and call hosted LLMs with one API key, paying only for the tokens you use."
+        primaryLabel="Create an account"
+        primaryTo="/signup"
+        secondaryLabel="Explore the LLM Portal"
+        secondaryTo="/llm-portal"
+      />
     </>
   )
 }

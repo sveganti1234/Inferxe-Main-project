@@ -123,6 +123,8 @@ const store = {
   gpu_listings: [...DEFAULT_GPU_LISTINGS],
   saved_gpu_listings: [],
   saved_llm_models: [],
+  support_tickets: [],
+  support_ticket_messages: [],
   deployments: [],
   deployment_events: [],
   orders: [
@@ -389,6 +391,81 @@ function sendRows(res, rows, isSingleObject, status = 200) {
   return sendResponse(res, 200, null)
 }
 
+/** PostgREST `order=col.asc,col2.desc` (nullsfirst/nullslast ignored). Stable, so equal keys keep insertion order. */
+function orderRows(rows, searchParams) {
+  const keys = (searchParams.get('order') || '').split(',').filter(Boolean).map((part) => {
+    const [column, direction] = part.split('.')
+    return [column, direction === 'desc' ? -1 : 1]
+  })
+  if (!keys.length) return rows
+  return [...rows].sort((a, b) => {
+    for (const [column, sign] of keys) {
+      const cmp = String(a[column] ?? '').localeCompare(String(b[column] ?? ''))
+      if (cmp) return cmp * sign
+    }
+    return 0
+  })
+}
+
+// Migration 050 (support_tickets, support_ticket_messages): the same checks the database enforces, answered the way
+// PostgREST answers them (400 for 23502/23514, 409 for 23503), so the API sees the same errors locally.
+const SUPPORT_TICKET_COLUMNS = ['id', 'user_id', 'portal', 'subject', 'category', 'status', 'created_at', 'updated_at']
+const SUPPORT_MESSAGE_COLUMNS = ['id', 'ticket_id', 'author_type', 'author_id', 'body', 'created_at']
+const SUPPORT_CATEGORIES = new Set(['billing', 'api_keys', 'models', 'playground', 'account', 'other'])
+const SUPPORT_STATUSES = new Set(['open', 'in_progress', 'resolved', 'closed'])
+const SUPPORT_AUTHOR_TYPES = new Set(['customer', 'admin'])
+const charLength = (value) => [...String(value)].length // PostgreSQL length() counts characters, not UTF-16 units
+
+function pickColumns(body, columns) {
+  return Object.fromEntries(columns.filter((c) => Object.hasOwn(body, c)).map((c) => [c, body[c]]))
+}
+
+function supportRowError(row, required, checks) {
+  const missing = required.find((c) => row[c] === undefined || row[c] === null)
+  if (missing) return { status: 400, code: '23502', message: `null value in column "${missing}" violates not-null constraint` }
+  const failed = checks.find(([, ok]) => !ok(row))
+  if (failed) return { status: 400, code: '23514', message: `new row violates check constraint "${failed[0]}"` }
+  return null
+}
+
+function supportTicketError(row) {
+  const error = supportRowError(row, ['user_id', 'portal', 'subject', 'category', 'status'], [
+    ['support_tickets_portal_check', (r) => r.portal === 'llm'],
+    ['support_tickets_subject_check', (r) => charLength(r.subject) >= 3 && charLength(r.subject) <= 200],
+    ['support_tickets_category_check', (r) => SUPPORT_CATEGORIES.has(r.category)],
+    ['support_tickets_status_check', (r) => SUPPORT_STATUSES.has(r.status)],
+  ])
+  if (error) return error
+  if (!store.profiles.has(String(row.user_id))) {
+    return { status: 409, code: '23503', message: 'insert or update on table "support_tickets" violates foreign key constraint "support_tickets_user_id_fkey"' }
+  }
+  return null
+}
+
+function supportMessageError(row) {
+  const error = supportRowError(row, ['ticket_id', 'author_type', 'author_id', 'body'], [
+    ['support_ticket_messages_author_type_check', (r) => SUPPORT_AUTHOR_TYPES.has(r.author_type)],
+    ['support_ticket_messages_author_id_check', (r) => charLength(r.author_id) >= 1 && charLength(r.author_id) <= 128],
+    ['support_ticket_messages_body_check', (r) => charLength(r.body) >= 1 && charLength(r.body) <= 5000],
+  ])
+  if (error) return error
+  if (!store.support_tickets.some((t) => t.id === row.ticket_id)) {
+    return { status: 409, code: '23503', message: 'insert or update on table "support_ticket_messages" violates foreign key constraint "support_ticket_messages_ticket_id_fkey"' }
+  }
+  return null
+}
+
+/** PostgREST `select=a,b,c` for plain column lists; anything else (`*`, embeds, aliases, casts) returns whole rows.
+ * shortcut: support tables only, so an API's select list decides what a customer sees locally as in production. */
+function projectColumns(rows, searchParams) {
+  const columns = (searchParams.get('select') || '*').split(',').map((c) => c.trim()).filter(Boolean)
+  if (!columns.length || columns.some((c) => !/^[a-z_][a-z0-9_]*$/.test(c))) return rows
+  return rows.map((row) => Object.fromEntries(columns.map((c) => [c, row[c] ?? null])))
+}
+
+const hasEqFilter = (searchParams) =>
+  [...searchParams.entries()].some(([column, raw]) => !RESERVED_QUERY_PARAMS.has(column) && raw.startsWith('eq.'))
+
 function sendResponse(res, status, data, headers = {}) {
   res.statusCode = status
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -619,7 +696,12 @@ export function createMockSupabaseMiddleware() {
 
       if (req.method === 'GET') {
         let matched = Array.from(store.profiles.values())
-        if (eqUserId) {
+        // user_id=in.(a,"b") from supabase-js .in() (admin support ticket list); values may be quoted.
+        const inUserIds = /^in\.\((.*)\)$/.exec(searchParams.get('user_id') || '')?.[1]
+        if (inUserIds !== undefined) {
+          const ids = new Set(inUserIds.split(',').map((v) => v.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean))
+          matched = matched.filter((p) => ids.has(p.user_id))
+        } else if (eqUserId) {
           matched = matched.filter((p) => p.user_id === eqUserId)
         }
         if (eqEmail) {
@@ -1116,6 +1198,69 @@ export function createMockSupabaseMiddleware() {
         }
         store.saved_llm_models = store.saved_llm_models.filter((item) => !doomed.has(item))
         return sendResponse(res, 200, [])
+      }
+    }
+
+    // SUPPORT TICKETS (migration 050): defaults, checks and the foreign key to profiles; updated_at set on every
+    // update (its trigger); deleting a ticket deletes its messages (ON DELETE CASCADE).
+    if (table === 'support_tickets') {
+      if (req.method === 'GET') {
+        const rows = orderRows(filterByEq(store.support_tickets, searchParams), searchParams)
+        return sendRows(res, projectColumns(rows, searchParams), isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const now = new Date().toISOString()
+        const row = {
+          id: crypto.randomUUID(), portal: 'llm', status: 'open', created_at: now, updated_at: now,
+          ...pickColumns(extractItemBody(await readJson(req)), SUPPORT_TICKET_COLUMNS),
+        }
+        const error = supportTicketError(row)
+        if (error) return sendResponse(res, error.status, { code: error.code, message: error.message, details: null, hint: null })
+        store.support_tickets.push(row)
+        return sendRows(res, projectColumns([row], searchParams), isSingleObject, 201)
+      }
+      if (req.method === 'PATCH') {
+        if (!hasEqFilter(searchParams)) return sendResponse(res, 400, { code: '21000', message: 'UPDATE requires a filter' })
+        const changes = pickColumns(await readJson(req), SUPPORT_TICKET_COLUMNS)
+        const matched = filterByEq(store.support_tickets, searchParams)
+        const now = new Date().toISOString()
+        const updated = matched.map((row) => ({ ...row, ...changes, updated_at: now }))
+        // One statement: if any row fails a check, none changes.
+        for (const row of updated) {
+          const error = supportTicketError(row)
+          if (error) return sendResponse(res, error.status, { code: error.code, message: error.message, details: null, hint: null })
+        }
+        matched.forEach((row, i) => Object.assign(row, updated[i]))
+        return sendRows(res, projectColumns(matched, searchParams), isSingleObject)
+      }
+      if (req.method === 'DELETE') {
+        if (!hasEqFilter(searchParams)) return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a filter' })
+        const doomed = new Set(filterByEq(store.support_tickets, searchParams))
+        const doomedIds = new Set([...doomed].map((t) => t.id))
+        store.support_tickets = store.support_tickets.filter((t) => !doomed.has(t))
+        store.support_ticket_messages = store.support_ticket_messages.filter((m) => !doomedIds.has(m.ticket_id))
+        return sendResponse(res, 200, [])
+      }
+    }
+
+    // SUPPORT TICKET MESSAGES (migration 050): insert and read only, as service_role's grants allow.
+    if (table === 'support_ticket_messages') {
+      if (req.method === 'GET') {
+        const rows = orderRows(filterByEq(store.support_ticket_messages, searchParams), searchParams)
+        return sendRows(res, projectColumns(rows, searchParams), isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const row = {
+          id: crypto.randomUUID(), created_at: new Date().toISOString(),
+          ...pickColumns(extractItemBody(await readJson(req)), SUPPORT_MESSAGE_COLUMNS),
+        }
+        const error = supportMessageError(row)
+        if (error) return sendResponse(res, error.status, { code: error.code, message: error.message, details: null, hint: null })
+        store.support_ticket_messages.push(row)
+        return sendRows(res, projectColumns([row], searchParams), isSingleObject, 201)
+      }
+      if (req.method === 'PATCH' || req.method === 'DELETE') {
+        return sendResponse(res, 403, { code: '42501', message: 'permission denied for table support_ticket_messages' })
       }
     }
 

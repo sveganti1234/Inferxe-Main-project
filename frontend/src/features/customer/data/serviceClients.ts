@@ -318,6 +318,8 @@ export interface GpuOffering {
   region: string
   available_quantity: number
   is_available: boolean
+  /** Set by the backend when an administrator paused the offer or put it under maintenance (never rentable then). */
+  admin_capacity_status?: 'paused' | 'maintenance' | null
   data_source?: 'provider' | 'mock' | string
   supports_notebooks?: boolean
   capabilities?: string[] | { notebooks?: boolean }
